@@ -1919,3 +1919,88 @@ still passes 14/14, so the grader is correct — the task is just genuinely hard
 - **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is now the mid-band anchor. The 40-75%
   middle band is finally covered. The 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain
   rebuild-or-retire debt.
+
+## Round 21 — 2026-12-26
+
+Pre-registration (BEFORE measuring):
+
+- **Target (M2 open item, evidence-authorized from round 20):** b28 now has real headroom (69%
+  mean), so M2's "first validated extension gain on a `--suite hard` task (n>=3)" is finally
+  measurable — an extension that helps there can show an accuracy win instead of a saturated
+  100%→100% null. Round 20's evidence: b28 runs hit the **900s ceiling** (medianSecs 900) — the
+  model is *timing out*, not finishing, and its failures include a self-verification spiral shape
+  (the same shape rounds 9/12/15 documented). ONE bounded change: **A/B test the `shipwhen`
+  overlay (stop-when-correct rule) against baseline on b28, n>=3 each**, to see whether capping the
+  verification spiral lets the bare model FINISH b28 and whether that produces an accuracy win.
+  This is an overlay A/B, not a src change — no product code touched.
+- **Win criterion:** the `shipwhen` arm shows an **accuracy win** on b28 (mean >= baseline mean +
+  5pt, with n>=3 per arm in the same bench call) OR an **efficiency win** (median time or tool
+  calls materially lower with accuracy not regressed >2pt). A null (within noise) or negative
+  (accuracy regressed) is recorded honestly. The grader stays at 14 checks; the reference still
+  passes 14/14.
+- **Setup:** model pinned + verified; `--round 21 --only b28-event-sourcing-migration --runs 3
+  --arms baseline,shipwhen --overlay shipwhen=review/overlays/shipwhen/overlay.json`.
+
+### Round 21 results
+
+**The A/B (`bench-2026-12-26T05-15-19`, baseline vs shipwhen, n=3 each, pinned model, `--round 21`):**
+
+| arm | runs | mean | perfect | median time | tool calls | tool errors |
+|---|---|---|---|---|---|---|
+| baseline | 3 | 69.0% | 0/3 | 900s | 200 | 6 |
+| shipwhen | 3 | 71.4% | 0/3 | 900s | 105 | 19 |
+
+Pooled permutation **p = 1.000**.
+
+**Against the pre-registered criterion: NULL (no validated gain).** The `shipwhen` arm shows a
++2.4pt accuracy edge (69.0%→71.4%) but it is within noise (p=1.0, 0/3 perfect in both arms). The
+efficiency signal is mixed: tool calls halved (200→105) but tool errors rose (6→19) and the median
+time stayed at the 900s ceiling for both arms (individual runs varied: shipwhen #3 finished in
+430s, baseline #3 in 598s — high variance, not a systematic win). The stop-when-correct rule did
+NOT produce a validated accuracy or efficiency win on b28.
+
+**What the failure pattern shows (the useful part):** both arms fail the SAME four checks with the
+SAME shapes — `v1_upcast_decimal_precision` (KeyError subtotal_cents/tax_cents),
+`snapshot_replay_equivalence` (refund exceeds remaining balance 0), `cli_reconcile_end_to_end`
+(t2 balance 0), and `line_item_v1_invoice_total_and_proration` (line-item total 0). The shipwhen
+overlay changes HOW the model works (fewer tool calls, sometimes faster) but NOT WHAT it gets wrong:
+the root cause is the missing line-item cents upcast, which no verification-budget rule fixes. This
+confirms round 20's finding from the other direction — b28's difficulty is a *correctness* gap
+(line-item precision), not a *budget* gap (verification spiral), so efficiency overlays cannot win
+here. The M2 "extension gain on hard task" item needs an extension that addresses correctness, not
+efficiency, OR a hard task whose failure mode is budget-driven.
+
+**Honest read:** a null round that closed a question — the efficiency-overlay lever (shipwhen) does
+not transfer to b28's correctness-driven difficulty. The A/B was worth running: it established that
+b28's 900s ceiling is NOT the binding constraint (the model fails the same checks whether it spends
+900s or 430s), redirecting future extension work toward correctness mechanisms rather than
+budget/spiral rules.
+
+### Retro
+
+1. Predicted wrong: that capping the verification spiral would let the model finish b28 and win
+   accuracy. It did not — the model fails the same correctness checks regardless of budget. The
+   900s ceiling is a symptom, not the cause.
+2. Surprised: the tool-error rise (6→19) in the shipwhen arm — fewer tool calls but more errors
+   suggests the rule pushes the model toward bigger, riskier single calls rather than fewer safer
+   ones. Worth remembering for future efficiency overlays.
+3. Slower than needed: 1500s for a 6-run A/B that confirmed a null. The two-way reasoning (that
+   b28's difficulty is correctness not budget) was available from round 20's failure shapes before
+   the A/B ran — a cheaper pre-check would have flagged this.
+
+### Next
+
+- **Round 22 candidate (one bounded target, from this round's evidence):** M2's "extension gain on
+  hard task" needs an extension that addresses CORRECTNESS, not efficiency (round 21 proved
+  efficiency overlays don't transfer to b28). Options: (a) build/test a correctness-focused overlay
+  on b28 (e.g. a skill or prompt rule that forces exact-cent line-item handling — but Rule 5 forbids
+  task-specific prompts, so this must be a GENERAL mechanism like "when converting monetary amounts,
+  always use Decimal and convert every field including nested line items"), OR (b) pivot to a hard
+  task whose failure mode IS budget-driven (if one exists among b13/b15/b17/b20/b21/b24), OR (c)
+  build the deterministic zero-settle integration test (round 17's deferred option b) as standing
+  infra debt. Prefer (a) with a GENERAL correctness mechanism: it tests whether a task-agnostic
+  "convert every monetary field exactly" rule helps on b28 without violating Rule 5. Pre-register
+  before measuring.
+- **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 40-75%
+  middle band is covered. The 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain
+  rebuild-or-retire debt.

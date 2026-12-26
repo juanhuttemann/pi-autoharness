@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 21 shipwhen A/B on b28 (2026-12-26, null):**
+  - A/B tested the `shipwhen` overlay (stop-when-correct rule) against baseline on b28 (now 69% headroom), n=3 each (`bench-2026-12-26T05-15-19`): baseline 69.0% (median 900s, 200 tool calls, 6 errors), shipwhen 71.4% (median 900s, 105 tool calls, 19 errors), pooled permutation **p = 1.000**.
+  - **Null** — no validated gain. The +2.4pt accuracy edge is within noise; tool calls halved but errors rose and median time stayed at the 900s ceiling for both arms. Both arms fail the SAME four checks with the SAME shapes (`v1_upcast_decimal_precision`, `snapshot_replay_equivalence`, `cli_reconcile_end_to_end`, `line_item_v1_invoice_total_and_proration`).
+  - Durable finding: b28's difficulty is a **correctness** gap (the missing line-item cents upcast), not a **budget** gap (verification spiral) — the 900s ceiling is a symptom, not the cause. M2's "extension gain on hard task" item needs a correctness mechanism, not an efficiency one; efficiency overlays do not transfer to correctness-driven hard tasks.
 - **Round 20 b28 calibration GAIN — first 40-75% band anchor (2026-12-26):**
   - Modified two existing grader checks in `review/bench/b28-event-sourcing-migration/check` to use v1 LINE-ITEM invoices instead of top-level amounts — `snapshot_replay_equivalence` (event #3 becomes a v1 line-item invoice with `unit_price: 33.33`) and `cli_reconcile_end_to_end` (the t2 invoice becomes a v1 line-item invoice with `unit_price: 5.55`). A wrong upcast (no line-item cents conversion) now cascades into BOTH checks, on top of round 19's `line_item_v1_invoice_total_and_proration`. The grader stays at 14 checks.
   - Two-way validated: buggy workspace grades 2/14 (the two modified checks now fail), the reconstructed reference grades 14/14, and a simulated partial-fix model (fixes everything except line-item upcast) fails 5/14 — the cascade reaches 3 additional checks beyond round 19's single check.

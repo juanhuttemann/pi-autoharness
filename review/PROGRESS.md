@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 24 | **2** | 3 | 7 | 4 | 8 | 3 | R20 (gain) |
+| 25 | **2** | 3 | 8 | 4 | 8 | 3 | R21 (null) |
 
 ## 1. Accuracy Over Time
 
@@ -49,13 +49,12 @@
 | **R18** (`8233bdf`) | `NULL` | — | bench, fixture | — | Stripped the 7 '# BUG:' hint comments from b28's workspace so the model must discover the defects. Two-way validated: buggy fixture still 2/13, a reconstructed reference (which the repo never had) grades 13/13. Baseline n=3 measured 69.2/84.6/92.3 = 82.1% mean — above the pre-registered 40-75% band, so the >80% loss clause fired. The hints were a 2.5pt lever, not the cause. Failure is concentrated on v1_upcast_decimal_precision (3/3 runs): b28 is a single-defect task, not five. Durable artifacts: a two-way-validated b28 reference solution + the evidence that b28's defects are independent, not interacting. |
 | **R19** (`fbea8e5`) | `NULL` | — | bench, fixture | — | Added grader check #14 line_item_v1_invoice_total_and_proration: a v1 invoice whose amount lives in LINE ITEMS must upcast to exact cents AND conserve a largest-remainder refund proration. Two-way validated: buggy 2/14, reference 14/14, and each single-module fix alone fails it (genuinely cross-module). Baseline n=3 measured 78.6/85.7/85.7 = 83.3% mean — above the pre-registered 40-75% band, so the >75% loss clause fired. The interaction check DID fail 3/3 (the lever works) but only added ~1.2pt because the model clears the other 12 checks. Durable artifacts: a validated 14-check grader whose new check is cross-module by construction, and the evidence that one interacting check is a ~1.2pt lever, not a 10-40pt lever. |
 | **R20** (`799d92b`) | `GAIN` | — | bench, fixture | — | Modified two existing grader checks to use v1 LINE-ITEM invoices (snapshot_replay_equivalence event #3, cli_reconcile_end_to_end t2 invoice) so a wrong upcast cascades into both, on top of round 19's line_item check. Two-way validated: buggy 2/14, reference 14/14, partial-fix modelsim 5/14. Baseline n=3 measured 71.4/71.4/64.3 = 69.0% mean — INSIDE the pre-registered 40-75% band (the win criterion is met). The cascade is consistent: cli fails 3/3, line_item 2/3, snapshot-equivalence 3/3. Difficulty scales with the number of interacting checks (round 19's 1 check = ~1.2pt; round 20's 3-check cluster = ~14pt). b28 is now a real headroom task instead of a saturated ~83% task. |
+| **R21** (`pending`) | `NULL` | — | bench, overlay | — | A/B shipwhen (stop-when-correct) vs baseline on b28 (now 69% headroom), n=3 each. baseline 69.0% (median 900s, 200 calls, 6 errs), shipwhen 71.4% (median 900s, 105 calls, 19 errs), p=1.000. Both arms fail the SAME four checks with the SAME shapes — the root cause is the missing line-item cents upcast, which no verification-budget rule fixes. The 900s ceiling is a symptom, not the cause. Durable finding: b28's difficulty is correctness-driven, so M2's extension-gain item needs a correctness mechanism, not an efficiency one. |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 
 | Date | Round | Task | Arm | n | Mean % | Median s | Calls | Errors | Skill Reads | Ext Fires | Med In-Tok | Why |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 2026-12-25 | R14 | POOLED | baseline | 9 | 100% | 116.6s | 111 | 4 | 0 | 0 | 27386 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
-| 2026-12-25 | R14 | POOLED | b27rule | 9 | 98.4% | 161.5s | 158 | 16 | 3 | 0 | 27915 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R15 | b1-csv-script | baseline | 3 | 100% | 152.9s | 29 | 2 | 0 | 0 | 26870 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
 | 2026-12-25 | R15 | b1-csv-script | b27rule | 3 | 100% | 187.2s | 18 | 1 | 0 | 0 | 27270 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
 | 2026-12-25 | R15 | b26-premise-trap | baseline | 3 | 95.2% | 105.6s | 41 | 0 | 0 | 0 | 27380 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
@@ -94,3 +93,5 @@
 | 2026-12-26 | R18 | b28-event-sourcing-migration | baseline | 3 | 82.1% | 900.2s | 92 | 6 | 0 | 0 | 27939 | recalibrate b28: strip BUG hints, measure bare-model band |
 | 2026-12-26 | R19 | b28-event-sourcing-migration | baseline | 3 | 83.3% | 900s | 125 | 19 | 0 | 0 | 27006 | recalibrate b28 via line-item precision interaction: add cross-module check so defects interact, target 40-75% band |
 | 2026-12-26 | R20 | b28-event-sourcing-migration | baseline | 3 | 69% | 900s | 108 | 7 | 0 | 0 | 27011 | recalibrate b28 via interacting-check cluster: modify snapshot-equivalence + CLI checks to use v1 line-item invoices so a wrong upcast cascades into 3 more checks, target 40-75% band |
+| 2026-12-26 | R21 | b28-event-sourcing-migration | baseline | 3 | 69% | 900s | 200 | 6 | 0 | 0 | 27016 | M2 first validated extension gain: A/B shipwhen (stop-when-correct) vs baseline on b28 (now 69% headroom); test whether capping the verification spiral lets the model finish and win accuracy |
+| 2026-12-26 | R21 | b28-event-sourcing-migration | shipwhen | 3 | 71.4% | 900s | 105 | 19 | 0 | 0 | 27239 | M2 first validated extension gain: A/B shipwhen (stop-when-correct) vs baseline on b28 (now 69% headroom); test whether capping the verification spiral lets the model finish and win accuracy |
