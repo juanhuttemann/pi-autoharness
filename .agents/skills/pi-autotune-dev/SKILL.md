@@ -1,9 +1,9 @@
 ---
-name: autotune-loop
+name: pi-autotune-dev
 description: Repo-local development skill for running disciplined autoresearch studies on pi-autotune using research/PROGRAM.md and the frozen research/evaluate.ts harness. Use only when developing or evaluating pi-autotune itself (never shipped to end users).
 ---
 
-# autotune-loop (Development Skill)
+# pi-autotune-dev (Development Skill)
 
 This skill governs development and empirical evaluation of `pi-autotune` itself. It is **not** shipped in the npm package (end users pick any Pi-configured model via `/model` or `/learn model`).
 

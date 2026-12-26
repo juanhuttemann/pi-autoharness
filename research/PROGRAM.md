@@ -31,7 +31,7 @@ Never change `WORKER`, `IMPROVER`, or the worker's thinking level during a study
 
 ## 1. Rules that override everything else
 
-The repo contains its own loop instructions (`.agents/skills/autotune-loop/SKILL.md`). Read them for operational knowledge. Where they conflict with this file, this file wins. In particular:
+The repo contains a local development skill (`.agents/skills/pi-autotune-dev/SKILL.md`) that delegates to this document. Where any older repo doc (`ROADMAP.md`, `review/REVIEW.md`) conflicts with this file, this file wins. In particular:
 
 1. **Never push, tag, publish, or change `main`.** Ignore the skill's Rule 12 and `ROADMAP.md` push/publish policy. Work only on local branches `autoresearch/<TAG>-foundation` (Phase 0) and `autoresearch/<TAG>` (loop). The human decides what ships.
 2. **Never touch the live Pi config.** Set `PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, and `XDG_CACHE_HOME` to private per-study directories for every process. Never hardcode a personal provider into product or evaluator code; pass `--worker` and `--improver` explicitly to the evaluator.
