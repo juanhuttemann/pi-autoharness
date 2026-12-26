@@ -4,13 +4,18 @@
 
 The loop follows *Harness²: recursive agent-harness optimization* (arXiv:2610.14224). Three editors on an improver model propose separate edits: one writes workflow rules, one writes domain notes, and one writes TypeScript extensions. Before any model budget is spent on an extension, it has to pass scripted canary checks in real Pi. Your Pi replays the task under each candidate in an isolated copy of your folder, and a composer keeps only the edits backed by moments in those transcripts. No grader score guides training. Supported lessons go into an experience library that later runs read and revise, and a consolidator merges the library into one overlay. When the job finishes, it shows the diff and evidence, then asks once before changing your Pi config.
 
-## Quick start
+## Install
 
 Requires Node `>= 22.19.0`. Sandboxed replays and extension checks also need Linux with `bubblewrap`; on other platforms, prompt and skill editors still work and extensions are skipped.
 
 ```bash
-npm install
-pi -e ./src/index.ts
+pi install npm:pi-autotune
+```
+
+To try it for a single session without installing:
+
+```bash
+pi -e npm:pi-autotune
 ```
 
 On the first `/learn`, it asks once which model should act as the improver. Progress shows in a widget above the editor.
@@ -65,7 +70,8 @@ Full logs and tracking live in [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELO
 
 ```bash
 npm install
-npm test          # unit tests, no model calls
+pi -e ./src/index.ts  # run from a local checkout
+npm test              # unit tests, no model calls
 npm run typecheck
-npm run report    # regenerate charts and review/PROGRESS.md
+npm run report        # regenerate charts and review/PROGRESS.md
 ```
