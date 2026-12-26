@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.1.1] - 2026-12-26
+
+### Changed
+- Automated npm releases via GitHub Actions Trusted Publishing (OIDC) on `v*` tags.
+
 ## [0.1.0] - 2026-12-26
 
 First public release of `pi-autotune`.
