@@ -44,6 +44,11 @@ export interface RunMeta {
 	extensionErrors?: string[];
 	/** Whether writes outside the run folder were discarded. */
 	sandboxed?: boolean;
+	/**
+	 * The run settled with zero tool calls (provider-glitch shape: thought, then stopped without
+	 * acting). Not a real 0% score; bench means exclude it and count it as a settle glitch.
+	 */
+	zeroSettle?: boolean;
 	final: string;
 }
 
@@ -268,6 +273,7 @@ export class Job {
 				leaks: leakHits(`${r.trajectory}\n${r.final}`, task.hiddenMarkers),
 				extensionErrors,
 				sandboxed,
+				zeroSettle: r.zeroSettle,
 				final: r.final,
 			};
 			// Retrospective grade (only for task folders with a check). Stored apart from
@@ -280,7 +286,7 @@ export class Job {
 			this.workerCost += r.cost;
 			rmrf(wd);
 			this.ledger({ stage: "run", task: task.id, label, rc: r.rc, secs: r.secs, queueSecs: meta.queueSecs, cost: r.cost });
-			this.d.log(`[${task.id}] ${label}: rc=${r.rc} ${r.secs}s, ${r.toolCalls} tool calls${meta.queueSecs > 1 ? `, ${meta.queueSecs}s queued` : ""}`);
+			this.d.log(`[${task.id}] ${label}: rc=${r.rc} ${r.secs}s, ${r.toolCalls} tool calls${meta.queueSecs > 1 ? `, ${meta.queueSecs}s queued` : ""}${r.zeroSettle ? " [ZERO-SETTLE GLITCH]" : ""}`);
 			return meta;
 		});
 	}

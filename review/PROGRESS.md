@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 20 | **1** | 3 | 5 | 4 | 7 | 3 | R16 (infra) |
+| 21 | **1** | 3 | 5 | 4 | 8 | 3 | R17 (infra) |
 
 ## 1. Accuracy Over Time
 
@@ -44,7 +44,8 @@
 | **R13** (`b70d5e7`) | `MIXED` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 87.3%→98.4% (+11.1%); calls 146→198 (+36%); time 147.4s→212.4s; err 7→17 | Adding explicit done-language removed the 1/4 stub-ship (b27rule 3/3 perfect vs baseline 2/3) and closed the accuracy regression, but the round-12 call reduction reversed (118 vs 90 calls; pooled 146->198) — it was partly an artefact of early-stopping. Also found: the b27 grader returns null (0/0 ungraded) when a correct solver hangs its hidden max_per_day unsat puzzle, dragging the baseline to 66.7% |
 | **R14** (`da8ccbf`) | `INFRA` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, infra | acc 100%→98.4% (-1.6%); calls 111→158 (+42%); time 116.6s→161.5s; err 4→16 | Grader fix validated (reference 4/4, slow solver 3/4 no-hang, stub 1/4) and confirmed in the A/B: all six b27 runs graded, zero nulls. Clean baseline is 100% on b27 — round 13's 'candidate accuracy win' was the null-grade bug dragging the baseline to 87.3%. Candidate confirmed: fixes stub-shipping (3rd replication) but costs b26 accuracy (95.2% two rounds running) and b27 efficiency (72 vs 34 calls) |
 | **R15** (`92be06d`) | `NULL` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 98.4%→98.4% (+0%); calls 150→164 (+9%); time 154.6s→187.2s; err 13→22 | Dropping premise-audit took skillReads to 0 everywhere but b26 stayed 95.2% in BOTH arms (baseline also missed a check — task variance, not the skill) and b27 calls stayed ~baseline+12 (92 vs 80). The stub-fix survived (b27 100% 3/3, 4th confirmation). The overlay is at its measurable ceiling: honest, stub-fix valuable, not a validated gain |
-| **R16** (`pending`) | `INFRA` | — | saturation-audit, suite-retag, fixture-audit | — | Baseline n=3 sweep of all 26 checked tasks: pooled 55.1% (first non-saturated number). Hard suite is now evidence-based: b13/b15/b17/b20/b21/b24/b28/b29 have real variance; b1/b12/b14/b16/b18/b19/b25/b26/b27 are 100% saturated smoke; b2/b4/b6/b7/b8/b9/b10/b11 are missing workspace fixtures (broken, not hard). b28 miscalibrated (11/13 not 2/13). 3/78 runs were zero-tool-call provider settles. |
+| **R16** (`b022ec3`) | `INFRA` | — | saturation-audit, suite-retag, fixture-audit | — | Baseline n=3 sweep of all 26 checked tasks: pooled 55.1% (first non-saturated number). Hard suite is now evidence-based: b13/b15/b17/b20/b21/b24/b28/b29 have real variance; b1/b12/b14/b16/b18/b19/b25/b26/b27 are 100% saturated smoke; b2/b4/b6/b7/b8/b9/b10/b11 are missing workspace fixtures (broken, not hard). b28 miscalibrated (11/13 not 2/13). 3/78 runs were zero-tool-call provider settles. |
+| **R17** (`pending`) | `INFRA` | — | infra, bench | — | Round 16 found 3/78 sweep runs were provider glitches (b20_1/b24_2 settled with zero tool calls; b13_1 hit Cloudflare 524). Added zeroSettle detection in parseEvents + RunMeta, [ZERO-SETTLE GLITCH] log marker, and bench exclusion (gradedRuns/settleGlitches recorded; glitches kept out of means and failures). Regression test proven red/green; end-to-end wiring verified on a live b24 run. No gain claim — measurement hygiene only. |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 

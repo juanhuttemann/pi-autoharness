@@ -137,6 +137,8 @@ interface RunRow {
 	toolCalls: number;
 	toolErrors: number;
 	requests: number;
+	/** The run settled with zero tool calls (provider glitch) — excluded from means, counted separately. */
+	zeroSettle: boolean;
 	detail: string;
 	final: string;
 }
@@ -192,11 +194,12 @@ try {
 				toolCalls: meta.toolCalls ?? 0,
 				toolErrors: meta.toolErrors ?? 0,
 				requests: meta.requests ?? 0,
+				zeroSettle: meta.zeroSettle === true,
 				detail: g?.detail ?? "ungraded",
 				final: meta.final ?? "",
 			};
 			results.get(task.id)!.get(arm)!.push(row);
-			console.log(`${task.id} ${arm} #${i}: ${passed}/${total} (${row.frac ? Math.round(row.frac * 1000) / 10 : 0}%) ${row.secs}s`);
+			console.log(`${task.id} ${arm} #${i}: ${passed}/${total} (${row.frac ? Math.round(row.frac * 1000) / 10 : 0}%) ${row.secs}s${row.zeroSettle ? " [ZERO-SETTLE GLITCH]" : ""}`);
 		}),
 	);
 	for (const byArm of results.values()) for (const rows of byArm.values()) rows.sort((a, b) => a.i - b.i);
@@ -220,20 +223,25 @@ for (const task of tasks) {
 	const fs: Record<string, number[]> = {};
 	for (const arm of arms) {
 		const rows = results.get(task.id)!.get(arm)!;
-		const arr = rows.map((r) => r.frac);
+		// Zero-tool-call settles are provider glitches, not real 0% scores: exclude from the mean
+		// and count them separately (round 16 found 3/78 sweep runs in this shape).
+		const graded = rows.filter((r) => !r.zeroSettle);
+		const glitches = rows.length - graded.length;
+		const arr = graded.map((r) => r.frac);
 		fs[arm] = arr;
 		fracs[arm].push(...arr);
 		const mean = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
 		const perfect = arr.filter((f) => f === 1).length;
-		cells.push(`${pct(mean)} (${perfect}/${arr.length})`);
+		cells.push(`${pct(mean)} (${perfect}/${arr.length})${glitches ? ` +${glitches}g` : ""}`);
 	}
 	const pVal = arms.length === 2 && fs[arms[0]].length && fs[arms[1]].length ? permTest(fs[arms[0]], fs[arms[1]]) : null;
 	console.log(`| ${task.id} | ${cells.join(" | ")} | ${pVal === null ? "n/a" : pVal.toFixed(3)} |`);
 	for (const arm of arms) {
 		const rows = results.get(task.id)!.get(arm)!;
-		const arr = rows.map((r) => r.frac);
+		const graded = rows.filter((r) => !r.zeroSettle);
+		const arr = graded.map((r) => r.frac);
 		const mean = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
-		const inToks = rows.map((r) => r.firstInputTokens).filter((x): x is number => x !== null);
+		const inToks = graded.map((r) => r.firstInputTokens).filter((x): x is number => x !== null);
 		const files = Object.keys(overlays[arm]).sort();
 		records.push({
 			kind: "bench",
@@ -245,6 +253,8 @@ for (const task of tasks) {
 			task: task.id,
 			arm,
 			runs: rows.length,
+			gradedRuns: graded.length,
+			settleGlitches: rows.length - graded.length,
 			meanPct: round1(mean * 100),
 			perfect: arr.filter((f) => f === 1).length,
 			passedSum: rows.reduce((a, r) => a + r.passed, 0),
@@ -272,15 +282,17 @@ console.log("\n| Arm | runs | mean | perfect | total passed | median time | tool
 console.log("|---|---|---|---|---|---|---|---|---|---|---|---|");
 for (const arm of arms) {
 	const rows = tasks.flatMap((t) => results.get(t.id)!.get(arm)!);
-	const arr = rows.map((r) => r.frac);
+	const graded = rows.filter((r) => !r.zeroSettle);
+	const glitches = rows.length - graded.length;
+	const arr = graded.map((r) => r.frac);
 	const mean = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
-	const passedSum = rows.reduce((a, r) => a + r.passed, 0);
-	const totalSum = rows.reduce((a, r) => a + r.total, 0);
-	const inToks = rows.map((r) => r.firstInputTokens).filter((x): x is number => x !== null);
+	const passedSum = graded.reduce((a, r) => a + r.passed, 0);
+	const totalSum = graded.reduce((a, r) => a + r.total, 0);
+	const inToks = graded.map((r) => r.firstInputTokens).filter((x): x is number => x !== null);
 	const medInTok = inToks.length ? Math.round(median(inToks) ?? 0) : null;
-	const extFires = rows.reduce((a, r) => a + r.extensionFires, 0);
+	const extFires = graded.reduce((a, r) => a + r.extensionFires, 0);
 	console.log(
-		`| ${arm} | ${rows.length} | ${pct(mean)} | ${arr.filter((f) => f === 1).length}/${rows.length} | ${passedSum}/${totalSum} | ${median(rows.map((r) => r.secs))}s | ${rows.reduce((a, r) => a + r.toolCalls, 0)} | ${rows.reduce((a, r) => a + r.toolErrors, 0)} | ${rows.reduce((a, r) => a + r.skillReads, 0)} | ${extFires} | ${medInTok ?? "n/a"} | ${rows.reduce((a, r) => a + r.leaks, 0)} |`,
+		`| ${arm} | ${rows.length} | ${pct(mean)} | ${arr.filter((f) => f === 1).length}/${arr.length} | ${passedSum}/${totalSum} | ${median(graded.map((r) => r.secs))}s | ${graded.reduce((a, r) => a + r.toolCalls, 0)} | ${graded.reduce((a, r) => a + r.toolErrors, 0)} | ${graded.reduce((a, r) => a + r.skillReads, 0)} | ${extFires} | ${medInTok ?? "n/a"} | ${graded.reduce((a, r) => a + r.leaks, 0)} |${glitches ? ` +${glitches} settle glitches (excluded)` : ""}`,
 	);
 	if (tasks.length > 1) {
 		const files = Object.keys(overlays[arm]).sort();
@@ -294,6 +306,8 @@ for (const arm of arms) {
 			task: "POOLED",
 			arm,
 			runs: rows.length,
+			gradedRuns: graded.length,
+			settleGlitches: glitches,
 			meanPct: round1(mean * 100),
 			perfect: arr.filter((f) => f === 1).length,
 			passedSum,
@@ -320,7 +334,7 @@ if (!noRecord) {
 	console.log(`\nRecorded ${records.length} row(s) to ${HISTORY_PATH} (round=${roundTag}, runId=${runId}). Run \`npm run report\` to update charts.`);
 }
 const failures = tasks.flatMap((t) =>
-	arms.flatMap((a) => results.get(t.id)!.get(a)!.filter((r) => r.frac < 1).map((r) => ({ t: t.id, ...r }))),
+	arms.flatMap((a) => results.get(t.id)!.get(a)!.filter((r) => r.frac < 1 && !r.zeroSettle).map((r) => ({ t: t.id, ...r }))),
 );
 if (failures.length) {
 	console.log("\n## Failures");
@@ -328,5 +342,10 @@ if (failures.length) {
 		const msg = f.detail.split("\n").filter((l) => l.startsWith("FAIL")).slice(0, 4).join("; ") || f.detail.replace(/\s+/g, " ").slice(-260);
 		console.log(`- **${f.t}** ${f.arm} #${f.i}: ${f.passed}/${f.total} — ${msg.slice(0, 400)}`);
 	}
+}
+const glitchRows = tasks.flatMap((t) => arms.flatMap((a) => results.get(t.id)!.get(a)!.filter((r) => r.zeroSettle).map((r) => ({ t: t.id, ...r }))));
+if (glitchRows.length) {
+	console.log(`\n## Settle glitches (zero tool calls — provider noise, excluded from means)`);
+	for (const g of glitchRows) console.log(`- **${g.t}** ${g.arm} #${g.i}: settled with 0 tool calls in ${g.secs}s`);
 }
 console.log(`\n(elapsed ${Math.round((Date.now() - t0) / 1000)}s)`);

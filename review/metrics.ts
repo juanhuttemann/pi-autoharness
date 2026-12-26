@@ -16,6 +16,10 @@ export interface BenchRecord {
 	task: string; // task id or "POOLED"
 	arm: string; // "baseline" | "current" | "<overlay>"
 	runs: number;
+	/** Runs that were not zero-tool-call settle glitches (the denominator of meanPct). */
+	gradedRuns?: number;
+	/** Runs excluded from the mean because they settled with zero tool calls (provider noise). */
+	settleGlitches?: number;
 	meanPct: number; // 0..100
 	perfect: number;
 	passedSum: number;

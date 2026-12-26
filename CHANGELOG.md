@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 17 zero-settle glitch guard (2026-12-26):**
+  - Added `zeroSettle` detection to `parseEvents` (`src/events.ts`): a settled run with zero tool calls is the round-16 provider-glitch shape (the model thinks, then stops without acting — b20_1/b24_2). `RunMeta` (`src/engine.ts`) carries the flag and the run log appends `[ZERO-SETTLE GLITCH]`.
+  - `review/bench.ts` now excludes zero-settle runs from every mean (per-task and pooled), counts them separately as `settleGlitches`, records `gradedRuns`/`settleGlitches` in `history.jsonl`, and lists them under a new `## Settle glitches` section instead of letting them drag the pooled percentage down or pollute `## Failures`. `review/metrics.ts` `BenchRecord` gained optional `gradedRuns`/`settleGlitches`.
+  - Regression test proven red/green (fails with the fix reverted, passes with it); end-to-end wiring verified on a live b24 run (`meta.zeroSettle`, `gradedRuns`/`settleGlitches` in the recorded row). 76 tests green, typecheck clean. Outcome `infra` — measurement hygiene, not a gain.
 - **Round 16 saturation audit & evidence-based hard suite (2026-12-26):**
   - Ran the first full-suite baseline calibration sweep (all 26 checked tasks, n=3, pinned model, `bench-2026-12-25T23-31-44`): pooled bare-model score **55.1%** — the first non-saturated number this suite has produced. Classified every task: 9 saturated smoke (b1/b12/b14/b16/b18/b19/b25/b26/b27 at 100%), 8 real-headroom hard tasks (b13/b15/b17/b20/b21/b24/b28/b29, 0–77%), and 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11 at 0–20%, missing their gitignored `workspace/` inputs — infrastructure damage, not headroom).
   - Retagged suite membership to match measurement: `hard` is now b13/b15/b17/b20/b21/b24/b28/b29; **b27 moved `hard`→`core`** (measured 100% 3/3 — saturated, not hard). Loader verified; `npm test` (75) + typecheck green.

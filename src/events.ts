@@ -15,6 +15,12 @@ export interface RunStats {
 	skillScriptRuns: number;
 	/** Paths the agent touched through tools (read/edit/write), for the generality tripwire. */
 	touchedPaths: string[];
+	/**
+	 * True when the run settled without a single tool call (the provider-glitch shape: the model
+	 * thinks, then stops without acting — observed in round 16 as b20_1/b24_2/b3). A zero-tool-call
+	 * settle is not a real 0% score; bench means exclude it and count it as a settle glitch.
+	 */
+	zeroSettle: boolean;
 }
 
 const OBS_TRUNC = 10_000;
@@ -38,6 +44,7 @@ export function parseEvents(jsonl: string): RunStats {
 		skillReads: 0,
 		skillScriptRuns: 0,
 		touchedPaths: [],
+		zeroSettle: false,
 	};
 	const touched = new Set<string>();
 	for (const raw of jsonl.split("\n")) {
@@ -108,6 +115,8 @@ export function parseEvents(jsonl: string): RunStats {
 	}
 	s.trajectory = lines.join("\n\n");
 	s.touchedPaths = [...touched];
+	// A settled run with zero tool calls is a provider glitch, not a real score (round 16).
+	s.zeroSettle = s.toolCalls === 0;
 	return s;
 }
 

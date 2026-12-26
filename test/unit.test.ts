@@ -134,6 +134,46 @@ test("event parser: trajectory, usage, skills and leaks from message_end only", 
 	assert.ok(!s.trajectory.includes("check.py"), "streaming deltas are not part of the trajectory");
 });
 
+test("zero-settle glitch: a settled run with zero tool calls is flagged, a normal run is not", () => {
+	// Round 16 provider-glitch shape: the model thinks, then stops without acting (b20_1/b24_2).
+	const glitch = [
+		{ type: "message_end", message: { role: "user", content: [{ type: "text", text: "do it" }] } },
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				usage: { input: 100, output: 50, cost: { total: 0.01 } },
+				content: [
+					{ type: "thinking", thinking: "let me think about this for a very long time..." },
+					{ type: "text", text: "I will solve it." },
+				],
+				stopReason: "stop",
+			},
+		},
+	];
+	const gs = parseEvents(glitch.map((e) => JSON.stringify(e)).join("\n"));
+	assert.equal(gs.toolCalls, 0);
+	assert.equal(gs.zeroSettle, true, "a zero-tool-call settle must be flagged as a glitch");
+	// Control: a normal run that actually calls a tool is NOT a glitch.
+	const normal = [
+		{ type: "message_end", message: { role: "user", content: [{ type: "text", text: "do it" }] } },
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				usage: { input: 100, output: 10, cost: { total: 0.01 } },
+				content: [{ type: "toolCall", name: "bash", arguments: { command: "ls" } }],
+				stopReason: "toolUse",
+			},
+		},
+		{ type: "message_end", message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "ok" }] } },
+		{ type: "message_end", message: { role: "assistant", usage: { input: 5, output: 3, cost: { total: 0.02 } }, content: [{ type: "text", text: "Done." }] } },
+	];
+	const ns = parseEvents(normal.map((e) => JSON.stringify(e)).join("\n"));
+	assert.equal(ns.toolCalls, 1);
+	assert.equal(ns.zeroSettle, false, "a run with tool calls must not be flagged");
+});
+
 test("tree diff", () => {
 	const d = treeDiff({ "a.md": "1\n2\n3\n" }, { "a.md": "1\nX\n3\n", "b.md": "new\n" });
 	assert.ok(d.includes("--- a/a.md\n+++ b/a.md\n@@ -1,3 +1,3 @@\n 1\n-2\n+X\n 3"), d);
