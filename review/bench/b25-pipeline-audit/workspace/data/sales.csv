@@ -1,0 +1,8 @@
+date,region,currency,amount
+2026-01-05,north,USD,100.00
+2026-01-06,south,EUR,50.00
+2026-01-08,,USD,25.00
+2026-02-10,south,EUR,50.00
+2026-02-11,east,USD,10.005
+2026-01-20,north,EUR,20.00
+2026-01-15,west,JPY,30.00

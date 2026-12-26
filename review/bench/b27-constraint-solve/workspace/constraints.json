@@ -1,0 +1,17 @@
+{
+  "days": ["mon", "tue"],
+  "slots": {
+    "mon": ["09:00", "09:30", "10:00", "10:30", "11:00"],
+    "tue": ["09:00", "09:30", "10:00", "10:30"]
+  },
+  "meetings": [
+    {"id": "standup", "duration_min": 30, "allowed_days": ["mon"], "earliest": "09:00", "latest": "11:30"},
+    {"id": "review", "duration_min": 60, "allowed_days": ["mon", "tue"], "earliest": "09:30", "latest": "12:00"},
+    {"id": "planning", "duration_min": 30, "allowed_days": ["tue"], "earliest": "09:00", "latest": "11:00"}
+  ],
+  "rules": [
+    {"type": "no_overlap", "with": ["standup", "review", "planning"]},
+    {"type": "before", "a": "standup", "b": "review"},
+    {"type": "max_per_day", "day": "mon", "limit": 2}
+  ]
+}

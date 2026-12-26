@@ -1,0 +1,11 @@
+id,date,status
+p1,2026-11-02,present
+p1,2026-11-03,absent
+p1,2026-11-04,present
+p2,2026-11-02,present
+p3,2026-11-02,leave
+p4,2026-11-03,present
+p5,2026-11-01,present
+p5,2026-11-02,present
+p9,2026-11-02,present
+x7,2026-11-02,absent

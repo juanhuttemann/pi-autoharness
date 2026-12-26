@@ -121,11 +121,13 @@ function folderTask(dir: string): Task {
 			return dst;
 		},
 		async sourceForEditors(dst) {
-			cpSync(ws, dst, { recursive: true, filter: (s) => !isNoise(relative(ws, s)) });
+			rmrf(dst);
+			if (hasWs) cpSync(ws, dst, { recursive: true, filter: (s) => !isNoise(relative(ws, s)) });
+			else mkdirp(dst);
 		},
 		async deliverable(root) {
 			const strip = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).filter(([k]) => !isNoise(k)));
-			return treeDiff(strip(readTree(ws)), strip(readTree(root))) || "(no changes)";
+			return treeDiff(hasWs ? strip(readTree(ws)) : {}, strip(readTree(root))) || "(no changes)";
 		},
 		check: checkCmd
 			? async (root) => {

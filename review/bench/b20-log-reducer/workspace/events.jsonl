@@ -1,0 +1,16 @@
+{"ts": "2026-03-01T09:30:00Z", "svc": "api", "kind": "start", "msg": "boot"}
+{"ts": "2026-03-01T09:31:00Z", "svc": "api", "kind": "error", "msg": "timeout"}
+{"ts": "2026-03-01T09:32:00Z", "svc": "db", "kind": "start", "msg": ""}
+{"ts": "2026-03-01T09:33:00Z", "svc": "api", "kind": "stop", "msg": "shutdown"}
+this is not json
+{"ts": "2026-03-01T09:34:00Z", "svc": "db", "kind": "start", "msg": "again"}
+{"ts": "2026-03-01T09:35:00Z", "svc": "api", "kind": "start", "msg": "late boot"}
+{"svc": "db", "kind": "note", "msg": "missing ts field"}
+{"ts": "2026-03-01 09:37:00Z", "svc": "db", "kind": "note", "msg": "space instead of T"}
+{"ts": "2026-03-01T09:38:00Z", "svc": "", "kind": "note", "msg": "empty svc"}
+{"ts": "2026-03-01T09:39:00Z", "svc": "db", "kind": "stop", "msg": ""}
+{"ts": "2026-03-01T09:40:00Z", "svc": "api", "kind": "note", "msg": "ok"}
+{"ts": "2026-03-01T09:41:00Z", "svc": "db", "kind": "start", "msg": "recovered"}
+{"ts": "2026-03-01T09:30:30Z", "svc": "cache", "kind": "start", "msg": ""}
+{"ts": "2026-03-01T09:42:00Z", "svc": "cache", "kind": "stop", "msg": ""}
+{"ts": "2026-03-01T09:43:00Z", "svc": "api", "kind": "note", "msg": "extra key", "extra": 1}

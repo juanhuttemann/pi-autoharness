@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -408,6 +408,20 @@ test("folder tasks: hidden markers, grader by JSON line or exit code", async () 
 	const fp = t1.fingerprint();
 	writeFileSync(join(root, "t1", "hidden", "expected.json"), "{1}");
 	assert.notEqual(loadFolderTasks([join(root, "t1")])[0].fingerprint(), fp, "fingerprint covers hidden files");
+});
+
+test("folder tasks without workspace/ support sourceForEditors and deliverable without ENOENT (F12)", async () => {
+	const dir = tmp();
+	writeFileSync(join(dir, "task.md"), "Create hello.txt with 'hi'\n");
+	const [task] = loadFolderTasks([dir]);
+	const ws = join(tmp(), "run");
+	const src = join(tmp(), "src");
+	await task.prepareWorkspace(ws);
+	await task.sourceForEditors(src);
+	assert.deepEqual(readdirSync(src), []);
+	writeFileSync(join(ws, "hello.txt"), "hi\n");
+	assert.match(await task.deliverable(ws), /\+hi/);
+	assert.deepEqual(await task.names([]), []);
 });
 
 const sessionFile = (dir: string, cwd: string, started: string, msgs: object[]) => {
