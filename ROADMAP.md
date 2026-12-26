@@ -15,10 +15,10 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 
 ---
 
-## Commit & Push Policy
+## Commit, Push & Publish Policy
 
-- **Every round commits locally** (`review: round N — <summary>`), including honest null and negative results, updating `review/REVIEW.md`, `review/metrics/history.jsonl`, `review/PROGRESS.md`, `review/charts/*.svg`, and (when code/prompts/tooling changed) `CHANGELOG.md`.
-- **Push only on validated gains.** `git push` happens only when a round produces a **validated gain** (a pre-registered benchmark accuracy or efficiency win with `n >= 3`, no regressions, and `npm test && npm run typecheck` green). Null, negative, and unvalidated-infra rounds stay local until gains validate them.
+- **Commit and push every accepted round** (`review: round N — <summary>`), including honest null and negative results, updating `review/REVIEW.md`, `review/metrics/history.jsonl`, `review/PROGRESS.md`, `review/charts/*.svg`, and (when `src/` or `prompts/` changed) `CHANGELOG.md` under `## [Unreleased]`, once `npm run typecheck && npm test` is green.
+- **Publish via tag on validated product gains.** When a round ships a validated gain (`n >= 3` bench win, no core regressions) touching `src/` or `prompts/`, promote `CHANGELOG.md` to the next version heading, bump `package.json` / `package-lock.json` (`npm version patch --no-git-tag-version`), verify tests pass, commit + tag `v<version>`, and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
 
 ---
 

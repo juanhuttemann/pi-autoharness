@@ -1,6 +1,6 @@
 ---
 name: autotune-loop
-description: Keep pi-autotune (the /learn Harness² extension) self-improving continuously against ROADMAP.md across the full Pi platform (SDK, RPC, custom tools, skills, extensions, prompt templates, settings, codemode, benchmarks). Runs the continuous Harness² review loop — pick next roadmap target, run /learn or review/bench.ts, analyze trajectories, fix defects, update CHANGELOG.md + review/REVIEW.md + review/PROGRESS.md charts, commit locally, push ONLY on validated gains, and keep looping. Use when asked to improve pi-autotune, run the autotune loop, execute review rounds, or work through ROADMAP.md.
+description: Keep pi-autotune (the /learn Harness² extension) self-improving continuously against ROADMAP.md across the full Pi platform (SDK, RPC, custom tools, skills, extensions, prompt templates, settings, codemode, benchmarks). Runs the continuous Harness² review loop — pick next roadmap target, run /learn or review/bench.ts, analyze trajectories, fix defects, update CHANGELOG.md + review/REVIEW.md + review/PROGRESS.md charts, commit and push every round, cut a v* release tag on validated product gains to publish via GitHub Actions, and keep looping. Use when asked to improve pi-autotune, run the autotune loop, execute review rounds, or work through ROADMAP.md.
 ---
 
 # autotune-loop: keep pi-autotune improving itself
@@ -12,8 +12,8 @@ The repo improves through a **continuous review loop**, not through its own `/le
 every round picks the next target from `ROADMAP.md`, feeds `/learn` or `review/bench.ts`
 real tasks, reads the trajectory evidence, builds or fixes what the evidence exposes,
 validates on held-out bench tasks, updates the changelog and visual progress charts,
-commits locally, pushes **only if validated gains are found**, and continues to the next
-round.
+commits and pushes every round, tags a new patch release to publish via CI when a
+validated product gain lands, and continues to the next round.
 
 That is Harness² applied one level up: the product is the execution harness, and this
 loop is its harnessing-level recursion — `ROADMAP.md` is its plan, `review/REVIEW.md` is
@@ -40,7 +40,8 @@ its memory, and `review/metrics/history.jsonl` + `review/PROGRESS.md` are its te
    that demanded it.
 2. **One bounded target per round, aligned to `ROADMAP.md`.** A round = one roadmap item
    or task shape → jobs/experiment → analysis → fix → validate → record + visualize →
-   commit → (push only if validated gain) → next round. Do not bundle unrelated fixes.
+   commit + push → (tag & publish via CI if validated product gain) → next round. Do not
+   bundle unrelated fixes.
 3. **Validate on the bench before claiming an improvement.** `review/bench.ts` is the
    only accuracy/efficiency evidence that counts. A passing demo job is not a result.
    Always record bench runs into `review/metrics/history.jsonl` with `--round` and `--why`.
@@ -84,14 +85,25 @@ its memory, and `review/metrics/history.jsonl` + `review/PROGRESS.md` are its te
 11. **Install only through `/learn` or `node review/overlay.ts install`.** Never paste
     into `~/.pi/agent/APPEND_SYSTEM.md`. Do not install into the user's live pi without
     asking, and never ship benchmark language ("the grade", "the run budget").
-12. **Commit every round locally; push ONLY when validated gains are found.**
-    - Every round — including honest nulls, negatives, and infra-only changes — gets a
-      local commit with its `REVIEW.md` entry, `history.jsonl` metrics, and regenerated
-      `review/PROGRESS.md` + `review/charts/*.svg`.
-    - Run `git push` **only** when a round demonstrates a **validated gain** against its
-      pre-registered criterion (`n >= 3` bench runs showing an accuracy or efficiency win
-      with no regression on core tasks, `npm test && npm run typecheck` green, and
-      `CHANGELOG.md` + visuals updated). Never push unvalidated, null, or negative rounds.
+12. **Commit and push every round; tag and publish via CI on validated product gains.**
+    - Every round — including honest nulls, negatives, and infra-only changes — gets
+      committed with its `REVIEW.md` entry, `history.jsonl` metrics, regenerated
+      `review/PROGRESS.md` + `review/charts/*.svg`, and pushed (`git push`) once
+      `npm run typecheck && npm test` is green.
+    - When `src/` or `prompts/` changed on a non-release round, add concise user-facing
+      notes under `## [Unreleased]` in `CHANGELOG.md` (above the latest `## [x.y.z]`
+      heading so `test/package.test.ts` stays green). Keep round-by-round lab logs in
+      `review/REVIEW.md`.
+    - **Publish on validated product gains:** When a round achieves a **validated gain**
+      against its pre-registered criterion (`n >= 3` bench runs showing an accuracy or
+      efficiency win with no regression on core tasks) AND modifies shipped package files
+      (`src/` or `prompts/`), cut a release and let `.github/workflows/publish.yml`
+      publish to npm via Trusted Publishing (OIDC):
+      1. Move `## [Unreleased]` entries in `CHANGELOG.md` under a new `## [<next-ver>] - YYYY-MM-DD` heading matching the next patch version.
+      2. Run `npm version patch --no-git-tag-version` (updates `package.json` and `package-lock.json`).
+      3. Run `npm run typecheck && npm test` (verifies `test/package.test.ts` matches the new `CHANGELOG.md` heading and `package.json` version).
+      4. Commit `CHANGELOG.md`, `package.json`, and `package-lock.json` (`release: v<next-ver>`), tag `git tag v<next-ver>`, and push with `git push --follow-tags`.
+      Never run `npm publish` directly from the agent; always publish through a pushed `v*` tag.
 
 ## Round procedure
 
@@ -164,23 +176,27 @@ whenever the harness changed or an editor produced nothing (see `references/loop
   means, medians, p-values, tool calls/errors, tokens, and extension fires — or the honest
   "within noise".
 
-### 5. Record, visualize, commit (and conditionally push)
+### 5. Record, visualize, commit, push (and tag on validated product gains)
 
 1. Append the round to `review/REVIEW.md`: header (date, setup, job id, duration),
    Findings, Retro (`surprised / predicted wrong / slower than needed`), Next.
 2. Append a `kind: "round"` summary entry to `review/metrics/history.jsonl` capturing
    `round`, `outcome` (`gain|null|negative|mixed|infra`), `why`, `mechanisms`, and
    headline metrics.
-3. Update `CHANGELOG.md` whenever `src/`, `prompts/`, `skills/`, or `review/` tooling
-   changed.
+3. Update `CHANGELOG.md` (under `## [Unreleased]`, or a new version section when
+   releasing) whenever `src/` or `prompts/` changed. Keep user-facing notes concise;
+   detailed round logs stay in `review/REVIEW.md`.
 4. Update `ROADMAP.md` checkboxes if a milestone item completed.
 5. Regenerate visuals: `npm run report` (`node review/report.ts`) — updates
    `review/charts/*.svg` and `review/PROGRESS.md`.
 6. Update `references/loop-quirks.md` if a new operational quirk was discovered.
-7. Commit everything for the round with message `review: round N — <summary>`.
-8. **Conditional push (Rule 12):** ONLY if this round achieved a **validated gain**
-   (passing its pre-registered `n >= 3` bench criterion with green tests/typecheck), run
-   `git push` and note the pushed commit in your report. Otherwise keep it local.
+7. Verify `npm run typecheck && npm test` passes, commit everything for the round with
+   message `review: round N — <summary>`, and push (`git push`).
+8. **Release & publish (Rule 12):** If this round achieved a **validated gain** (`n >= 3`
+   bench win with no core regression) AND changed `src/` or `prompts/`, cut a patch
+   release (`CHANGELOG.md` heading + `npm version patch --no-git-tag-version` + verify
+   `npm run typecheck && npm test` + commit + `git tag v<ver>` + `git push --follow-tags`)
+   so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing.
 
 ### 6. Report and continue
 
@@ -193,15 +209,14 @@ start the next round** unless a stop condition above was met.
 Start 100% unattended, result-driven rounds with:
 
 ```bash
-node review/unattended.ts start [--rounds 0] [--hours 0] [--max-null-rounds 5] [--thinking medium] [--push-on-gain] [--focus "..."]
+node review/unattended.ts start [--rounds 0] [--hours 0] [--max-null-rounds 5] [--thinking medium] [--push | --push-on-gain] [--focus "..."]
 node review/unattended.ts status | stop | selftest
 ```
 
 (`--rounds 0 --hours 0` runs purely on results until plateau (`--max-null-rounds 5`),
-2 consecutive rejections, or `stop`. With `--push-on-gain`, the trusted outer runner
-automatically fast-forwards `main` and pushes `origin main` **only** when a round passes
-the gate with zero grader-tampering flags and proves a paired `n >= 3` bench win with
-zero regressions on other tasks.)
+2 consecutive rejections, or `stop`. With `--push`, the trusted outer runner fast-forwards
+`main` and pushes `origin main` after every accepted round; `--push-on-gain` restricts
+pushes to rounds that prove a paired `n >= 3` bench win with zero regressions.)
 
 When your prompt says the round is unattended:
 
@@ -224,7 +239,7 @@ When your prompt says the round is unattended:
   regenerated when `history.jsonl` changed, typecheck and all tests green. Do not touch
   `review/unattended.ts`, `src/sandbox.ts`, or `.githooks/`.
 - A null or negative result, honestly recorded, is a successful round.
-- Never attempt to push from inside the sandbox — the outer runner handles `--push-on-gain`.
+- Never attempt to push from inside the sandbox — the outer runner handles `--push` / `--push-on-gain`.
 
 ## Standing constraints (backlog lives in `ROADMAP.md`)
 

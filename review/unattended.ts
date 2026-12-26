@@ -5,13 +5,14 @@
 // stops automatically on consecutive rejections, plateau (--max-null-rounds), or --hours.
 //
 //   node review/unattended.ts start [--rounds 0] [--hours 0] [--round-hours 3]
-//     [--max-null-rounds 5] [--thinking medium] [--push-on-gain] [--remote origin] [--focus "..."]
+//     [--max-null-rounds 5] [--thinking medium] [--push | --push-on-gain] [--remote origin] [--focus "..."]
 //   node review/unattended.ts status | stop | selftest
 //
 // `--rounds 0` (default) = unlimited rounds. `--hours 0` (default) = no wall-clock cap.
 // `--max-null-rounds 5` (default; 0 disables) = stop automatically after 5 non-gain rounds in a row.
-// `--push-on-gain` = on a validated gain (passing gate, zero grader-tamper flags, paired n>=3
-// bench win with no task regressions), fast-forward `main` and push `origin main` automatically.
+// `--push` = fast-forward `main` and push `origin main` after every accepted round.
+// `--push-on-gain` = fast-forward `main` and push `origin main` only on a validated gain (passing
+// gate, zero grader-tamper flags, paired n>=3 bench win with no task regressions).
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, createWriteStream, existsSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -46,6 +47,7 @@ interface Status {
 	state: string;
 	started: string;
 	updated: string;
+	pushAll: boolean;
 	pushOnGain: boolean;
 	remote: string;
 	maxNullRounds: number;
@@ -279,7 +281,7 @@ async function gate(dir: string, base: string, signal: AbortSignal): Promise<{ p
 	if (changedPaths.includes("review/metrics/history.jsonl") && !changedPaths.includes("review/PROGRESS.md")) {
 		problems.push("updated review/metrics/history.jsonl without regenerating review/PROGRESS.md (run `node review/report.ts`)");
 	}
-	const checks = [["node_modules/.bin/tsc", "--noEmit"], ...readdirSync(join(repo, "test")).filter((f) => f.endsWith(".test.ts")).map((f) => ["node", "--test", `test/${f}`])];
+	const checks = [["node_modules/.bin/tsc", "--noEmit"], ...readdirSync(join(repo, "test")).filter((f) => f.endsWith(".test.ts")).map((f) => ["node", "--import", "jiti/register", "--test", `test/${f}`])];
 	const res = await Promise.all(checks.map((c) => boxed(dir, c, { timeoutMs: 300_000, network: false, signal })));
 	for (const [i, r] of res.entries()) if (r.code !== 0) problems.push(`\`${checks[i].join(" ")}\` failed:\n${(r.stdout + r.stderr).split("\n").filter((l) => /✖|rror|expected|actual/.test(l)).slice(0, 25).join("\n").slice(0, 2500)}`);
 	return { problems, flags, commits };
@@ -295,11 +297,12 @@ async function loop(dir: string): Promise<void> {
 	const deadline = hours > 0 ? Date.now() + hours * 3_600_000 : Number.POSITIVE_INFINITY;
 	const maxNullRounds = num("--max-null-rounds", 5, true); // 0 = disable plateau stop
 	const thinking = opt("--thinking", DEFAULT_THINKING);
+	const pushAll = flag("--push");
 	const pushOnGain = flag("--push-on-gain");
 	const remote = opt("--remote", "origin");
 	const branch = `autotune/auto-${basename(dir)}`;
 	const abort = new AbortController();
-	const s: Status = { pid: process.pid, dir, branch, state: "preparing", started: new Date().toISOString(), updated: "", pushOnGain, remote, maxNullRounds, rounds: [] };
+	const s: Status = { pid: process.pid, dir, branch, state: "preparing", started: new Date().toISOString(), updated: "", pushAll, pushOnGain, remote, maxNullRounds, rounds: [] };
 	const say = (state: string) => {
 		s.state = state;
 		s.updated = new Date().toISOString();
@@ -366,7 +369,7 @@ async function loop(dir: string): Promise<void> {
 				let promoted = false;
 				let pushed = false;
 				let pushNote = "";
-				if (pushOnGain && gainCheck.gain) {
+				if (pushAll || (pushOnGain && gainCheck.gain)) {
 					const pr = promoteAndPush(branch, remote);
 					promoted = pr.promoted;
 					pushed = pr.pushed;
@@ -380,9 +383,11 @@ async function loop(dir: string): Promise<void> {
 				say(
 					`${label}: accepted, on ${branch}${
 						pushed
-							? ` (GAIN: ${gainCheck.reason} — ${pushNote})`
+							? gainCheck.gain
+								? ` (GAIN: ${gainCheck.reason} — ${pushNote})`
+								: ` (${pushNote}; no validated gain [${nullsInRow}/${maxNullRounds || "∞"}])`
 							: gainCheck.gain
-								? ` (GAIN: ${gainCheck.reason}; pass --push-on-gain to promote+push)`
+								? ` (GAIN: ${gainCheck.reason}; pass --push or --push-on-gain to promote+push)`
 								: ` (no validated gain [${nullsInRow}/${maxNullRounds || "∞"}]; kept local)`
 					}`,
 				);
@@ -472,13 +477,13 @@ if (cmd === "start") {
 	const out = openSync(join(dir, "runner.log"), "a");
 	const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "run", dir, ...argv], { detached: true, stdio: ["ignore", out, out], cwd: ROOT });
 	child.unref();
-	console.log(`started (pid ${child.pid})\nfolder: ${dir}\nbranch: autotune/auto-${basename(dir)}\npush-on-gain: ${flag("--push-on-gain") ? `yes (promote main + push ${opt("--remote", "origin")})` : "no"}\nmax-null-rounds: ${num("--max-null-rounds", 5, true) || "unlimited"}\nnode review/unattended.ts status | stop`);
+	console.log(`started (pid ${child.pid})\nfolder: ${dir}\nbranch: autotune/auto-${basename(dir)}\npush: ${flag("--push") ? `every accepted round (promote main + push ${opt("--remote", "origin")})` : flag("--push-on-gain") ? `on validated gain (promote main + push ${opt("--remote", "origin")})` : "no"}\nmax-null-rounds: ${num("--max-null-rounds", 5, true) || "unlimited"}\nnode review/unattended.ts status | stop`);
 } else if (cmd === "run" && argv[0]) await loop(resolve(argv[0]));
 else if (cmd === "selftest") await selftest();
 else if (cmd === "status") {
 	if (!cur) console.log("never started");
 	else {
-		console.log(`${alive(cur) ? "RUNNING" : "not running"}: ${cur.state}\nbranch ${cur.branch} (push-on-gain: ${cur.pushOnGain ? `main -> ${cur.remote}` : "off"}, plateau stop: ${cur.maxNullRounds || "off"})\nfolder ${cur.dir}\nupdated ${cur.updated}`);
+		console.log(`${alive(cur) ? "RUNNING" : "not running"}: ${cur.state}\nbranch ${cur.branch} (push: ${cur.pushAll ? `all -> ${cur.remote}` : cur.pushOnGain ? `gain -> ${cur.remote}` : "off"}, plateau stop: ${cur.maxNullRounds || "off"})\nfolder ${cur.dir}\nupdated ${cur.updated}`);
 		for (const r of cur.rounds)
 			console.log(
 				`round ${r.n}: ${r.ok ? "accepted" : "REJECTED"} in ${r.minutes} min; ${r.commits.join("; ") || "no commits"}${r.gain ? `; GAIN: ${r.gain}${r.promoted ? " [MAIN]" : ""}${r.pushed ? " [PUSHED]" : ""}` : ""}${r.flags.length ? `; CHECK: ${r.flags.join(", ")}` : ""}${r.problems.length ? `\n  ${r.problems.join("\n  ")}` : ""}`,
@@ -491,6 +496,6 @@ else if (cmd === "status") {
 		console.log(`stopping pid ${cur!.pid}; accepted rounds stay on ${cur!.branch}`);
 	}
 } else {
-	console.error('usage: unattended.ts start [--rounds 0|N] [--hours 0|H] [--round-hours H] [--max-null-rounds 5] [--thinking medium] [--push-on-gain] [--remote origin] [--focus "..."] | status | stop | selftest');
+	console.error('usage: unattended.ts start [--rounds 0|N] [--hours 0|H] [--round-hours H] [--max-null-rounds 5] [--thinking medium] [--push | --push-on-gain] [--remote origin] [--focus "..."] | status | stop | selftest');
 	process.exit(2);
 }
