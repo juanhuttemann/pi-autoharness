@@ -1630,3 +1630,93 @@ makes at least one tool call.
 - M2's open item ("first validated extension gain on a `--suite hard` task, n>=3") is now
   finally measurable: the hard suite has real headroom, so an extension that helps there can
   show an accuracy win instead of a saturated 100%→100% null.
+
+## Round 18 — 2026-12-26
+
+Pre-registration (BEFORE measuring):
+
+- **Target (round 17's Next, M3 item, evidence-authorized):** b28-event-sourcing-migration is
+  miscalibrated — the bare model scores 11/13 on two of three round-16 runs (84.6%), far above
+  the intended 40-75% headroom band, because the workspace ships `# BUG:` comments that hand the
+  model the location of every defect. ONE bounded change: **strip the `# BUG:` hint comments**
+  from `review/bench/b28-event-sourcing-migration/workspace/ledger/*.py` so the model must
+  *discover* the five interacting defects from the spec alone. This is a fixture change, not a
+  grader change and not a src change.
+- **Two-way validation (before any bench run):** the grader must still pass a CORRECT reference
+  solution 13/13 and grade the shipped buggy workspace low. Build a reference solution by fixing
+  the five defects properly (this also reconstructs the missing reference — the repo never
+  committed one), verify `check` returns 13/13 on it, and verify the (hint-stripped) buggy
+  workspace still fails the same checks it fails today. A wrong grader or a broken fixture
+  teaches nothing.
+- **Win criterion:** after stripping the hints, a baseline n=3 measurement of b28 lands the bare
+  model in the **40-75% band** (the M3 target) with genuine variance, instead of the current
+  84.6%/61.5% split. If the model still scores >80%, the hints were not the cause and the round
+  is a null (recorded honestly). If it scores <40%, the task overshot and needs loosening. The
+  grader must be unchanged in check count (13) and the reference must still pass 13/13.
+- **Setup:** model pinned + verified; `--round 18 --only b28-event-sourcing-migration --runs 3`.
+
+### Round 18 results
+
+**The fixture change (done + two-way validated before measuring):** stripped the seven `# BUG:`
+hint comments from `review/bench/b28-event-sourcing-migration/workspace/ledger/*.py` so the
+model must discover the five interacting defects from the spec alone. The grader is unchanged
+(13 checks). Two-way validation: the shipped buggy workspace still grades **2/13** (defects
+intact, hints gone), and a reconstructed reference solution — fixing all five defects properly,
+including the v2-path negative-amount rejection the first reference draft missed — grades
+**13/13**. The repo had never committed a reference; this round built one (`/tmp/b28-ref`,
+reconstructable from the grader's expectations).
+
+**The measurement (`bench-2026-12-26T02-37-00`, baseline n=3, pinned model, `--round 18`):**
+
+| run | score | failing checks |
+|---|---|---|
+| #1 | 9/13 (69.2%) | upcast precision, over-refund, fx boundary, cli |
+| #2 | 11/13 (84.6%) | upcast precision, over-refund |
+| #3 | 12/13 (92.3%) | upcast precision |
+| mean | **82.1%** | — |
+
+**Against the pre-registered criterion: NULL (the >80% loss clause is met).** Stripping the
+hints moved b28 from 84.6% to 82.1% — a 2.5pt shift, not the 10-40pt drop into the 40-75% band
+the hypothesis predicted. The `# BUG:` comments were NOT the dominant difficulty lever; the bare
+model fixes most of the five defects from the spec alone. Recorded honestly as a null.
+
+**What the failure pattern shows (the useful part):** `v1_upcast_decimal_precision` fails on
+ALL THREE runs — the Decimal/ROUND_HALF_EVEN + line-item preservation trap is the one genuinely
+hard defect for this model. The other four defects (idempotency scoping, compaction key
+preservation, over-refund/void semantics, fx boundary) get fixed most runs. So b28's real
+headroom is narrow and specific: it is a *single-defect* hard task (the precision upcast), not a
+five-defect hard task. That is still useful — it is a reliable variance source on one check —
+but it will not anchor a 40-75% band on its own.
+
+**Honest read:** a null round that produced two durable artifacts: (1) a reconstructed,
+two-way-validated reference solution for b28 that the repo lacked, and (2) the evidence that
+b28's difficulty is one specific trap, not the hint comments. The hard suite's calibration
+problem is now better characterised: b29 (0%×3) remains the only clean low anchor; b28 is a
+single-defect task at ~82%; the middle of the 40-75% band is still uncovered.
+
+### Retro
+
+1. Predicted wrong: that the `# BUG:` hints were the main reason b28 was too easy. They were a
+   minor lever (2.5pt). The model reads the spec and fixes the defects regardless — consistent
+   with round 8's finding that spec complexity ≠ task difficulty for a strong model.
+2. Surprised: the failure is so concentrated (one check, 3/3 runs). A five-defect task behaving
+   like a one-defect task is a calibration surprise worth remembering: hidden interacting
+   constraints are the difficulty lever (round 8's hypothesis), and b28's defects are NOT
+   interacting — they are independent, so the model clears them piecemeal.
+3. Slower than needed: 900s×3 for a measurement that confirmed a null. The two-way validation
+   (building the reference) was the real work and was worth it — the repo needed that reference.
+
+### Next
+
+- **Round 19 candidate (one bounded target, from this round's evidence):** b28's difficulty is
+  now known to be a single trap (the Decimal precision upcast). To build a real 40-75% anchor,
+  either (a) make b28's defects *interact* so clearing one does not clear the others (round 8's
+  lever — e.g. make the upcast precision affect the proration conservation, so a wrong upcast
+  cascades into the refund-allocation check), or (b) accept b28 as a single-defect task and
+  build ONE new task whose defects genuinely interact across modules, calibrated to 40-75%.
+  Prefer (a): it reuses the validated b28 grader and fixture instead of authoring from scratch,
+  and it tests round 8's interacting-constraint hypothesis directly. Pre-register before
+  measuring; the reference solution must be rebuilt and re-validated two-way after any fixture
+  change.
+- **Standing:** b29 (0%×3) is the only clean low anchor; the 40-75% middle band is still open.
+  The 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.

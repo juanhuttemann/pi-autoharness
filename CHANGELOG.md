@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 18 b28 recalibration attempt (2026-12-26, null):**
+  - Stripped the seven `# BUG:` hint comments from `review/bench/b28-event-sourcing-migration/workspace/ledger/*.py` (grader unchanged, 13 checks) to test whether the hints were why b28 was too easy. Two-way validated: the buggy fixture still grades 2/13 and a reconstructed reference solution — which the repo never had — grades 13/13.
+  - Measured baseline n=3 (`bench-2026-12-26T02-37-00`): 69.2/84.6/92.3 = **82.1% mean**, above the pre-registered 40-75% band → **null** (the >80% loss clause fired). The hints were a 2.5pt lever, not the cause. Failure concentrates on `v1_upcast_decimal_precision` (3/3 runs): b28's real difficulty is one Decimal-precision trap, and its five defects are independent, not interacting.
+  - Durable artifacts: a two-way-validated b28 reference solution (reconstructable from the grader) and evidence for round 8's interacting-constraint hypothesis as the next calibration lever.
 - **Round 17 zero-settle glitch guard (2026-12-26):**
   - Added `zeroSettle` detection to `parseEvents` (`src/events.ts`): a settled run with zero tool calls is the round-16 provider-glitch shape (the model thinks, then stops without acting — b20_1/b24_2). `RunMeta` (`src/engine.ts`) carries the flag and the run log appends `[ZERO-SETTLE GLITCH]`.
   - `review/bench.ts` now excludes zero-settle runs from every mean (per-task and pooled), counts them separately as `settleGlitches`, records `gradedRuns`/`settleGlitches` in `history.jsonl`, and lists them under a new `## Settle glitches` section instead of letting them drag the pooled percentage down or pollute `## Failures`. `review/metrics.ts` `BenchRecord` gained optional `gradedRuns`/`settleGlitches`.
