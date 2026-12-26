@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 22 | **1** | 3 | 6 | 4 | 8 | 3 | R18 (null) |
+| 23 | **1** | 3 | 7 | 4 | 8 | 3 | R19 (null) |
 
 ## 1. Accuracy Over Time
 
@@ -46,13 +46,13 @@
 | **R15** (`92be06d`) | `NULL` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 98.4%→98.4% (+0%); calls 150→164 (+9%); time 154.6s→187.2s; err 13→22 | Dropping premise-audit took skillReads to 0 everywhere but b26 stayed 95.2% in BOTH arms (baseline also missed a check — task variance, not the skill) and b27 calls stayed ~baseline+12 (92 vs 80). The stub-fix survived (b27 100% 3/3, 4th confirmation). The overlay is at its measurable ceiling: honest, stub-fix valuable, not a validated gain |
 | **R16** (`b022ec3`) | `INFRA` | — | saturation-audit, suite-retag, fixture-audit | — | Baseline n=3 sweep of all 26 checked tasks: pooled 55.1% (first non-saturated number). Hard suite is now evidence-based: b13/b15/b17/b20/b21/b24/b28/b29 have real variance; b1/b12/b14/b16/b18/b19/b25/b26/b27 are 100% saturated smoke; b2/b4/b6/b7/b8/b9/b10/b11 are missing workspace fixtures (broken, not hard). b28 miscalibrated (11/13 not 2/13). 3/78 runs were zero-tool-call provider settles. |
 | **R17** (`0f3773f`) | `INFRA` | — | infra, bench | — | Round 16 found 3/78 sweep runs were provider glitches (b20_1/b24_2 settled with zero tool calls; b13_1 hit Cloudflare 524). Added zeroSettle detection in parseEvents + RunMeta, [ZERO-SETTLE GLITCH] log marker, and bench exclusion (gradedRuns/settleGlitches recorded; glitches kept out of means and failures). Regression test proven red/green; end-to-end wiring verified on a live b24 run. No gain claim — measurement hygiene only. |
-| **R18** (`pending`) | `NULL` | — | bench, fixture | — | Stripped the 7 '# BUG:' hint comments from b28's workspace so the model must discover the defects. Two-way validated: buggy fixture still 2/13, a reconstructed reference (which the repo never had) grades 13/13. Baseline n=3 measured 69.2/84.6/92.3 = 82.1% mean — above the pre-registered 40-75% band, so the >80% loss clause fired. The hints were a 2.5pt lever, not the cause. Failure is concentrated on v1_upcast_decimal_precision (3/3 runs): b28 is a single-defect task, not five. Durable artifacts: a two-way-validated b28 reference solution + the evidence that b28's defects are independent, not interacting. |
+| **R18** (`8233bdf`) | `NULL` | — | bench, fixture | — | Stripped the 7 '# BUG:' hint comments from b28's workspace so the model must discover the defects. Two-way validated: buggy fixture still 2/13, a reconstructed reference (which the repo never had) grades 13/13. Baseline n=3 measured 69.2/84.6/92.3 = 82.1% mean — above the pre-registered 40-75% band, so the >80% loss clause fired. The hints were a 2.5pt lever, not the cause. Failure is concentrated on v1_upcast_decimal_precision (3/3 runs): b28 is a single-defect task, not five. Durable artifacts: a two-way-validated b28 reference solution + the evidence that b28's defects are independent, not interacting. |
+| **R19** (`pending`) | `NULL` | — | bench, fixture | — | Added grader check #14 line_item_v1_invoice_total_and_proration: a v1 invoice whose amount lives in LINE ITEMS must upcast to exact cents AND conserve a largest-remainder refund proration. Two-way validated: buggy 2/14, reference 14/14, and each single-module fix alone fails it (genuinely cross-module). Baseline n=3 measured 78.6/85.7/85.7 = 83.3% mean — above the pre-registered 40-75% band, so the >75% loss clause fired. The interaction check DID fail 3/3 (the lever works) but only added ~1.2pt because the model clears the other 12 checks. Durable artifacts: a validated 14-check grader whose new check is cross-module by construction, and the evidence that one interacting check is a ~1.2pt lever, not a 10-40pt lever. |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 
 | Date | Round | Task | Arm | n | Mean % | Median s | Calls | Errors | Skill Reads | Ext Fires | Med In-Tok | Why |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 2026-12-25 | R14 | b27-constraint-solve | baseline | 3 | 100% | 116.6s | 34 | 4 | 0 | 0 | 27386 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | b27-constraint-solve | b27rule | 3 | 100% | 404.6s | 72 | 13 | 0 | 0 | 27954 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | POOLED | baseline | 9 | 100% | 116.6s | 111 | 4 | 0 | 0 | 27386 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | POOLED | b27rule | 9 | 98.4% | 161.5s | 158 | 16 | 3 | 0 | 27915 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
@@ -92,3 +92,4 @@
 | 2026-12-26 | R16 | b9-json-patch | baseline | 3 | 0% | 57.4s | 0 | 0 | 0 | 0 | 0 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
 | 2026-12-26 | R16 | POOLED | baseline | 78 | 55.1% | 535.2s | 934 | 52 | 0 | 0 | 27215 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
 | 2026-12-26 | R18 | b28-event-sourcing-migration | baseline | 3 | 82.1% | 900.2s | 92 | 6 | 0 | 0 | 27939 | recalibrate b28: strip BUG hints, measure bare-model band |
+| 2026-12-26 | R19 | b28-event-sourcing-migration | baseline | 3 | 83.3% | 900s | 125 | 19 | 0 | 0 | 27006 | recalibrate b28 via line-item precision interaction: add cross-module check so defects interact, target 40-75% band |

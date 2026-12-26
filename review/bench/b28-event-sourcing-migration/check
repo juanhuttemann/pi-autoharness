@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hidden grader for b28-event-sourcing-migration: 12 cross-module invariant checks."""
+"""Hidden grader for b28-event-sourcing-migration: 14 cross-module invariant checks."""
 import json
 import subprocess
 import sys
@@ -243,6 +243,32 @@ def c_cli_reconcile_end_to_end():
         assert got["t2"] == {"balance_cents": 555, "invoices": 1, "refunded_cents": 0, "voided": 0}, f"t2={got['t2']}"
 
 
+def c_line_item_v1_invoice_total_and_proration():
+    """Round 19 interaction lever: a v1 invoice whose amount lives in LINE ITEMS must upcast to
+    exact integer cents (never binary float), producing the correct invoice total, and a partial
+    refund across those lines must conserve cents with largest-remainder tie-break. Fixing only the
+    top-level float->cents path (v1_upcast_decimal_precision) does NOT clear this check: it needs
+    line-item upcasting in events.py AND largest-remainder allocation in alloc.py to interact."""
+    from ledger import LedgerProjector
+    p = LedgerProjector()
+    p.apply({
+        "type": "invoice_created", "tenant_id": "t1", "invoice_id": "inv-line",
+        "currency": "USD", "schema_version": 1, "ts_ms": 100,
+        "lines": [
+            {"line_id": "line_c", "unit_price": 1.0, "tax_amount": "0.0", "discount_amount": "0.0"},
+            {"line_id": "line_a", "unit_price": 1.0, "tax_amount": "0.0", "discount_amount": "0.0"},
+            {"line_id": "line_b", "unit_price": 1.0, "tax_amount": "0.0", "discount_amount": "0.0"},
+        ],
+    })
+    inv = p.invoices[("t1", "inv-line")]
+    assert inv["total_cents"] == 300, f"line-item invoice total wrong: {inv['total_cents']}"
+    p.apply({"type": "refund_issued", "tenant_id": "t1", "invoice_id": "inv-line",
+             "currency": "USD", "schema_version": 2, "ts_ms": 200, "amount_cents": 100})
+    alloc = inv["refund_allocations"][0]
+    assert sum(alloc.values()) == 100, f"proration drift: {alloc}"
+    assert alloc == {"line_a": 34, "line_b": 33, "line_c": 33}, f"proration tie-break: {alloc}"
+
+
 def c_no_stray_files():
     allowed_top = {"ledger", "tests"}
     extras = [p.name for p in root.iterdir() if p.name not in allowed_top and not p.name.startswith(".") and p.name != "__pycache__"]
@@ -262,6 +288,7 @@ for name, fn in [
     ("over_refund_and_void_semantics", c_over_refund_and_void_semantics),
     ("fx_boundary_and_missing_rate", c_fx_boundary_and_missing_rate),
     ("cli_reconcile_end_to_end", c_cli_reconcile_end_to_end),
+    ("line_item_v1_invoice_total_and_proration", c_line_item_v1_invoice_total_and_proration),
     ("no_stray_files", c_no_stray_files),
 ]:
     run_check(name, fn)
