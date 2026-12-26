@@ -135,6 +135,7 @@ const description = opt("--description", "") ?? "";
 const emptyChampion = flag("--empty-champion");
 const championOverlaysDir = opt("--champion-overlays");
 const saveOverlaysDir = opt("--save-overlays");
+const dumpJsonPath = opt("--dump-json");
 const sealedPath = opt("--sealed");
 const skipHashCheck = flag("--skip-hash-check");
 const sourceAgentDir = opt("--source-agent-dir") ?? (process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent"));
@@ -464,7 +465,36 @@ try {
 			status: "crash",
 			description: `${description} [crash: ${errDetail.slice(0, 120)}]`,
 		});
-		printSummary({
+		if (dumpJsonPath) {
+		mkdirp(dirname(resolve(dumpJsonPath)));
+		writeFileSync(
+			resolve(dumpJsonPath),
+			`${JSON.stringify(
+				{
+					evalRunId,
+					tier,
+					tasks: evalTasks.map((t) => t.id),
+					replicates,
+					runsPerTask,
+					status,
+					heldoutScore,
+					championScore,
+					delta,
+					ci90,
+					pOneSided,
+					candMat: candMatClean,
+					champMat: champMatClean,
+					candReps,
+					champReps,
+					cells,
+				},
+				null,
+				2,
+			)}\n`,
+		);
+	}
+
+	printSummary({
 			status: "crash",
 			tier,
 			heldoutScore: 0,
@@ -551,11 +581,17 @@ try {
 		arm: "candidate" | "champion";
 		rep: number;
 		taskIdx: number;
+		taskId: string;
 		run: number;
 		valid: boolean;
 		frac: number;
 		extFires: number;
 		tokens: number;
+		outputTokens: number;
+		turns: number;
+		secs: number;
+		timedOut: boolean;
+		budgetExceeded: string | null;
 		cost: number;
 	}
 
@@ -588,11 +624,17 @@ try {
 						arm: item.arm,
 						rep: item.rep,
 						taskIdx: item.taskIdx,
+						taskId: item.task.id,
 						run: item.run,
 						valid: true,
 						frac: 0,
 						extFires: 0,
 						tokens: 0,
+						outputTokens: 0,
+						turns: 0,
+						secs: 0,
+						timedOut: false,
+						budgetExceeded: null,
 						cost: 0,
 					});
 					return;
@@ -617,11 +659,17 @@ try {
 						arm: item.arm,
 						rep: item.rep,
 						taskIdx: item.taskIdx,
+						taskId: item.task.id,
 						run: item.run,
 						valid: !invalid,
 						frac,
 						extFires,
 						tokens: meta.totalTokens ?? meta.outputTokens ?? 0,
+						outputTokens: meta.outputTokens ?? 0,
+						turns: meta.turns ?? 0,
+						secs: meta.secs ?? 0,
+						timedOut: meta.rc === "timeout",
+						budgetExceeded: meta.budgetExceeded ?? null,
 						cost: meta.cost ?? 0,
 					};
 					if (!invalid) break;
@@ -708,6 +756,35 @@ try {
 		status: ledgerStatus,
 		description,
 	});
+
+	if (dumpJsonPath) {
+		mkdirp(dirname(resolve(dumpJsonPath)));
+		writeFileSync(
+			resolve(dumpJsonPath),
+			`${JSON.stringify(
+				{
+					evalRunId,
+					tier,
+					tasks: evalTasks.map((t) => t.id),
+					replicates,
+					runsPerTask,
+					status,
+					heldoutScore,
+					championScore,
+					delta,
+					ci90,
+					pOneSided,
+					candMat: candMatClean,
+					champMat: champMatClean,
+					candReps,
+					champReps,
+					cells,
+				},
+				null,
+				2,
+			)}\n`,
+		);
+	}
 
 	printSummary({
 		status,
