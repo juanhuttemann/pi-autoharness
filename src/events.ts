@@ -8,7 +8,12 @@ export interface RunStats {
 	toolErrors: number;
 	tools: Record<string, number>;
 	firstInputTokens: number | null;
+	inputTokens: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
 	outputTokens: number;
+	totalTokens: number;
+	turns: number;
 	modelErrors: string[];
 	system: { sections: string[]; addendum: string; skills: string[]; chars: number };
 	skillReads: number;
@@ -38,7 +43,12 @@ export function parseEvents(jsonl: string): RunStats {
 		toolErrors: 0,
 		tools: {},
 		firstInputTokens: null,
+		inputTokens: 0,
+		cacheReadTokens: 0,
+		cacheWriteTokens: 0,
 		outputTokens: 0,
+		totalTokens: 0,
+		turns: 0,
 		modelErrors: [],
 		system: { sections: [], addendum: "", skills: [], chars: 0 },
 		skillReads: 0,
@@ -61,7 +71,7 @@ export function parseEvents(jsonl: string): RunStats {
 			role?: string;
 			content?: string | Block[];
 			sections?: Record<string, string>;
-			usage?: { input?: number; cacheRead?: number; output?: number; cost?: { total?: number } };
+			usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number; totalTokens?: number; cost?: { total?: number } };
 			stopReason?: string;
 			errorMessage?: string;
 			isError?: boolean;
@@ -80,9 +90,18 @@ export function parseEvents(jsonl: string): RunStats {
 			lines.push(`[TASK]\n${content.map((c) => c.text ?? "").join("")}`);
 		} else if (m.role === "assistant") {
 			const u = m.usage ?? {};
+			const inTok = u.input ?? 0;
+			const crTok = u.cacheRead ?? 0;
+			const cwTok = u.cacheWrite ?? 0;
+			const outTok = u.output ?? 0;
+			s.turns++;
 			s.cost += u.cost?.total ?? 0;
-			s.outputTokens += u.output ?? 0;
-			if (s.firstInputTokens === null) s.firstInputTokens = (u.input ?? 0) + (u.cacheRead ?? 0);
+			s.inputTokens += inTok;
+			s.cacheReadTokens += crTok;
+			s.cacheWriteTokens += cwTok;
+			s.outputTokens += outTok;
+			s.totalTokens += Math.max(inTok + crTok + cwTok + outTok, u.totalTokens ?? 0);
+			if (s.firstInputTokens === null) s.firstInputTokens = inTok + crTok;
 			for (const c of content) {
 				if (c.type === "text" && c.text?.trim()) {
 					lines.push(`[ASSISTANT]\n${c.text.trim()}`);

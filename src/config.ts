@@ -13,6 +13,12 @@ export interface Config {
 	concurrency: Record<string, number>;
 	workerTimeoutSec: number;
 	editorTimeoutSec: number;
+	/** Optional deterministic turn cap per worker run (enforced live over RPC). */
+	workerMaxTurns?: number;
+	/** Optional deterministic output-token cap per worker run (enforced live over RPC). */
+	workerMaxOutputTokens?: number;
+	/** Optional total token budget across all worker+editor runs in one /learn job. */
+	learnMaxTokens?: number;
 	/** Hard cap on the always-on text (sent with every request). */
 	alwaysOnMax: number;
 	/** Runs per arm on each --verify task. */

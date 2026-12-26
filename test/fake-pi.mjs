@@ -46,12 +46,36 @@ function emitSystem() {
 }
 
 let turnCount = 0;
-function handlePrompt(prompt) {
+let aborted = false;
+async function handlePrompt(prompt) {
 	emitSystem();
 	turnCount++;
 	out({ type: "message_end", message: { role: "user", content: [{ type: "text", text: prompt }] } });
 
-	if (prompt.includes("ZERO_SETTLE")) {
+	if (prompt.includes("BURN_BUDGET")) {
+		// Emit 8 assistant turns (each 200 input + 50 cacheRead + 80 output = 330 total) asynchronously
+		// so RPC live turn/token caps can abort mid-run cleanly.
+		return new Promise((resolve) => {
+			let i = 0;
+			const tick = () => {
+				if (aborted || i >= 8) return resolve();
+				i++;
+				out({
+					type: "message_end",
+					message: {
+						role: "assistant",
+						usage: { input: 200, cacheRead: 50, output: 80, cost: { total: 0.002 } },
+						content: [
+							{ type: "toolCall", name: "bash", arguments: { command: `echo step-${i}` } },
+							{ type: "text", text: `step ${i}` },
+						],
+					},
+				});
+				setTimeout(tick, 15);
+			};
+			tick();
+		});
+	} else if (prompt.includes("ZERO_SETTLE")) {
 		// Round 16 provider-glitch shape: the model thinks, then stops without acting (b20_1/b24_2).
 		// Emit a settle with ZERO tool calls so the engine's zeroSettle guard is proven at the
 		// integration layer (engine -> meta.zeroSettle -> [ZERO-SETTLE GLITCH] log), not just the parser.
@@ -161,7 +185,7 @@ function handlePrompt(prompt) {
 
 if (!isRpc) {
 	const prompt = process.argv[process.argv.length - 1];
-	handlePrompt(prompt);
+	await handlePrompt(prompt);
 } else {
 	let buf = Buffer.alloc(0);
 	process.stdin.on("data", (chunk) => {
@@ -179,11 +203,13 @@ if (!isRpc) {
 			}
 			if (cmd.type === "prompt") {
 				out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
-				handlePrompt(String(cmd.message ?? ""));
-				out({ type: "agent_settled" });
+				Promise.resolve(handlePrompt(String(cmd.message ?? ""))).then(() => {
+					if (!aborted) out({ type: "agent_settled" });
+				});
 			} else if (cmd.type === "steer") {
 				out({ id: cmd.id, type: "response", command: "steer", success: true, data: { disposition: "queued" } });
 			} else if (cmd.type === "abort") {
+				aborted = true;
 				out({ id: cmd.id, type: "response", command: "abort", success: true });
 				process.exit(0);
 			}

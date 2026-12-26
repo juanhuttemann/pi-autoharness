@@ -45,6 +45,12 @@ export interface PiRun {
 	 * `steer` / `abort` commands if the model enters a degenerate repetition loop (M2).
 	 */
 	loopGuard?: boolean | LoopGuardOpts;
+	/** Optional live cap on assistant turns (enforced over RPC). */
+	maxTurns?: number;
+	/** Optional live cap on cumulative assistant output tokens (enforced over RPC). */
+	maxOutputTokens?: number;
+	/** Optional live cap on cumulative total tokens (enforced over RPC). */
+	maxTotalTokens?: number;
 }
 
 export interface PiResult extends RunStats {
@@ -53,6 +59,8 @@ export interface PiResult extends RunStats {
 	stderrTail: string;
 	/** Live loop-breaker interventions during RPC runs, if any. */
 	loopInterventions?: string[];
+	/** Set when the run was stopped early by maxTurns, maxOutputTokens, or maxTotalTokens. */
+	budgetExceeded?: string;
 }
 
 function buildEnv(agentDir: string): NodeJS.ProcessEnv {
@@ -71,7 +79,8 @@ function splitModel(model: string): [string, string] {
 
 export async function runPi(r: PiRun): Promise<PiResult> {
 	const multiTurn = !!r.turns && r.turns.length > 1;
-	if (multiTurn || r.loopGuard) return runPiRpc(r);
+	const hasBudget = !!(r.maxTurns || r.maxOutputTokens || r.maxTotalTokens);
+	if (multiTurn || r.loopGuard || hasBudget) return runPiRpc(r);
 	const env = buildEnv(r.agentDir);
 	const [cmd, ...pre] = piCommand(r.command);
 	const [provider, id] = splitModel(r.model);
@@ -138,6 +147,10 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	const turns = r.turns && r.turns.length ? r.turns : [r.prompt];
 	const guard = r.loopGuard ? new LoopGuard(typeof r.loopGuard === "object" ? r.loopGuard : {}) : null;
 	const interventions: string[] = [];
+	let budgetExceeded: string | undefined;
+	let liveTurns = 0;
+	let liveOutTokens = 0;
+	let liveTotalTokens = 0;
 
 	const out = createWriteStream(r.eventsPath);
 	const t0 = Date.now();
@@ -213,7 +226,11 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 				command?: string;
 				success?: boolean;
 				data?: { disposition?: string };
-				message?: { role?: string; content?: Array<{ type?: string; name?: string; arguments?: unknown }> };
+				message?: {
+					role?: string;
+					usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number; totalTokens?: number };
+					content?: Array<{ type?: string; name?: string; arguments?: unknown }>;
+				};
 			};
 			try {
 				ev = JSON.parse(line);
@@ -228,7 +245,24 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 					send({ id: `steer-${++reqSeq}`, type: "steer", message: act.message });
 				}
 			}
-			if (guard && ev.type === "message_end" && ev.message?.role === "assistant" && Array.isArray(ev.message.content)) {
+			if (ev.type === "message_end" && ev.message?.role === "assistant") {
+				liveTurns++;
+				const u = ev.message.usage ?? {};
+				const outTok = u.output ?? 0;
+				const totTok = Math.max((u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + outTok, u.totalTokens ?? 0);
+				liveOutTokens += outTok;
+				liveTotalTokens += totTok;
+				if (!budgetExceeded) {
+					if (r.maxTurns && liveTurns >= r.maxTurns) budgetExceeded = `maxTurns (${liveTurns}/${r.maxTurns})`;
+					else if (r.maxOutputTokens && liveOutTokens >= r.maxOutputTokens) budgetExceeded = `maxOutputTokens (${liveOutTokens}/${r.maxOutputTokens})`;
+					else if (r.maxTotalTokens && liveTotalTokens >= r.maxTotalTokens) budgetExceeded = `maxTotalTokens (${liveTotalTokens}/${r.maxTotalTokens})`;
+					if (budgetExceeded) {
+						send({ id: `abort-${++reqSeq}`, type: "abort" });
+						turnIdx = turns.length;
+					}
+				}
+			}
+			if (guard && !budgetExceeded && ev.type === "message_end" && ev.message?.role === "assistant" && Array.isArray(ev.message.content)) {
 				for (const blk of ev.message.content) {
 					if (blk.type !== "toolCall" || !blk.name) continue;
 					const act = guard.observe(blk.name, blk.arguments);
@@ -298,5 +332,6 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 		secs,
 		stderrTail: res.stderr.slice(-2000),
 		...(interventions.length ? { loopInterventions: interventions } : {}),
+		...(budgetExceeded ? { budgetExceeded } : {}),
 	};
 }

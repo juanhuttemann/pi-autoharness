@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { applyOverlay, makeEditorAgent, stripOwned } from "../src/agentdir.ts";
 import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, type Paths } from "../src/config.ts";
-import { Job, parseSelection } from "../src/engine.ts";
+import { BudgetExhaustedError, Job, parseSelection } from "../src/engine.ts";
 import { checkExtensions, parseChecks, REFERENCE_DOCS } from "../src/extcheck.ts";
 import { install, undo } from "../src/install.ts";
 import { LoopGuard } from "../src/loopguard.ts";
@@ -297,5 +297,57 @@ test("Harness² M4: sequential k=2 chains refinement steps cleanly", async () =>
 	} finally {
 		await limiter.stop();
 		rmrf(root);
+	}
+});
+
+test("fixed budget & token accounting (F15): live maxTurns, maxOutputTokens, and learnMaxTokens caps", async () => {
+	const dir = tmp();
+	try {
+		// 1. Live maxTurns cap stops BURN_BUDGET at turn 2 (out of 8)
+		const rTurns = await runPi({
+			agentDir: dir,
+			cwd: dir,
+			prompt: "BURN_BUDGET",
+			model: "mock/m",
+			eventsPath: join(dir, "turns.jsonl"),
+			timeoutSec: 15,
+			command: [process.execPath, FAKE],
+			maxTurns: 2,
+		});
+		assert.match(rTurns.budgetExceeded ?? "", /^maxTurns \(2\/2\)/);
+		assert.equal(rTurns.turns, 2);
+		assert.equal(rTurns.inputTokens, 400);
+		assert.equal(rTurns.cacheReadTokens, 100);
+		assert.equal(rTurns.outputTokens, 160);
+		assert.equal(rTurns.totalTokens, 660);
+
+		// 2. Live maxOutputTokens cap stops BURN_BUDGET once cumulative output >= 200 (3 turns × 80 = 240)
+		const rOut = await runPi({
+			agentDir: dir,
+			cwd: dir,
+			prompt: "BURN_BUDGET",
+			model: "mock/m",
+			eventsPath: join(dir, "out.jsonl"),
+			timeoutSec: 15,
+			command: [process.execPath, FAKE],
+			maxOutputTokens: 200,
+		});
+		assert.match(rOut.budgetExceeded ?? "", /^maxOutputTokens \(240\/200\)/);
+		assert.equal(rOut.turns, 3);
+		assert.equal(rOut.outputTokens, 240);
+
+		// 3. Job enforces learnMaxTokens across runs and tracks workerTokens + editorTokens
+		const { job, limiter } = await newJob("job-budget", { learnMaxTokens: 500, workerMaxTurns: 2 });
+		try {
+			const [t] = loadFolderTasks([makeTask(dir, "tb", "BURN_BUDGET\n")]);
+			const m = await job.execute(t, {}, "r1");
+			assert.ok(m.totalTokens && m.totalTokens > 0);
+			assert.equal(job.workerTokens, m.totalTokens);
+			await assert.rejects(() => job.execute(t, {}, "r2"), BudgetExhaustedError);
+		} finally {
+			await limiter.stop();
+		}
+	} finally {
+		rmrf(dir);
 	}
 });

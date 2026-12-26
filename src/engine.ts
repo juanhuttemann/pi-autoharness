@@ -33,7 +33,12 @@ export interface RunMeta {
 	toolErrors: number;
 	tools: Record<string, number>;
 	firstInputTokens: number | null;
+	inputTokens?: number;
+	cacheReadTokens?: number;
 	outputTokens: number;
+	totalTokens?: number;
+	turns?: number;
+	budgetExceeded?: string;
 	modelErrors: string[];
 	system: PiResult["system"];
 	skillReads: number;
@@ -126,6 +131,13 @@ export interface JobDeps {
 	signal: AbortSignal;
 }
 
+export class BudgetExhaustedError extends Error {
+	constructor(used: number, limit: number) {
+		super(`learn token budget exhausted (${used}/${limit})`);
+		this.name = "BudgetExhaustedError";
+	}
+}
+
 export class Job {
 	readonly dir: string;
 	readonly snap: string;
@@ -133,6 +145,12 @@ export class Job {
 	private forbidden = new Set<string>();
 	editorCost = 0;
 	workerCost = 0;
+	editorTokens = 0;
+	workerTokens = 0;
+
+	get totalTokens(): number {
+		return this.workerTokens + this.editorTokens;
+	}
 
 	readonly id: string;
 	readonly d: JobDeps;
@@ -212,6 +230,17 @@ export class Job {
 		if (this.d.signal.aborted) throw new Error("stopped");
 	}
 
+	private checkBudget(): void {
+		const limit = this.d.config.learnMaxTokens;
+		if (limit && this.totalTokens >= limit) throw new BudgetExhaustedError(this.totalTokens, limit);
+	}
+
+	private remainingTokens(): number | undefined {
+		const limit = this.d.config.learnMaxTokens;
+		if (!limit) return undefined;
+		return Math.max(1, limit - this.totalTokens);
+	}
+
 	/** Paths masked inside bwrap so workers/editors cannot read graders, sibling jobs, ledger, or past sessions. */
 	private sandboxHidden(extra?: string[]): string[] {
 		const home = homedir();
@@ -235,8 +264,10 @@ export class Job {
 		const metaPath = join(rd, "meta.json");
 		if (existsSync(metaPath)) return readJson<RunMeta>(metaPath, null as unknown as RunMeta);
 		this.checkAbort();
+		this.checkBudget();
 		return this.slot(this.d.worker).with(async () => {
 			this.checkAbort();
+			this.checkBudget();
 			const wd = join(this.dir, "scratch", task.id, label);
 			rmrf(wd);
 			const wsRoot = join(wd, "workspace");
@@ -258,6 +289,9 @@ export class Job {
 				model: this.d.worker,
 				eventsPath: join(rd, "events.jsonl"),
 				timeoutSec: this.d.config.workerTimeoutSec,
+				maxTurns: this.d.config.workerMaxTurns,
+				maxOutputTokens: this.d.config.workerMaxOutputTokens,
+				maxTotalTokens: this.remainingTokens(),
 				signal: this.d.signal,
 				command: this.d.config.piCommand,
 			});
@@ -283,7 +317,12 @@ export class Job {
 				toolErrors: r.toolErrors,
 				tools: r.tools,
 				firstInputTokens: r.firstInputTokens,
+				inputTokens: r.inputTokens,
+				cacheReadTokens: r.cacheReadTokens,
 				outputTokens: r.outputTokens,
+				totalTokens: r.totalTokens,
+				turns: r.turns,
+				...(r.budgetExceeded ? { budgetExceeded: r.budgetExceeded } : {}),
 				modelErrors: r.modelErrors,
 				system: r.system,
 				skillReads: r.skillReads,
@@ -303,8 +342,9 @@ export class Job {
 			}
 			writeJson(metaPath, meta);
 			this.workerCost += r.cost;
+			this.workerTokens += r.totalTokens;
 			rmrf(wd);
-			this.ledger({ stage: "run", task: task.id, label, rc: r.rc, secs: r.secs, queueSecs: meta.queueSecs, cost: r.cost });
+			this.ledger({ stage: "run", task: task.id, label, rc: r.rc, secs: r.secs, queueSecs: meta.queueSecs, cost: r.cost, totalTokens: r.totalTokens, turns: r.turns, ...(r.budgetExceeded ? { budgetExceeded: r.budgetExceeded } : {}) });
 			this.d.log(`[${task.id}] ${label}: rc=${r.rc} ${r.secs}s, ${r.toolCalls} tool calls${meta.queueSecs > 1 ? `, ${meta.queueSecs}s queued` : ""}${r.zeroSettle ? " [ZERO-SETTLE GLITCH]" : ""}`);
 			return meta;
 		});
@@ -399,7 +439,10 @@ export class Job {
 		const resPath = join(od, "result.json");
 		if (existsSync(resPath)) return readJson<EditResult>(resPath, null as unknown as EditResult);
 		this.checkAbort();
+		this.checkBudget();
 		return this.slot(this.d.improver).with(async () => {
+			this.checkAbort();
+			this.checkBudget();
 			const wd = join(this.dir, "scratch", scopeDir, `edit-${label}`);
 			rmrf(wd);
 			const ws = join(wd, "ws");
@@ -435,6 +478,7 @@ export class Job {
 					thinking: editorThinking,
 					eventsPath: join(od, `events${n}.jsonl`),
 					timeoutSec: this.d.config.editorTimeoutSec,
+					maxTotalTokens: this.remainingTokens(),
 					flags: EDITOR_FLAGS,
 					loopGuard: loopGuardCfg,
 					signal: this.d.signal,
@@ -444,6 +488,7 @@ export class Job {
 			this.d.log(`editor ${label}: working`);
 			let r = await go(text, 1);
 			let cost = r.cost;
+			let tokens = r.totalTokens;
 			let notes = r.final;
 			let traj = r.trajectory;
 			const loopInterventions = [...(r.loopInterventions ?? [])];
@@ -462,6 +507,7 @@ export class Job {
 				const fix = `${text}\n\n## Your previous edit was REJECTED by the validator\n${errs.map((e) => `- ${e}`).join("\n")}\nYour edits are still in context/harness/. Fix them and reply again with <notes>.`;
 				r = await go(fix, attempts.length + 1);
 				cost += r.cost;
+				tokens += r.totalTokens;
 				notes = r.final;
 				traj += `\n\n[RETRY]\n${r.trajectory}`;
 				if (r.loopInterventions?.length) loopInterventions.push(...r.loopInterventions);
@@ -491,8 +537,9 @@ export class Job {
 			writeText(join(od, "trajectory.md"), traj);
 			writeJson(resPath, res);
 			this.editorCost += cost;
+			this.editorTokens += tokens;
 			rmrf(wd);
-			this.ledger({ stage: "edit", scope: scopeDir, label, cost, rejected: attempts.map((a) => a.length), fellBack, rc: r.rc, ...(loopInterventions.length ? { loopInterventions } : {}) });
+			this.ledger({ stage: "edit", scope: scopeDir, label, cost, totalTokens: tokens, rejected: attempts.map((a) => a.length), fellBack, rc: r.rc, ...(loopInterventions.length ? { loopInterventions } : {}) });
 			this.d.log(`editor ${label}: done ($${cost.toFixed(4)})`);
 			return res;
 		});
@@ -804,8 +851,12 @@ export class Job {
 		const od = join(this.dir, "tasks", task.id, "edits", "reflect");
 		const resPath = join(od, "result.json");
 		if (existsSync(resPath)) return readJson(resPath, { experience: null, revisions: {} });
+		this.checkAbort();
+		this.checkBudget();
 		const H = this.d.owned;
 		return this.slot(this.d.improver).with(async () => {
+			this.checkAbort();
+			this.checkBudget();
 			const wd = join(this.dir, "scratch", task.id, "reflect");
 			rmrf(wd);
 			const ws = join(wd, "ws");
@@ -860,6 +911,7 @@ export class Job {
 				thinking: editorThinking,
 				eventsPath: join(od, "events.jsonl"),
 				timeoutSec: this.d.config.editorTimeoutSec,
+				maxTotalTokens: this.remainingTokens(),
 				flags: EDITOR_FLAGS,
 				loopGuard: this.d.config.editorLoopGuard !== false,
 				signal: this.d.signal,
@@ -875,10 +927,11 @@ export class Job {
 				if (text.trim() && text !== before[u.entry] && (/^##\s*Lessons/im.test(text) || retiredReason(text))) revisions[u.entry] = text;
 			}
 			writeText(join(od, "trajectory.md"), r.trajectory);
-			writeJson(resPath, { experience, revisions, cost: r.cost, final: r.final });
+			writeJson(resPath, { experience, revisions, cost: r.cost, totalTokens: r.totalTokens, final: r.final });
 			this.editorCost += r.cost;
+			this.editorTokens += r.totalTokens;
 			rmrf(wd);
-			this.ledger({ stage: "reflect", task: task.id, cost: r.cost, experience: !!experience, revised: Object.keys(revisions) });
+			this.ledger({ stage: "reflect", task: task.id, cost: r.cost, totalTokens: r.totalTokens, experience: !!experience, revised: Object.keys(revisions) });
 			this.d.log(`[${task.id}] reflector: ${experience ? "new entry" : "no new entry"}${Object.keys(revisions).length ? `, revised ${Object.keys(revisions).length}` : ""}`);
 			return { experience, revisions };
 		});
