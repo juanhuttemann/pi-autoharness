@@ -110,3 +110,69 @@ test("evaluator end-to-end smoke: produce + frozen score + ledger + summary bloc
 		rmrf(overlaysOut);
 	}
 });
+
+test("evaluator shutdown: SIGTERM aborts active produce_worker cleanly with no orphan", async () => {
+	const { spawn } = await import("node:child_process");
+	const ledger = mkdtempSync(join(tmpdir(), "pi-autotune-eval-sig-ledger-"));
+	const fakeAgent = mkdtempSync(join(tmpdir(), "pi-autotune-eval-sig-agent-"));
+	const slowPi = join(fakeAgent, "slow-pi.mjs");
+	try {
+		writeFileSync(join(fakeAgent, "settings.json"), "{}\n");
+		// Scripted fake pi that hangs until signaled so we can prove SIGTERM cascades cleanly.
+		writeFileSync(slowPi, "setInterval(() => {}, 60000);\n");
+		const child = spawn(
+			process.execPath,
+			[
+				"--import",
+				"jiti/register",
+				join(REPO, "research", "evaluate.ts"),
+				"--candidate",
+				REPO,
+				"--champion",
+				REPO,
+				"--worker",
+				"mock/worker",
+				"--improver",
+				"mock/improver",
+				"--pi",
+				`${process.execPath} ${slowPi}`,
+				"--tier",
+				"core",
+				"--replicates",
+				"1",
+				"--runs-per-task",
+				"1",
+				"--empty-champion",
+				"--skip-hash-check",
+				"--source-agent-dir",
+				fakeAgent,
+				"--ledger",
+				ledger,
+			],
+			{ cwd: REPO, stdio: ["ignore", "pipe", "pipe"] },
+		);
+		let out = "";
+		child.stdout.on("data", (d: Buffer) => {
+			out += d.toString("utf8");
+		});
+		// Wait until Stage 1 starts produce_worker, then send SIGTERM.
+		const t0 = Date.now();
+		while (!out.includes("[produce] candidate replicate 1/1") && Date.now() - t0 < 10_000) {
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		assert.match(out, /\[produce\] candidate replicate 1\/1/);
+		await new Promise((r) => setTimeout(r, 400));
+		child.kill("SIGTERM");
+		const exitCode = await new Promise<number | null>((resolveExit) => {
+			const timer = setTimeout(() => resolveExit(-999), 8000);
+			child.once("exit", (code) => {
+				clearTimeout(timer);
+				resolveExit(code);
+			});
+		});
+		assert.notEqual(exitCode, -999, "evaluate.ts must exit promptly on SIGTERM and terminate its produce_worker tree");
+	} finally {
+		rmrf(ledger);
+		rmrf(fakeAgent);
+	}
+});

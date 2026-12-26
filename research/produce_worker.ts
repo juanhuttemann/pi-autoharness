@@ -92,6 +92,28 @@ const config = {
 const limiter = new Limiter((prov) => config.concurrency[prov] ?? 1);
 await limiter.start();
 
+// Abort cleanly if signaled OR if parent evaluate.ts dies abruptly (prevents orphaned workers burning GPU/tokens).
+const initialPpid = process.ppid;
+const stopCtrl = new AbortController();
+const triggerStop = () => {
+	if (!stopCtrl.signal.aborted) stopCtrl.abort();
+};
+process.on("SIGINT", triggerStop);
+process.on("SIGTERM", triggerStop);
+const ppidWatch = setInterval(() => {
+	if (initialPpid <= 1) return;
+	if (process.ppid !== initialPpid) {
+		triggerStop();
+		return;
+	}
+	try {
+		process.kill(initialPpid, 0);
+	} catch {
+		triggerStop();
+	}
+}, 2000);
+ppidWatch.unref();
+
 const logs: string[] = [];
 const job = new Job("produce", {
 	paths: { agentDir, state: stateDir, work: workDir },
@@ -104,7 +126,7 @@ const job = new Job("produce", {
 	hiddenPaths: [...hiddenPaths, repoDir],
 	roBindPaths,
 	log: (line) => logs.push(line),
-	signal: new AbortController().signal,
+	signal: stopCtrl.signal,
 });
 
 interface FunnelStats {
@@ -169,6 +191,9 @@ try {
 } catch (e) {
 	errorMsg = (e as Error).message ?? String(e);
 } finally {
+	clearInterval(ppidWatch);
+	process.off("SIGINT", triggerStop);
+	process.off("SIGTERM", triggerStop);
 	await limiter.stop();
 }
 

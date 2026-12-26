@@ -241,3 +241,23 @@ bench runs; update this file when a round discovers a new quirk.
 - **Three A/Bs on the same task/task-set are the minimum before calling any b27 movement
   signal.** Rounds 12, 13, 14 each told a different accuracy story; only the third (clean
   grader) was interpretable. Budget for it.
+
+## Phase 0 autoresearch operational quirks (2026-12-26)
+
+- **Match `CONCURRENCY` to the inference server's real `--max-concurrent` slots.** A dual-GPU
+  tensor-parallel server (`xe-serve --devices 0,1 --tp 2 --max-concurrent 1 --prefix-cache-mb 1024`)
+  only processes 1 request at a time. Sending `CONCURRENCY=4` provides zero parallelism, thrashes
+  in-VRAM KV prefix caches across 4 interleaved sessions, inflates per-run wall time into spurious
+  `workerTimeoutSec` timeouts, and triggers retries. Because `Job.slot(prov)` gates whole runs
+  before starting each run's timeout timer, `CONCURRENCY=1` preserves hot prefix cache locality
+  for the full lifetime of every worker/editor session and eliminates queue-induced timeouts.
+- **`research/*.ts` must stay in `tsconfig.json` `include`.** Omitting `research/` from
+  `tsconfig.json` allowed an out-of-scope variable bug in `evaluate.ts`'s crash branch to pass
+  `npm run typecheck`. Fixed by including `"research/*.ts"` in `tsconfig.json`.
+- **Orphaned `produce_worker.ts` on parent exit.** `evaluate.ts` spawns `produce_worker.ts` via
+  `runProc` (`detached: true`). Both `evaluate.ts` (`SIGINT`/`SIGTERM` -> shared `AbortController`)
+  and `produce_worker.ts` (`SIGINT`/`SIGTERM` + `process.ppid` watchdog) now abort cleanly so a
+  dead parent can never leave orphaned workers burning GPU/tokens.
+- **`pkill -f` self-match trap.** Never run `pkill -f "pattern"` from a shell whose own command
+  line contains `"pattern"` — bracket the first character (`pkill -f "[p]attern"`) so it never
+  kills itself.

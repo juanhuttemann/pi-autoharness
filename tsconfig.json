@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "review/*.ts"]
+  "include": ["src", "test", "review/*.ts", "research/*.ts"]
 }

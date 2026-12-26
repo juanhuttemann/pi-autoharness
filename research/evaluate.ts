@@ -216,6 +216,15 @@ if (!evalTasks.length) {
 
 const evalRunId = `eval-${stamp()}`;
 const scratchRoot = mkdtempSync(join(tmpdir(), "pi-autotune-eval-"));
+const stopCtrl = new AbortController();
+const onStopSignal = (sig: NodeJS.Signals) => {
+	if (!stopCtrl.signal.aborted) {
+		console.error(`[evaluate] received ${sig}, aborting active child processes...`);
+		stopCtrl.abort();
+	}
+};
+process.on("SIGINT", onStopSignal);
+process.on("SIGTERM", onStopSignal);
 const hiddenAll = [
 	EVAL_ROOT,
 	candidateDir,
@@ -271,7 +280,7 @@ async function produceReplicate(repo: string, arm: "candidate" | "champion", idx
 		...(sourceAgentDir && existsSync(sourceAgentDir) ? ["--source-agent-dir", sourceAgentDir] : []),
 	];
 	const timeoutMs = Math.max(600_000, (thresholds.editorTimeoutSec + thresholds.workerTimeoutSec) * trainPaths.length * 4 * 1000);
-	const r = await runProc(process.execPath, args, { cwd: EVAL_ROOT, timeoutMs });
+	const r = await runProc(process.execPath, args, { cwd: EVAL_ROOT, timeoutMs, signal: stopCtrl.signal });
 	if (existsSync(outFile)) {
 		return readJson<ProduceOut>(outFile, {
 			ok: false,
@@ -418,9 +427,11 @@ try {
 	const candReps: ProduceOut[] = [];
 	const champReps: ProduceOut[] = [];
 	for (let r = 1; r <= replicates; r++) {
+		if (stopCtrl.signal.aborted) break;
 		const tCand = Date.now();
 		console.log(`[produce] candidate replicate ${r}/${replicates}`);
 		const candRep = await produceReplicate(candidateDir, "candidate", r);
+		if (stopCtrl.signal.aborted) break;
 		candReps.push(candRep);
 		console.log(
 			`[produce] candidate replicate ${r}/${replicates} done in ${((Date.now() - tCand) / 1000).toFixed(1)}s (ok=${candRep.ok}, keepBase=${candRep.keepBase}, learn=${(candRep.learnTokens / 1e6).toFixed(2)}M, tasks=${candRep.funnel.tasksRun}, lib=${candRep.funnel.libraryAdded}, budgetHit=${candRep.funnel.budgetHit})`,
@@ -437,6 +448,7 @@ try {
 			const tChamp = Date.now();
 			console.log(`[produce] champion replicate ${r}/${replicates}`);
 			champRep = await produceReplicate(championDir, "champion", r);
+			if (stopCtrl.signal.aborted) break;
 			console.log(
 				`[produce] champion replicate ${r}/${replicates} done in ${((Date.now() - tChamp) / 1000).toFixed(1)}s (ok=${champRep.ok}, keepBase=${champRep.keepBase}, learn=${(champRep.learnTokens / 1e6).toFixed(2)}M, tasks=${champRep.funnel.tasksRun}, lib=${champRep.funnel.libraryAdded}, budgetHit=${champRep.funnel.budgetHit})`,
 			);
@@ -445,6 +457,10 @@ try {
 		if (saveOverlaysDir) {
 			writeFileSync(join(saveOverlaysDir, `champ_rep_${r}.json`), `${JSON.stringify(champRep, null, 2)}\n`);
 		}
+	}
+	if (stopCtrl.signal.aborted) {
+		process.exitCode = 130;
+		throw new Error("aborted by signal");
 	}
 
 	const candCrashed = candReps.some((x) => !x.ok);
@@ -560,7 +576,7 @@ try {
 		hiddenPaths: hiddenAll,
 		roBindPaths: roBinds,
 		log: () => {},
-		signal: new AbortController().signal,
+		signal: stopCtrl.signal,
 	});
 	await scoreJob.init();
 
@@ -825,6 +841,10 @@ try {
 		netLoc,
 	});
 	if (status === "invalid") process.exit(1);
+} catch (e) {
+	if (!stopCtrl.signal.aborted) throw e;
 } finally {
+	process.off("SIGINT", onStopSignal);
+	process.off("SIGTERM", onStopSignal);
 	rmrf(scratchRoot);
 }
