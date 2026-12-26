@@ -2199,3 +2199,79 @@ sound — only the task choice was wrong.
   the reference run MUST complete (rc != timeout) before the ablation is meaningful.
 - **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 8
   broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.
+
+## Round 25 — 2026-12-26
+
+Pre-registration (BEFORE measuring):
+
+- **Target (M5 open item, R24's Next — a task whose reference run COMPLETES):** R24 proved t3 is a
+  timeout-spiral task (wrong probe). R24's Next: use a hard task whose reference run finishes within
+  the timeout so the recursion stages actually run. From the R16 data, **b24-ledger-audit is the only
+  in-band hard task whose reference run completes** (medianSecs 534 < 900). Promoted it to a `/learn`
+  task folder (`review/tasks/b24-learn`, a copy — the held-out bench set stays intact) and run the
+  live k>1 ablation: k=1 vs k=2 `--mode parallel` `/learn` jobs, n=1 smoke per arm.
+- **Win criterion:** k=2 produces a better adopted harness than k=1 on b24 (the reference run must
+  COMPLETE for both arms — rc != timeout — or the ablation is inconclusive again). A validated gain
+  would scale to n>=3; a null/negative is recorded honestly.
+- **Setup:** drive-learn RPC driver, calibrated model, workerTimeoutSec 900 (b24 completes in 534s),
+  n=1 smoke per arm. Pre-check: confirm ONE reference run on b24-learn completes before launching both
+  arms (R24's lesson — a cheap pre-check flags an unsuitable task in ~10 min instead of running both).
+
+### Round 25 results
+
+**The ablation ran on a completable task (b24-learn) but hit a DIFFERENT confound: a leak.**
+Promoted b24-ledger-audit to `review/tasks/b24-learn` (the only in-band hard task whose reference run
+completes — 534s, unlike t3/b13/b15/b20/b21 which timeout-spiral). Removed its `task.json` (a bench
+suite-tagging file that became a spurious hidden-marker leak). Ran k=1 then k=2 `--mode parallel`
+`/learn` jobs, n=1 smoke per arm.
+
+- **k=1 arm:** CLEAN. Reference run completed (rc=0, 154.6s, 14 calls), full pipeline ran
+  (reference✔ propose✔ probe✔ compose✔ check✔ reflect✔), and `b24-learn: harness changed; lesson
+  saved to the library` — adopted, no leak, no skip.
+- **k=2 arm:** LEAK-SKIPPED. Reference completed, propose ran, but `probe_dom1`'s trajectory hit a
+  **leak**: the model wandered outside its workspace and ran a filesystem scan that listed
+  `review/bench/*/task.md` paths (including the held-out `b24-ledger-audit` source), so the task-dir
+  hidden-marker leaked into `pool/dom1/rollout.md`, which the compose1 editor then saw →
+  `LEAK: grader material in model context` → `b24-learn: skipped`. The k>1 path DID engage
+  (`running 2 independent composers` fired) but the leak aborted it before the selector.
+
+**Verdict: NULL / inconclusive for M5 — but with a real, actionable finding.** The recursion ablation
+still cannot compare k=1 vs k=2 because the k=2 arm was leak-skipped. BUT the round surfaced a
+genuine harness issue: **the model non-deterministically wanders outside its workspace and can
+discover held-out bench tasks via filesystem scans.** The k=1 arm's probe runs did NOT wander (0
+bench-path mentions); the k=2 arm's `probe_dom1` DID (100 mentions) — the same task, same model,
+different run. This is a sandbox/leak-hardening target, not a recursion target: the k>1 path is
+*more exposed* to leaks because it runs more probe runs, but the root cause is that a worker can
+`ls`/`find` its way out of the workspace into the repo's held-out task folders.
+
+**Durable artifacts:** (1) b24-learn is a viable `/learn` probe (reference completes in 155s, k=1
+adopts cleanly); (2) the evidence that worker wandering is non-deterministic and can leak held-out
+task paths — a concrete leak-hardening lead (sandbox the worker's filesystem view, or strip repo
+paths from what a scan can reach); (3) the drive-learn + k>1 path is confirmed working end-to-end on
+a completable task (k=1 adopted; k=2 ran 2 composers before the leak).
+
+### Retro
+
+1. Predicted right: that b24 (a completable task) would let the recursion stages run — k=1 ran the
+   full pipeline and adopted, k=2 engaged 2 composers.
+2. Surprised: the leak. The model wandered out of its workspace and found the held-out bench tasks —
+   a confound neither round anticipated. It is non-deterministic (k=1 clean, k=2 leaked on the same
+   task), which is exactly why it needs a guard rather than a one-off rerun.
+3. Slower than needed: ~50 min per arm for an inconclusive result. The leak was invisible until the
+   k=2 arm ran; a pre-check that scans a probe trajectory for repo paths before launching both arms
+   would have flagged the wandering risk earlier.
+
+### Next
+
+- **Round 26 candidate (one bounded target, from this round's evidence):** the actionable finding is
+  the **worker-wandering leak** — the model can `ls`/`find` its way out of the workspace into the
+  repo's held-out task folders, leaking grader material. Options: (a) harden the worker sandbox so a
+  filesystem scan cannot reach the repo's task/bench folders (the bubblewrap sandbox already mounts
+  `/` read-only — tighten it, or strip absolute repo paths from what a scan can enumerate), OR (b)
+  make the leak tripwire + retry skip the wandering run and re-probe (treat a leaked probe like a
+  zero-settle glitch: exclude and retry), OR (c) re-run the k=2 arm hoping for a clean run (cheap but
+  non-deterministic, so weak evidence). Prefer (a): it fixes the root cause rather than papering over
+  it, and a sandbox that cannot reach held-out tasks protects EVERY future task, not just b24.
+  Pre-register before measuring.
+- **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 8
+  broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.

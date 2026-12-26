@@ -4,6 +4,19 @@ All notable changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual trends live in [review/PROGRESS.md](review/PROGRESS.md).
 
+- **Round 25 (2026-12-26) — NULL / inconclusive, with a real finding (worker-wandering leak).**
+  Promoted b24-ledger-audit to `review/tasks/b24-learn` (the only in-band hard task whose reference run
+  completes — 534s) to run the M5 recursion ablation on a completable task. **k=1 arm CLEAN**: reference
+  rc=0/154.6s/14 calls, full pipeline ran, `b24-learn` adopted (harness changed, lesson saved). **k=2
+  arm LEAK-SKIPPED**: `probe_dom1`'s trajectory hit a leak — the model wandered outside its workspace and
+  ran a filesystem scan listing `review/bench/*/task.md` (including the held-out source), so the task-dir
+  hidden-marker leaked into `pool/dom1/rollout.md` → compose1 saw it → skipped. The k>1 path DID engage
+  (`running 2 independent composers` fired) but the leak aborted it before the selector. The wandering is
+  **non-deterministic** (k=1 probe runs: 0 bench-path mentions; k=2 probe_dom1: 100). Root cause: a worker
+  can `ls`/`find` its way out of the workspace into the repo's held-out task folders. Verdict: the
+  recursion ablation is still inconclusive, but the round surfaced a genuine leak-hardening target — a
+  worker sandbox that cannot reach held-out tasks would protect every future task, not just b24.
+
 ## [Unreleased]
 
 ### Added
