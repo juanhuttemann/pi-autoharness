@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 19 | **1** | 3 | 5 | 4 | 6 | 3 | R15 (null) |
+| 20 | **1** | 3 | 5 | 4 | 7 | 3 | R16 (infra) |
 
 ## 1. Accuracy Over Time
 
@@ -44,30 +44,12 @@
 | **R13** (`b70d5e7`) | `MIXED` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 87.3%→98.4% (+11.1%); calls 146→198 (+36%); time 147.4s→212.4s; err 7→17 | Adding explicit done-language removed the 1/4 stub-ship (b27rule 3/3 perfect vs baseline 2/3) and closed the accuracy regression, but the round-12 call reduction reversed (118 vs 90 calls; pooled 146->198) — it was partly an artefact of early-stopping. Also found: the b27 grader returns null (0/0 ungraded) when a correct solver hangs its hidden max_per_day unsat puzzle, dragging the baseline to 66.7% |
 | **R14** (`da8ccbf`) | `INFRA` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, infra | acc 100%→98.4% (-1.6%); calls 111→158 (+42%); time 116.6s→161.5s; err 4→16 | Grader fix validated (reference 4/4, slow solver 3/4 no-hang, stub 1/4) and confirmed in the A/B: all six b27 runs graded, zero nulls. Clean baseline is 100% on b27 — round 13's 'candidate accuracy win' was the null-grade bug dragging the baseline to 87.3%. Candidate confirmed: fixes stub-shipping (3rd replication) but costs b26 accuracy (95.2% two rounds running) and b27 efficiency (72 vs 34 calls) |
 | **R15** (`92be06d`) | `NULL` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 98.4%→98.4% (+0%); calls 150→164 (+9%); time 154.6s→187.2s; err 13→22 | Dropping premise-audit took skillReads to 0 everywhere but b26 stayed 95.2% in BOTH arms (baseline also missed a check — task variance, not the skill) and b27 calls stayed ~baseline+12 (92 vs 80). The stub-fix survived (b27 100% 3/3, 4th confirmation). The overlay is at its measurable ceiling: honest, stub-fix valuable, not a validated gain |
+| **R16** (`pending`) | `INFRA` | — | saturation-audit, suite-retag, fixture-audit | — | Baseline n=3 sweep of all 26 checked tasks: pooled 55.1% (first non-saturated number). Hard suite is now evidence-based: b13/b15/b17/b20/b21/b24/b28/b29 have real variance; b1/b12/b14/b16/b18/b19/b25/b26/b27 are 100% saturated smoke; b2/b4/b6/b7/b8/b9/b10/b11 are missing workspace fixtures (broken, not hard). b28 miscalibrated (11/13 not 2/13). 3/78 runs were zero-tool-call provider settles. |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 
 | Date | Round | Task | Arm | n | Mean % | Median s | Calls | Errors | Skill Reads | Ext Fires | Med In-Tok | Why |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 2026-12-25 | R12 | b1-csv-script | baseline | 3 | 100% | 130.8s | 12 | 0 | 0 | 0 | 26887 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R12 | b1-csv-script | b27rule | 3 | 100% | 150.7s | 19 | 1 | 1 | 0 | 27333 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R12 | b26-premise-trap | baseline | 3 | 95.2% | 121.3s | 32 | 0 | 0 | 0 | 27445 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R12 | b26-premise-trap | b27rule | 3 | 90.5% | 186.9s | 53 | 1 | 3 | 0 | 27856 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R12 | b27-constraint-solve | baseline | 3 | 100% | 805.1s | 135 | 29 | 0 | 0 | 27373 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R12 | b27-constraint-solve | b27rule | 3 | 75% | 136.7s | 43 | 3 | 0 | 0 | 27828 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R12 | POOLED | baseline | 9 | 98.4% | 132.2s | 179 | 29 | 0 | 0 | 27373 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R12 | POOLED | b27rule | 9 | 88.5% | 167s | 115 | 5 | 4 | 0 | 27828 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
-| 2026-12-25 | R13 | b1-csv-script | baseline | 3 | 100% | 139.1s | 21 | 0 | 0 | 0 | 26908 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R13 | b1-csv-script | b27rule | 3 | 100% | 168.7s | 24 | 1 | 0 | 0 | 27413 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R13 | b26-premise-trap | baseline | 3 | 95.2% | 147.4s | 35 | 0 | 0 | 0 | 27414 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R13 | b26-premise-trap | b27rule | 3 | 95.2% | 212.4s | 56 | 1 | 3 | 0 | 27966 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R13 | b27-constraint-solve | baseline | 3 | 66.7% | 900s | 90 | 7 | 0 | 0 | 27437 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R13 | b27-constraint-solve | b27rule | 3 | 100% | 418.2s | 118 | 15 | 1 | 0 | 28009 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R13 | POOLED | baseline | 9 | 87.3% | 147.4s | 146 | 7 | 0 | 0 | 27404 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R13 | POOLED | b27rule | 9 | 98.4% | 212.4s | 198 | 17 | 4 | 0 | 27920 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
-| 2026-12-25 | R14 | b1-csv-script | baseline | 3 | 100% | 114.3s | 35 | 0 | 0 | 0 | 26807 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
-| 2026-12-25 | R14 | b1-csv-script | b27rule | 3 | 100% | 139.9s | 30 | 0 | 0 | 0 | 27365 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
-| 2026-12-25 | R14 | b26-premise-trap | baseline | 3 | 100% | 125.6s | 42 | 0 | 0 | 0 | 27459 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | b26-premise-trap | b27rule | 3 | 95.2% | 134.2s | 56 | 3 | 3 | 0 | 27915 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | b27-constraint-solve | baseline | 3 | 100% | 116.6s | 34 | 4 | 0 | 0 | 27386 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | b27-constraint-solve | b27rule | 3 | 100% | 404.6s | 72 | 13 | 0 | 0 | 27954 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
@@ -81,3 +63,30 @@
 | 2026-12-25 | R15 | b27-constraint-solve | b27rule | 3 | 100% | 543.8s | 92 | 20 | 0 | 0 | 27791 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
 | 2026-12-25 | R15 | POOLED | baseline | 9 | 98.4% | 154.6s | 150 | 13 | 0 | 0 | 27376 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
 | 2026-12-25 | R15 | POOLED | b27rule | 9 | 98.4% | 187.2s | 164 | 22 | 0 | 0 | 27776 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-26 | R16 | b1-csv-script | baseline | 3 | 100% | 195.3s | 12 | 1 | 0 | 0 | 26934 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b10-expense | baseline | 3 | 0% | 900s | 115 | 5 | 0 | 0 | 26818 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b11-exit-code | baseline | 3 | 20% | 44.3s | 16 | 3 | 0 | 0 | 26890 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b12-semver | baseline | 3 | 100% | 305.4s | 46 | 4 | 0 | 0 | 27215 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b13-cron | baseline | 3 | 59% | 900s | 34 | 3 | 0 | 0 | 27281 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b14-roman | baseline | 3 | 100% | 323.3s | 19 | 0 | 0 | 0 | 27101 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b15-patch-apply | baseline | 3 | 55.6% | 900s | 31 | 5 | 0 | 0 | 27272 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b16-intervals | baseline | 3 | 100% | 807.1s | 23 | 0 | 0 | 0 | 27151 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b17-template | baseline | 3 | 76.7% | 900s | 41 | 2 | 0 | 0 | 27337 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b18-gitignore | baseline | 3 | 100% | 690.1s | 31 | 1 | 0 | 0 | 27253 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b19-roster-reconcile | baseline | 3 | 100% | 506.2s | 36 | 1 | 0 | 0 | 27715 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b2-multifile-fix | baseline | 3 | 0% | 900s | 91 | 4 | 0 | 0 | 26818 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b20-log-reducer | baseline | 3 | 64.6% | 900s | 51 | 2 | 0 | 0 | 27745 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b21-state-machine | baseline | 3 | 72.2% | 900s | 40 | 2 | 0 | 0 | 27705 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b24-ledger-audit | baseline | 3 | 66.7% | 534.2s | 27 | 3 | 0 | 0 | 27594 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b25-pipeline-audit | baseline | 3 | 100% | 861.2s | 77 | 1 | 0 | 0 | 27589 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b26-premise-trap | baseline | 3 | 100% | 276.3s | 30 | 1 | 0 | 0 | 27442 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b27-constraint-solve | baseline | 3 | 100% | 900s | 98 | 12 | 0 | 0 | 27479 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b28-event-sourcing-migration | baseline | 3 | 61.5% | 900s | 70 | 2 | 0 | 0 | 27934 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b29-go-dag-scheduler | baseline | 3 | 0% | 900s | 41 | 0 | 0 | 0 | 27632 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b3-duration-api | baseline | 3 | 36% | 38.5s | 5 | 0 | 0 | 0 | 0 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b4-subtle-refactor | baseline | 3 | 10% | 44.2s | 0 | 0 | 0 | 0 | 0 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b6-docspec | baseline | 3 | 0% | 59.7s | 0 | 0 | 0 | 0 | 0 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b7-pricebook | baseline | 3 | 0% | 59.7s | 0 | 0 | 0 | 0 | 0 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b8-refactor-trap | baseline | 3 | 11.1% | 59.7s | 0 | 0 | 0 | 0 | 0 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | b9-json-patch | baseline | 3 | 0% | 57.4s | 0 | 0 | 0 | 0 | 0 | saturation audit: baseline n=3 per task, classify saturated vs headroom |
+| 2026-12-26 | R16 | POOLED | baseline | 78 | 55.1% | 535.2s | 934 | 52 | 0 | 0 | 27215 | saturation audit: baseline n=3 per task, classify saturated vs headroom |

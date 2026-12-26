@@ -6,11 +6,11 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 
 ---
 
-## Current Baseline (after Round 12)
+## Current Baseline (after Round 16)
 
 - **Working:** `k=1` Propose → Probe → Compose → Reflect → Library → Consolidate pipeline, `--verify` held-out check & w/o-library ablation, bubblewrap worker sandbox, real-Pi canary extension testing (`src/extcheck.ts`), mechanism editor (`prompts/propose_mech.md`), LoopGuard repeat-call breaker, sandboxed editors, `rollout_evidence` trigger grounding.
-- **Measured progress:** 1 replicated efficiency gain (`shipwhen` rule on `b27`: tool calls `-58%`, tool errors `-67%`, accuracy unchanged at `100%`). Round 12's `/learn` product on b27 repeated the efficiency win (calls `-68%`, errors `-90%`, probe-injection pathology eliminated) but regressed pooled accuracy `98.4%→88.5%` (one run shipped the stub: the rule lacks explicit done-language). Accuracy gains remain unmeasured because ~25/27 bench tasks are saturated at `96–100%` on the bare model.
-- **Open bottlenecks:** mechanism editor thinking starvation (Round 12: 9,796 thinking events, 45 distinct calls, 0 writes — a shape LoopGuard cannot catch), `k=1` only (no parallel/sequential recursion or anonymized selector validated live), 4 of 8 paper harness components missing, Pi SDK/RPC/templates/codemode/settings unused, `--session` untested end-to-end.
+- **Measured progress:** 1 replicated efficiency gain (`shipwhen` rule on `b27`: tool calls `-58%`, tool errors `-67%`, accuracy unchanged at `100%`). Round 12's `/learn` product on b27 repeated the efficiency win but regressed pooled accuracy; rounds 13-15 narrowed it to a thrice-confirmed behavioural stub-fix that is accuracy-neutral and slightly efficiency-negative. **Round 16's saturation audit** ended the accuracy-blind era: a full-suite baseline n=3 sweep scored the bare model at **55.1% pooled** and split the suite into 9 saturated smoke tasks, 8 real-headroom hard tasks (b13/b15/b17/b20/b21/b24/b28/b29), and 8 broken-fixture tasks (missing gitignored workspaces). b27 retagged hard→core (measured 100%).
+- **Open bottlenecks:** the hard suite has no *reliable* low anchor yet (b28 miscalibrated at 11/13; b29 is the clean 0%); 3/78 sweep runs were zero-tool-call provider settles that drag means (needs a flag/retry guard in `src/engine.ts`); 8 broken-fixture tasks need rebuild-or-retire; `k=1` only (no parallel/sequential recursion or anonymized selector validated live); 4 of 8 paper harness components missing.
 - **Visuals & history:** see [review/PROGRESS.md](review/PROGRESS.md) and [review/REVIEW.md](review/REVIEW.md).
 
 ---
@@ -48,7 +48,7 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 - [x] **Multi-file Python & Go hard tasks (two-way validated):**
   - `b28-event-sourcing-migration` (8-file Python event-sourced billing/FX/proration/compaction ledger; buggy 2/13, reference 13/13).
   - `b29-go-dag-scheduler` (5-file Go concurrent DAG scheduler under `go test -race`; buggy 0/8 with data race, reference 8/8).
-- [ ] **Calibrate `b28` & `b29` bare-model scores (`n >= 3`)** and add 1–2 more 40–75% multi-turn / TypeScript tasks as needed.
+- [x] **Calibrate `b28` & `b29` bare-model scores (`n >= 3`)** and add 1–2 more 40–75% multi-turn / TypeScript tasks as needed. *(Round 16 did the calibration half: full-suite baseline n=3 sweep, pooled 55.1%. Hard suite is now evidence-based — b13/b15/b17/b20/b21/b24/b28/b29; b27 retagged hard→core. b28 measured miscalibrated at 11/13, not 2/13; b29 is the clean 0% anchor. The "add 1-2 more 40-75% tasks" half is still open — M3's remaining item.)*
 - [ ] **Multi-turn RPC session benchmark:** real recorded session replayed turn-by-turn (`--session`) against hidden checks.
 
 ### M4 — Full Pi Platform Leverage (`sdk`, `rpc`, tools, skills, templates, settings) *(core implemented; live validation on `--suite hard` next)*

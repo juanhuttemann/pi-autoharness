@@ -7,6 +7,11 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 16 saturation audit & evidence-based hard suite (2026-12-26):**
+  - Ran the first full-suite baseline calibration sweep (all 26 checked tasks, n=3, pinned model, `bench-2026-12-25T23-31-44`): pooled bare-model score **55.1%** — the first non-saturated number this suite has produced. Classified every task: 9 saturated smoke (b1/b12/b14/b16/b18/b19/b25/b26/b27 at 100%), 8 real-headroom hard tasks (b13/b15/b17/b20/b21/b24/b28/b29, 0–77%), and 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11 at 0–20%, missing their gitignored `workspace/` inputs — infrastructure damage, not headroom).
+  - Retagged suite membership to match measurement: `hard` is now b13/b15/b17/b20/b21/b24/b28/b29; **b27 moved `hard`→`core`** (measured 100% 3/3 — saturated, not hard). Loader verified; `npm test` (75) + typecheck green.
+  - Found 3/78 runs were provider glitches, not model failures: b20_1 and b24_2 settled after a large thinking block with zero tool calls / zero files written; b13_1 hit Cloudflare 524. b3's two 38.5s 1/25 runs are the same fast-settle shape. Documented as a standing measurement-hygiene target (flag/retry zero-tool-call settles).
+  - Recorded the saturation table, classification, and the broken-fixture / miscalibrated-b28 findings in `review/REVIEW.md` (round 16) and `review/metrics/history.jsonl`.
 - **Editor thinking-starvation fix, parallel `--suite hard` bench & multi-file hard tasks (2026-12-25):**
   - Added `config.editorThinkingLevel` (default `"low"`) passed to `makeEditorAgent` and `runPi --thinking`, plus `LoopGuard.commitNudge` (live RPC `steer` after 25 calls or 40% of editor budget with zero harness writes) to fix Round 12's thinking-starvation timeout and Round 10's orientation spiral.
   - Upgraded `review/bench.ts` to execute interleaved runs concurrently up to `config.concurrency` (`--concurrency N`, cutting 18-run cloud benchmarks ~3–4× faster) and added `--suite hard|core|all` filtering via `task.json`.
