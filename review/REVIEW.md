@@ -2122,3 +2122,16 @@ would have proved nothing, but driving the real path proves it works. Recorded a
   measuring.
 - **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 8
   broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.
+
+### Round 23 addendum — M5 live ablation launched (in flight)
+
+After proving the k>1 mechanism is wired (round 23), the natural next step is M5's open item: a
+**live `k > 1` ablation** proving parallel recursion lifts over `k = 1`. Launched in the background
+(`/tmp/m5-ablation.sh`, PID 2667810): k=1 then k=2 `--mode parallel` `/learn` jobs on `review/tasks/t3`
+with the calibrated model, `--runs 1` as a methodology smoke (scale to n=3 only if the smoke shows a
+signal). Each arm is 36-65 min, so the n=1 smoke is ~1.5-2+ hours. Results land in
+`review/logs/m5-ablation-k{1,2}.jsonl`. When complete: analyze whether k=2 produced a better adopted
+harness than k=1, record the outcome honestly (gain or null), and decide whether to scale to n>=3 for
+a gain claim or call it a null. This is the highest-value open M-item and the first candidate for a
+PRODUCT gain that could satisfy M6 — but the mechanism being wired (round 23) does not prove it HELPS,
+so an honest null is a live possibility.
