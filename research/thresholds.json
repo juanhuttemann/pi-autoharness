@@ -1,21 +1,39 @@
 {
   "version": 1,
-  "calibrated": false,
+  "calibrated": true,
   "workerMaxTurns": 20,
   "workerMaxOutputTokens": 24000,
   "workerTimeoutSec": 1200,
   "editorTimeoutSec": 900,
   "learnMaxTokens": 6500000,
   "consolidateReserveTokens": 600000,
-  "margin": 0.03,
-  "coreMargin": 0.02,
+  "margin": 0.076,
+  "coreMargin": 0.03,
   "maxInvalidRate": 0.05,
   "maxInvalidArmDiff": 0.05,
   "maxRetries": 2,
   "tiers": {
     "screen": { "replicates": 2, "runsPerTask": 1 },
-    "confirm": { "replicates": 5, "runsPerTask": 1 },
+    "confirm": { "replicates": 5, "runsPerTask": 2 },
     "core": { "replicates": 3, "runsPerTask": 1 },
-    "sealed": { "replicates": 5, "runsPerTask": 1 }
+    "sealed": { "replicates": 5, "runsPerTask": 2 }
+  },
+  "calibration": {
+    "source": "/var/tmp/pi-autotune-study-v1/aa.json",
+    "date": "2026-12-26",
+    "aaReplicatesPerArm": 5,
+    "aaRunsPerTask": 1,
+    "aaObservedDelta": -0.0108,
+    "aaPValue": 0.5635,
+    "aaInvalidRate": 0,
+    "aaWallTimeoutRate": 0,
+    "varRep": 0,
+    "varTask": 0.109478,
+    "varErr": 0.096127,
+    "effRepSdConfirm": 0.0731,
+    "p95NullConfirm": 0.0757,
+    "mde80Confirm": 0.13,
+    "projectedScreenTokensM": 24.0,
+    "projectedConfirmTokensM": 85.0
   }
 }
