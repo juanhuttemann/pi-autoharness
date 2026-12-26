@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "rationale": {
+    "train": "Three distinct, completable, multi-rule Python tasks in review/tasks/ with zero overlap with review/bench/. Keeping TRAIN separate preserves all non-saturated review/bench/ tasks for DEV.",
+    "dev": "Nine held-out tasks in review/bench/ covering all 8 empirically unsaturated hard tasks from Round 16/20 (b13, b15, b17, b20, b21, b24, b28, plus Go stretch task b29) plus multi-check b9-json-patch. Zero overlap with TRAIN or CORE.",
+    "core": "Seven saturated regression-check tasks (100% baseline in R16) spanning single-file, multi-file pipeline, premise-trap, and constraint-solving shapes.",
+    "sealed": "None supplied yet; set SEALED_TASKS at Section 9 if available, otherwise final REPORT.md must state no sealed exam was run."
+  },
+  "train": [
+    "review/tasks/t10",
+    "review/tasks/t11-config-overlay",
+    "review/tasks/t12-event-window"
+  ],
+  "dev": [
+    "review/bench/b9-json-patch",
+    "review/bench/b13-cron",
+    "review/bench/b15-patch-apply",
+    "review/bench/b17-template",
+    "review/bench/b20-log-reducer",
+    "review/bench/b21-state-machine",
+    "review/bench/b24-ledger-audit",
+    "review/bench/b28-event-sourcing-migration",
+    "review/bench/b29-go-dag-scheduler"
+  ],
+  "core": [
+    "review/bench/b1-csv-script",
+    "review/bench/b12-semver",
+    "review/bench/b14-roman",
+    "review/bench/b19-roster-reconcile",
+    "review/bench/b25-pipeline-audit",
+    "review/bench/b26-premise-trap",
+    "review/bench/b27-constraint-solve"
+  ]
+}

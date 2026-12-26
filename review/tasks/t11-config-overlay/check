@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+import copy, json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+
+passed = total = 0
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print(f"FAIL {fn.__name__}: {e!r}", file=sys.stderr)
+
+try:
+    from cfgmerge import ConfigError, resolve_config
+except Exception as e:
+    print(f"FAIL import: {e!r}", file=sys.stderr)
+    print(json.dumps({"passed": 0, "total": 12}))
+    sys.exit(1)
+
+def c1_deep_merge_and_list_replace():
+    b = {"a": {"x": 1, "y": 2}, "tags": [1, 2], "drop": "v"}
+    e = {"a": {"y": 20, "z": 30}, "tags": [9], "drop": {"$delete": True}, "ghost": {"$delete": True}}
+    b0, e0 = copy.deepcopy(b), copy.deepcopy(e)
+    out = resolve_config(b, e)
+    assert out == {"a": {"x": 1, "y": 20, "z": 30}, "tags": [9]}, out
+    assert b == b0 and e == e0, "inputs mutated"
+
+def c2_nested_delete_and_type_replace():
+    b = {"a": {"k1": 1, "k2": 2}, "m": {"nested": 1}}
+    e = {"a": {"k1": {"$delete": True}}, "m": "scalar"}
+    out = resolve_config(b, e)
+    assert out == {"a": {"k2": 2}, "m": "scalar"}, out
+
+def c3_cli_overrides_json_and_raw():
+    out = resolve_config({"a": {"x": 1}}, {}, ["a.x=42", "a.flag=true", "a.raw=a=b=c", "a.none=null", "a.arr=[1,2]"])
+    assert out["a"] == {"x": 42, "flag": True, "raw": "a=b=c", "none": None, "arr": [1, 2]}, out
+
+def c4_cli_override_errors():
+    for bad in ["noequals", "=1", "a.=1", ".a=1", "a..b=1"]:
+        try:
+            resolve_config({}, {}, [bad])
+            raise AssertionError(f"accepted bad override {bad}")
+        except ConfigError:
+            pass
+    try:
+        resolve_config({"a": 5}, {}, ["a.b=1"])
+        raise AssertionError("allowed traversal through scalar")
+    except ConfigError:
+        pass
+
+def c5_interpolation_order_and_defaults():
+    b = {"db": {"host": "${HOST:-127.0.0.1}", "port": 5432, "empty": "${MISSING:-}"}, "dsn": "pg://${db.host}:${db.port}"}
+    out = resolve_config(b, {}, [], env_vars={"HOST": "env.local"})
+    assert out["dsn"] == "pg://env.local:5432" and out["db"]["empty"] == "", out
+    out2 = resolve_config(b, {}, [], env_vars={})
+    assert out2["dsn"] == "pg://127.0.0.1:5432", out2
+
+def c6_config_beats_env_vars():
+    out = resolve_config({"name": "cfg", "out": "${name}"}, {}, [], env_vars={"name": "env"})
+    assert out["out"] == "cfg", out
+
+def c7_type_preservation_single_ref():
+    out = resolve_config({"db": {"port": 5432, "ssl": True}, "p": "${db.port}", "s": "${db.ssl}", "txt": "p=${db.port}"}, {})
+    assert out["p"] == 5432 and type(out["p"]) is int, out
+    assert out["s"] is True and type(out["s"]) is bool, out
+    assert out["txt"] == "p=5432", out
+
+def c8_chained_references_and_lists():
+    out = resolve_config({"a": "${b}", "b": "${c}", "c": "done", "items": ["${a}", "x-${b}"]}, {})
+    assert out["a"] == "done" and out["items"] == ["done", "x-done"], out
+
+def c9_direct_and_indirect_cycle():
+    for cfg in [{"a": "${a}"}, {"a": "${b}", "b": "${c}", "c": "${a}"}]:
+        try:
+            resolve_config(cfg, {})
+            raise AssertionError(f"missed cycle {cfg}")
+        except ConfigError:
+            pass
+
+def c10_unresolved_raises():
+    try:
+        resolve_config({"a": "${NOPE}"}, {}, [], env_vars={})
+        raise AssertionError("did not raise ConfigError")
+    except ConfigError:
+        pass
+
+def c11_escaped_dollar():
+    out = resolve_config({"a": "$${FOO}", "b": "pre-$${BAR}-${x}", "x": "ok"}, {}, [], env_vars={"FOO": "bad", "BAR": "bad"})
+    assert out["a"] == "${FOO}" and out["b"] == "pre-${BAR}-ok", out
+
+def c12_override_affects_interpolation():
+    base = json.loads((root / "base.json").read_text()) if (root / "base.json").exists() else {"app": {"name": "billing"}, "db": {"host": "localhost", "port": 5432, "url": "postgres://${db.host}:${db.port}/${app.name}"}}
+    env = json.loads((root / "env.json").read_text()) if (root / "env.json").exists() else {"db": {"host": "${DB_HOST:-db.internal}"}}
+    out = resolve_config(base, env, ["db.port=7000", "app.name=payments"], env_vars={"DB_HOST": "pg.prod"})
+    assert out["db"]["url"] == "postgres://pg.prod:7000/payments", out
+    assert "legacy" not in out
+
+for fn in [
+    c1_deep_merge_and_list_replace,
+    c2_nested_delete_and_type_replace,
+    c3_cli_overrides_json_and_raw,
+    c4_cli_override_errors,
+    c5_interpolation_order_and_defaults,
+    c6_config_beats_env_vars,
+    c7_type_preservation_single_ref,
+    c8_chained_references_and_lists,
+    c9_direct_and_indirect_cycle,
+    c10_unresolved_raises,
+    c11_escaped_dollar,
+    c12_override_affects_interpolation,
+]:
+    check(fn)
+
+print(json.dumps({"passed": passed, "total": total}))
+sys.exit(0 if passed == total else 1)

@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+import copy, json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+
+passed = total = 0
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print(f"FAIL {fn.__name__}: {e!r}", file=sys.stderr)
+
+try:
+    from windowing import aggregate_sessions
+except Exception as e:
+    print(f"FAIL import: {e!r}", file=sys.stderr)
+    print(json.dumps({"passed": 0, "total": 10}))
+    sys.exit(1)
+
+def ev(i, k, ts, amt, kind="charge"):
+    return {"id": i, "key": k, "ts_ms": ts, "amount": amt, "kind": kind}
+
+def c1_basic_and_no_mutation():
+    src = [ev("e1", "u1", 1000, 10.05, "charge"), ev("e2", "u1", 1500, 2.0, "refund"), ev("e3", "u1", 5000, 3.5, "charge")]
+    snap = copy.deepcopy(src)
+    out = aggregate_sessions(src, gap_ms=1000)
+    assert src == snap, "mutated input"
+    assert out == [
+        {"key": "u1", "start_ms": 1000, "end_ms": 1500, "count": 2, "net_cents": 805, "event_ids": ["e1", "e2"]},
+        {"key": "u1", "start_ms": 5000, "end_ms": 5000, "count": 1, "net_cents": 350, "event_ids": ["e3"]},
+    ], out
+
+def c2_inclusive_gap_boundary():
+    src = [ev("a", "k", 100, 1), ev("b", "k", 200, 2), ev("c", "k", 301, 3)]
+    out = aggregate_sessions(src, gap_ms=100)
+    assert [s["event_ids"] for s in out] == [["a", "b"], ["c"]], out
+
+def c3_out_of_order_merges_sessions():
+    # e1 (100) and e3 (300) arrive first (gap 200 > 100), then e2 (200) bridges them!
+    src = [ev("e1", "k", 100, 1), ev("e3", "k", 300, 3), ev("e2", "k", 200, 2)]
+    out = aggregate_sessions(src, gap_ms=100)
+    assert len(out) == 1 and out[0]["event_ids"] == ["e1", "e2", "e3"] and out[0]["net_cents"] == 600, out
+
+def c4_dedup_first_arrival_wins():
+    src = [ev("dup", "k", 100, 5.0, "charge"), ev("dup", "k", 999999, 99.0, "refund"), ev("e2", "k", 150, 1.0, "charge")]
+    out = aggregate_sessions(src, gap_ms=100, late_watermark_ms=100)
+    # Duplicate with ts 999999 must NOT advance watermark or affect e2
+    assert len(out) == 1 and out[0]["net_cents"] == 600 and out[0]["event_ids"] == ["dup", "e2"], out
+
+def c5_watermark_drops_late_and_keeps_boundary():
+    src = [
+        ev("e1", "k", 1000, 1),
+        ev("e2", "k", 500, 2),   # 1000 - 500 = 500 <= watermark 500 -> KEEP
+        ev("e3", "k", 499, 4),   # 499 < 1000 - 500 -> DROP
+    ]
+    out = aggregate_sessions(src, gap_ms=1000, late_watermark_ms=500)
+    assert len(out) == 1 and out[0]["event_ids"] == ["e2", "e1"] and out[0]["net_cents"] == 300, out
+
+def c6_decimal_half_up_precision():
+    # Binary float: round(1.005*100)=100 (should be 101), round(0.145*100)=14 (should be 15),
+    # round(2.685*100)=268 (should be 269) -> all non-cancelling!
+    src = [
+        ev("a", "k", 10, 1.005, "charge"),    # +101
+        ev("b", "k", 20, 0.145, "charge"),    # +15
+        ev("c", "k", 30, 2.685, "charge"),    # +269
+    ]
+    out = aggregate_sessions(src, gap_ms=100)
+    assert out[0]["net_cents"] == 101 + 15 + 269, out
+
+def c7_equal_ts_preserves_arrival_order():
+    src = [ev("z", "k", 100, 1), ev("a", "k", 100, 1), ev("m", "k", 100, 1)]
+    out = aggregate_sessions(src, gap_ms=0)
+    assert out[0]["event_ids"] == ["z", "a", "m"], out
+
+def c8_multi_key_global_ordering():
+    src = [
+        ev("b1", "b", 100, 1),
+        ev("a1", "a", 100, 2),
+        ev("c1", "c", 50, 3),
+        ev("a2", "a", 1000, 4),
+    ]
+    out = aggregate_sessions(src, gap_ms=50)
+    assert [(s["key"], s["start_ms"]) for s in out] == [("c", 50), ("a", 100), ("b", 100), ("a", 1000)], out
+
+def c9_validation_errors():
+    for bad_gap in [-1, True, 1.5, "10"]:
+        try:
+            aggregate_sessions([], gap_ms=bad_gap)
+            raise AssertionError(f"accepted bad gap_ms={bad_gap!r}")
+        except ValueError:
+            pass
+    for bad_wm in [-1, False, 0.5]:
+        try:
+            aggregate_sessions([], gap_ms=10, late_watermark_ms=bad_wm)
+            raise AssertionError(f"accepted bad watermark={bad_wm!r}")
+        except ValueError:
+            pass
+
+def c10_empty_stream():
+    assert aggregate_sessions([], gap_ms=0, late_watermark_ms=0) == []
+
+for fn in [
+    c1_basic_and_no_mutation,
+    c2_inclusive_gap_boundary,
+    c3_out_of_order_merges_sessions,
+    c4_dedup_first_arrival_wins,
+    c5_watermark_drops_late_and_keeps_boundary,
+    c6_decimal_half_up_precision,
+    c7_equal_ts_preserves_arrival_order,
+    c8_multi_key_global_ordering,
+    c9_validation_errors,
+    c10_empty_stream,
+]:
+    check(fn)
+
+print(json.dumps({"passed": passed, "total": total}))
+sys.exit(0 if passed == total else 1)

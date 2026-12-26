@@ -1,0 +1,13 @@
+{
+  "app": {
+    "name": "billing",
+    "debug": true,
+    "tags": ["core", "v1"]
+  },
+  "db": {
+    "host": "localhost",
+    "port": 5432,
+    "url": "postgres://${db.host}:${db.port}/${app.name}"
+  },
+  "legacy": "remove-me"
+}
