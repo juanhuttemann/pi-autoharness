@@ -1,19 +1,25 @@
-import { existsSync, realpathSync, statfsSync } from "node:fs";
+import { existsSync, realpathSync, statfsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { runProc } from "./util.ts";
 
 /*
  * Worker runs execute commands and, for extension candidates, model-written TypeScript with
- * the user's permissions. With bubblewrap (Linux) they see the whole machine, but writes
- * outside the run folder are discarded: the system is read-only, the home folder is a
- * throwaway overlay, and /tmp starts empty. This protects FILES. It does not hide secrets, and a worker
- * run keeps network access because it has to reach the model.
+ * the user's permissions. With bubblewrap (Linux):
+ * - the system is read-only, /tmp starts empty, and the home folder is a throwaway overlay;
+ * - paths in `hidden` (task/grader folders, other jobs, ledger, past sessions, repos) are
+ *   masked with empty tmpfs / /dev/null BEFORE binding `roBind` and `writable`, so a run
+ *   cannot read held-out tasks, graders, or sibling runs;
+ * - writes outside `writable` are discarded.
  */
 
 export interface SandboxOpts {
 	/** Folders or files whose writes are real. */
 	writable: string[];
 	network: boolean;
+	/** Paths masked from reading (dirs -> empty tmpfs, files -> /dev/null) before roBind/writable. */
+	hidden?: string[];
+	/** Explicit read-only binds applied after `hidden` (e.g. node_modules inside a masked repo). */
+	roBind?: string[];
 	/** Show `from` at `at`, with writes discarded; `files` (relative paths) are laid over it. */
 	layer?: { from: string; at: string; files: string; names: string[] };
 }
@@ -22,6 +28,14 @@ export function sandboxArgs(cmd: string, args: string[], o: SandboxOpts): [strin
 	const a = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"];
 	const home = realpathSync(homedir());
 	a.push("--tmpfs", realpathSync("/tmp"), "--overlay-src", home, "--tmp-overlay", home);
+	if (o.hidden?.length) {
+		const masked = [...new Set(o.hidden.filter((h) => existsSync(h)).map((h) => realpathSync(h)))].sort((x, y) => x.length - y.length);
+		for (const h of masked) {
+			if (statSync(h).isDirectory()) a.push("--tmpfs", h);
+			else a.push("--ro-bind", "/dev/null", h);
+		}
+	}
+	for (const r of o.roBind ?? []) if (existsSync(r)) a.push("--ro-bind", realpathSync(r), realpathSync(r));
 	for (const w of o.writable) if (existsSync(w)) a.push("--bind", realpathSync(w), realpathSync(w));
 	if (o.layer) {
 		a.push("--overlay-src", realpathSync(o.layer.from), "--tmp-overlay", o.layer.at);

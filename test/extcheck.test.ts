@@ -59,6 +59,43 @@ test("sandbox: writes outside the run folder are discarded, inside they are kept
 	assert.ok(!existsSync(stray), "the home folder was not touched");
 });
 
+test("sandbox isolation (F8): hidden grader, sibling jobs, and sessions are unreadable (canary proof)", { skip }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-canary-"));
+	// Place under home so --tmpfs /tmp does not already hide it; this mirrors real repos & ~/.cache.
+	const homeRoot = mkdtempSync(join(homedir(), ".pi-autotune-canary-"));
+	try {
+		const canary = `CANARY_${process.pid}_${Date.now()}`;
+		const graderDir = join(homeRoot, "bench", "b99");
+		const workDir = join(homeRoot, "cache", "pi-autotune");
+		const siblingJob = join(workDir, "job-other", "grades");
+		const runDir = join(workDir, "job-this", "scratch", "run1");
+		const sessionsDir = join(homeRoot, "agent", "sessions");
+		for (const d of [graderDir, siblingJob, runDir, sessionsDir]) mkdirSync(d, { recursive: true });
+		writeFileSync(join(graderDir, "check"), `#!/bin/sh\n# ${canary}\n`);
+		writeFileSync(join(siblingJob, "score.json"), `{"secret":"${canary}"}\n`);
+		writeFileSync(join(sessionsDir, "old.jsonl"), `{"secret":"${canary}"}\n`);
+		writeFileSync(join(runDir, "ok.txt"), "allowed\n");
+
+		const searchCmd = [
+			`grep -rn '${canary}' '${homeRoot}' 2>/dev/null > '${runDir}/found.txt' || true`,
+			`cat '${runDir}/ok.txt' > '${runDir}/echo.txt'`,
+		].join("; ");
+		const [c, a] = sandboxArgs("sh", ["-c", searchCmd], {
+			writable: [runDir],
+			hidden: [join(homeRoot, "bench"), workDir, sessionsDir],
+			network: false,
+		});
+		const res = await runProc(c, a);
+		assert.equal(res.code, 0, res.stderr);
+		const found = (await import("node:fs")).readFileSync(join(runDir, "found.txt"), "utf8").trim();
+		assert.equal(found, "", `canary leaked into sandboxed worker: ${found}`);
+		assert.equal((await import("node:fs")).readFileSync(join(runDir, "echo.txt"), "utf8").trim(), "allowed");
+	} finally {
+		(await import("node:fs")).rmSync(root, { recursive: true, force: true });
+		(await import("node:fs")).rmSync(homeRoot, { recursive: true, force: true });
+	}
+});
+
 describe("extensions run in the real pi", { skip, concurrency: 8 }, () => {
 	test("the bash cap overlay works", async () => {
 		assert.deepEqual(await check(loadOverlay(join(repo, "review/overlays/bashcap"))), []);

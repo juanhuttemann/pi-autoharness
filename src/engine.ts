@@ -116,6 +116,10 @@ export interface JobDeps {
 	owned: Tree;
 	/** Docs and examples of the running pi, shown to the editors. */
 	piReference?: PiReference;
+	/** Extra paths to mask from reading inside worker and editor sandboxes (repo, evaluator, ledger). */
+	hiddenPaths?: string[];
+	/** Explicit read-only binds re-exposed after masking `hiddenPaths` (e.g. node_modules). */
+	roBindPaths?: string[];
 	log: (line: string) => void;
 	/** Progress: which step is running, with a short human detail. */
 	stage?: (stage: Stage, detail: string) => void;
@@ -208,6 +212,21 @@ export class Job {
 		if (this.d.signal.aborted) throw new Error("stopped");
 	}
 
+	/** Paths masked inside bwrap so workers/editors cannot read graders, sibling jobs, ledger, or past sessions. */
+	private sandboxHidden(extra?: string[]): string[] {
+		const home = homedir();
+		return [
+			this.d.paths.work,
+			this.d.paths.state,
+			join(this.d.paths.agentDir, "sessions"),
+			join(home, ".pi", "agent", "sessions"),
+			join(home, ".pi", "agent", "pi-autotune"),
+			join(home, ".cache", "pi-autotune"),
+			...(this.d.hiddenPaths ?? []),
+			...(extra ?? []),
+		];
+	}
+
 	// ------------------------------------------------------------ worker runs
 
 	/** Run a task with the user's real pi + overlay. Idempotent by label within a job. */
@@ -232,7 +251,7 @@ export class Job {
 			const r = await runPi({
 				agentDir: join(wd, "agent"),
 				// auth.json stays writable: a refreshed login token that was discarded would log the user out.
-				...(sandboxed ? { sandbox: { writable: [wd, auth], network: true } } : {}),
+				...(sandboxed ? { sandbox: { writable: [wd, auth], hidden: this.sandboxHidden(task.hiddenPaths), roBind: this.d.roBindPaths, network: true } } : {}),
 				cwd,
 				prompt: task.prompt,
 				turns: task.turns,
@@ -374,7 +393,7 @@ export class Job {
 		start: Tree,
 		markers: string[],
 		checkNotes?: (notes: string, tree: Tree) => string[],
-		opts?: { rollout?: string; loopGuard?: boolean },
+		opts?: { rollout?: string; loopGuard?: boolean; hiddenPaths?: string[] },
 	): Promise<EditResult> {
 		const od = join(this.dir, scopeDir, "edits", label);
 		const resPath = join(od, "result.json");
@@ -409,7 +428,7 @@ export class Job {
 			const go = (p: string, n: number) =>
 				runPi({
 					agentDir: join(wd, "agent"),
-					...(sandboxed ? { sandbox: { writable: [wd, auth], network: true } } : {}),
+					...(sandboxed ? { sandbox: { writable: [wd, auth], hidden: this.sandboxHidden(opts?.hiddenPaths), roBind: this.d.roBindPaths, network: true } } : {}),
 					cwd: ws,
 					prompt: p,
 					model: this.d.improver,
@@ -567,7 +586,7 @@ export class Job {
 						curH,
 						task.hiddenMarkers,
 						undefined,
-						s === "mech" ? { rollout: rolloutText } : undefined,
+						s === "mech" ? { rollout: rolloutText, hiddenPaths: task.hiddenPaths } : { hiddenPaths: task.hiddenPaths },
 					),
 				),
 			);
@@ -620,6 +639,8 @@ export class Job {
 						},
 						curH,
 						task.hiddenMarkers,
+						undefined,
+						{ hiddenPaths: task.hiddenPaths },
 					).then((res) => ({ label: cLabel, res }));
 				}),
 			);
@@ -676,6 +697,8 @@ export class Job {
 				},
 				curH,
 				task.hiddenMarkers,
+				undefined,
+				{ hiddenPaths: task.hiddenPaths },
 			);
 			notes[`select${stepSuffix}`] = sel.notes;
 			const picked = parseSelection(
@@ -830,7 +853,7 @@ export class Job {
 			this.d.log(`[${task.id}] reflector: working`);
 			const r = await runPi({
 				agentDir: join(wd, "agent"),
-				...(sandboxed ? { sandbox: { writable: [wd, auth], network: true } } : {}),
+				...(sandboxed ? { sandbox: { writable: [wd, auth], hidden: this.sandboxHidden(task.hiddenPaths), roBind: this.d.roBindPaths, network: true } } : {}),
 				cwd: ws,
 				prompt: prompt("reflect"),
 				model: this.d.improver,

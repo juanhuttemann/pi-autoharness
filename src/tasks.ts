@@ -1,5 +1,5 @@
 import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseEvents } from "./events.ts";
 import { HEAVY, type EditCall, type SnapMeta, snapDir } from "./snapshot.ts";
 import { definedNames, distinctiveNames } from "./surface.ts";
@@ -34,6 +34,8 @@ export interface Task {
 	deliverable(workspaceRoot: string): Promise<string>;
 	/** Strings that must never appear in any model's context (grader paths). */
 	hiddenMarkers: string[];
+	/** Filesystem paths masked from reading inside worker/editor sandboxes (e.g. task & grader dirs). */
+	hiddenPaths?: string[];
 	/** Retrospective grader, only for --verify reports. Never steers anything. */
 	check?: (workspaceRoot: string) => Promise<Score | null>;
 	/** Distinctive names from this task's inputs, for the generality tripwire. */
@@ -114,6 +116,7 @@ function folderTask(dir: string): Task {
 		title: `${basename(dir)}: ${prompt.split("\n").find((l) => l.trim())?.slice(0, 80) ?? ""}`,
 		prompt: `${prompt.trim()}\n\nWork in the current directory.`,
 		hiddenMarkers: [...markers],
+		hiddenPaths: [dir, dirname(dir)],
 		async prepareWorkspace(dst) {
 			rmrf(dst);
 			if (hasWs) cpSync(ws, dst, { recursive: true });
