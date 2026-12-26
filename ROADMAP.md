@@ -18,7 +18,7 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 ## Commit, Push & Publish Policy
 
 - **Commit and push every accepted round** (`review: round N — <summary>`), including honest null and negative results, updating `review/REVIEW.md`, `review/metrics/history.jsonl`, `review/PROGRESS.md`, `review/charts/*.svg`, and (when `src/` or `prompts/` changed) `CHANGELOG.md` under `## [Unreleased]`, once `npm run typecheck && npm test` is green.
-- **Publish via tag on validated product gains.** When a round ships a validated gain (`n >= 3` bench win, no core regressions) touching `src/` or `prompts/`, promote `CHANGELOG.md` to the next version heading, bump `package.json` / `package-lock.json` (`npm version patch --no-git-tag-version`), verify tests pass, commit + tag `v<version>`, and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
+- **Publish via tag on validated product gains.** When a round ships a validated gain (`n >= 3` bench win, no core regressions) touching `src/` or `prompts/`, promote `CHANGELOG.md` to the next version heading, bump `package.json` / `package-lock.json` (`npm version patch --no-git-tag-version`), verify tests pass, commit + create an annotated tag (`git tag -a v<version> -m "v<version>"`), and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
 
 ---
 

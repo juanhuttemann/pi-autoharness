@@ -102,7 +102,7 @@ its memory, and `review/metrics/history.jsonl` + `review/PROGRESS.md` are its te
       1. Move `## [Unreleased]` entries in `CHANGELOG.md` under a new `## [<next-ver>] - YYYY-MM-DD` heading matching the next patch version.
       2. Run `npm version patch --no-git-tag-version` (updates `package.json` and `package-lock.json`).
       3. Run `npm run typecheck && npm test` (verifies `test/package.test.ts` matches the new `CHANGELOG.md` heading and `package.json` version).
-      4. Commit `CHANGELOG.md`, `package.json`, and `package-lock.json` (`release: v<next-ver>`), tag `git tag v<next-ver>`, and push with `git push --follow-tags`.
+      4. Commit `CHANGELOG.md`, `package.json`, and `package-lock.json` (`release: v<next-ver>`), create an annotated tag `git tag -a v<next-ver> -m "v<next-ver>"`, and push with `git push --follow-tags`.
       Never run `npm publish` directly from the agent; always publish through a pushed `v*` tag.
 
 ## Round procedure
@@ -195,7 +195,7 @@ whenever the harness changed or an editor produced nothing (see `references/loop
 8. **Release & publish (Rule 12):** If this round achieved a **validated gain** (`n >= 3`
    bench win with no core regression) AND changed `src/` or `prompts/`, cut a patch
    release (`CHANGELOG.md` heading + `npm version patch --no-git-tag-version` + verify
-   `npm run typecheck && npm test` + commit + `git tag v<ver>` + `git push --follow-tags`)
+   `npm run typecheck && npm test` + commit + `git tag -a v<ver> -m "v<ver>"` + `git push --follow-tags`)
    so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing.
 
 ### 6. Report and continue
