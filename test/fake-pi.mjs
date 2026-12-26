@@ -106,6 +106,18 @@ function handlePrompt(prompt) {
 		const ids = readdirSync(pool).sort();
 		const pick = ids[(j - 1) % ids.length];
 		cpSync(join(pool, pick, "harness"), join(ctx, "harness"), { recursive: true });
+		// Make each composer's tree DISTINCT but VALID so the k>1 dedup keeps >1 unique composition
+		// and the anonymized selector path actually fires (otherwise identical trees dedup to one and
+		// the selector never runs — a smoke test that never exercises the path proves nothing). The
+		// marker must be on-surface: append a composer-specific line to APPEND_SYSTEM.md, not a stray
+		// file (a stray .txt is an off-surface path the validator rejects, forcing a fallback to base).
+		// Only when k > 1: a k=1 composer that changes the tree would alter the single-composer path
+		// (triggering the merged-fix "check" stage) and break the k=1 recursion test.
+		const kNow = m ? Number(m[2]) : 1;
+		if (kNow > 1) {
+			const appPath = join(ctx, "harness", "APPEND_SYSTEM.md");
+			write(appPath, `${read(appPath)}\ncomposer-${j} variant rule\n`);
+		}
 		const n = read(join(pool, pick, "notes.md"));
 		const ent = /reused (\S+)/.exec(n)?.[1];
 		say(`<notes>\nkept -> ${pick} edits -> its probe ran the script${ent ? ` (from ${ent})` : ""}\n</notes>`);

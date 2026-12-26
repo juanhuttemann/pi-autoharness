@@ -262,3 +262,53 @@ test("zero-settle glitch guard is proven at the integration layer (engine -> met
 		await limiter.stop();
 	}
 });
+
+test("k > 1 parallel recursion is wired end to end: multiple composers + anonymized selector (smoke)", async () => {
+	// M5's live ablation is expensive (full /learn jobs), so before committing to it, prove the
+	// k>1 path is reachable and does not crash: drive trainTask with recursionK:2 (parallel) over
+	// fake-pi and assert the engine runs multiple composers and an anonymized selector. A grep-based
+	// test proves nothing; this drives the real path (Rule 10: code is proven by behaviour).
+	const root = tmp();
+	const agent = tmp();
+	writeFileSync(join(agent, "settings.json"), "{}");
+	const paths: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+	const limiter = new Limiter(() => 1);
+	await limiter.start();
+	const stages: string[] = [];
+	const stageDetails: string[] = [];
+	const job = new Job("job-k2", {
+		paths,
+		config: { ...DEFAULTS, concurrency: { fake: 1 }, piCommand: [process.execPath, FAKE], recursionK: 2, recursionMode: "parallel", probes: 1 },
+		worker: "fake/worker",
+		improver: "fake/improver",
+		limiter,
+		routes: [],
+		owned: {},
+		log: () => {},
+		stage: (s, detail) => {
+			stages.push(s);
+			stageDetails.push(detail);
+		},
+		signal: new AbortController().signal,
+	});
+	await job.init();
+	try {
+		const [t] = loadFolderTasks([task(root, "tk", "Write a script. DISCOVER MULTI_CAND\n")]);
+		const s = await job.trainTask(t);
+		// The k>1 parallel path must have run: the engine reports "running 2 independent composers"
+		// and then an "anonymized selector choosing among N candidates" (Harness² §2.2). Assert the
+		// k>1-specific stage details fired — a grep-based test proves nothing, this proves the path.
+		assert.ok(
+			stageDetails.some((d) => /running 2 independent composers/.test(d)),
+			`the parallel k=2 composer stage did not fire: ${JSON.stringify(stageDetails)}`,
+		);
+		assert.ok(
+			stageDetails.some((d) => /anonymized selector choosing among/.test(d)),
+			`the anonymized selector stage did not fire: ${JSON.stringify(stageDetails)}`,
+		);
+		// The run completed without crashing and produced a summary.
+		assert.equal(s.task, "tk");
+	} finally {
+		await limiter.stop();
+	}
+});

@@ -2056,3 +2056,69 @@ hygiene, not a gain; recorded as `infra`.
   mechanism that Rule 5 constrains. Pre-register before measuring.
 - **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 8
   broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.
+
+## Round 23 — 2026-12-26
+
+Pre-registration (BEFORE measuring):
+
+- **Target (M5 open item, bounded smoke test):** the `k > 1` task-level recursion (parallel
+  composers + anonymized selector, Harness² §2.2) and multi-run probes (`--probes N`, App. E.6) are
+  fully wired in `src/engine.ts` (`trainTask` reads `config.recursionK`/`recursionMode`/`probes`)
+  but NO test exercises them — M5's live ablation is expensive (full /learn jobs, 10-40 min each),
+  so before committing to it, verify the mechanism is wired end-to-end. ONE bounded change: **add a
+  fake-pi smoke test that drives `trainTask` with `recursionK: 2` (parallel) and asserts the k>1
+  path runs** — multiple composers, an anonymized selector choosing among candidates, and probes —
+  without any 900s model run. This follows "code is proven by behaviour in the real pi" (Rule 10)
+  at the integration layer: a grep-based test proves nothing, but a driving test proves the path is
+  reachable and does not crash.
+- **Win criterion:** the smoke test passes with `recursionK: 2` and the k=1 baseline still passes
+  (no regression). `npm test` + typecheck green. No bench run (infra/test work).
+- **Setup:** fake-pi only; no model, no 900s ceiling.
+
+### Round 23 results
+
+**The change (done + red/green validated):** added a `k > 1` parallel-recursion smoke test to
+`test/engine.test.ts` that drives the REAL `Job.trainTask` with `recursionK: 2, recursionMode:
+"parallel"` over fake-pi and asserts the k>1-specific stages fire — "running 2 independent
+composers" AND "anonymized selector choosing among N candidates" (Harness² §2.2). To make the
+composers produce DISTINCT but VALID trees (so dedup keeps >1 unique composition and the selector
+actually runs), the fake-pi COMPOSER branch now appends a composer-specific line to
+`APPEND_SYSTEM.md` — but ONLY when `k > 1`, so the k=1 single-composer path is unchanged (a k=1
+composer that changed the tree would trigger the merged-fix "check" stage and break the k=1
+recursion test). A stray `.txt` marker was rejected by the validator as an off-surface path, so the
+marker had to be on-surface. **Red/green proven:** the test FAILS when `recursionK` is forced to 1
+(the k>1 stages do not fire), and passes when restored. `npm test` 78 green (was 76, +2: the
+zero-settle integration test from round 22 and this k>1 smoke test), typecheck clean.
+
+**Honest read:** an infra round that de-risked M5's expensive live ablation. The `k > 1` recursion
+mechanism (parallel composers + anonymized selector) is now proven wired end-to-end at the
+integration layer — the path is reachable, runs multiple composers, and the selector fires — so the
+future live `k > 1` ablation (full /learn jobs, 10-40 min each) starts from a verified mechanism
+rather than an untested one. This follows Rule 10 (code is proven by behaviour): a grep-based test
+would have proved nothing, but driving the real path proves it works. Recorded as `infra`.
+
+### Retro
+
+1. Predicted right: that the k>1 path was wired and would run. It did — both composers and the
+   selector fired once the composers produced distinct valid trees.
+2. Surprised: two subtle interactions — (a) a stray `.txt` composer marker is rejected by the
+   validator as an off-surface path (forcing a fallback to base, which dedups away the selector),
+   and (b) an unconditional composer marker breaks the k=1 recursion test by triggering the
+   merged-fix "check" stage. Both were caught by the red/green + full-suite discipline, not by the
+   smoke test alone.
+3. Slower than needed: the debugging loop (stray file → off-surface rejection → k=1 check-stage
+   regression) took several iterations. A pre-registered "the marker must be on-surface and k>1-only"
+   would have saved the middle steps.
+
+### Next
+
+- **Round 24 candidate (one bounded target):** with b28 calibrated (69%), the zero-settle guard
+  integration-proven, and the k>1 mechanism smoke-proven, the open M-items are: (a) M5's live
+  `k > 1` ablation (now de-risked — run a real k=1 vs k=2 /learn comparison on a hard task), (b)
+  M2's extension gain on a hard task (needs a correctness mechanism; efficiency overlays proved
+  null in round 21), (c) M4's live `--session` validation. Prefer (a): the mechanism is now verified
+  wired, so a live ablation is the natural next step and could produce the first PRODUCT gain that
+  satisfies M6. It is expensive (full /learn jobs) but bounded and high-value. Pre-register before
+  measuring.
+- **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 8
+  broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.

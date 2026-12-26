@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 26 | **2** | 3 | 8 | 4 | 9 | 3 | R22 (infra) |
+| 27 | **2** | 3 | 8 | 4 | 10 | 3 | R23 (infra) |
 
 ## 1. Accuracy Over Time
 
@@ -51,6 +51,7 @@
 | **R20** (`799d92b`) | `GAIN` | — | bench, fixture | — | Modified two existing grader checks to use v1 LINE-ITEM invoices (snapshot_replay_equivalence event #3, cli_reconcile_end_to_end t2 invoice) so a wrong upcast cascades into both, on top of round 19's line_item check. Two-way validated: buggy 2/14, reference 14/14, partial-fix modelsim 5/14. Baseline n=3 measured 71.4/71.4/64.3 = 69.0% mean — INSIDE the pre-registered 40-75% band (the win criterion is met). The cascade is consistent: cli fails 3/3, line_item 2/3, snapshot-equivalence 3/3. Difficulty scales with the number of interacting checks (round 19's 1 check = ~1.2pt; round 20's 3-check cluster = ~14pt). b28 is now a real headroom task instead of a saturated ~83% task. |
 | **R21** (`60f404f`) | `NULL` | — | bench, overlay | — | A/B shipwhen (stop-when-correct) vs baseline on b28 (now 69% headroom), n=3 each. baseline 69.0% (median 900s, 200 calls, 6 errs), shipwhen 71.4% (median 900s, 105 calls, 19 errs), p=1.000. Both arms fail the SAME four checks with the SAME shapes — the root cause is the missing line-item cents upcast, which no verification-budget rule fixes. The 900s ceiling is a symptom, not the cause. Durable finding: b28's difficulty is correctness-driven, so M2's extension-gain item needs a correctness mechanism, not an efficiency one. |
 | **R22** (`01a8e81`) | `INFRA` | — | test, infra | — | Round 17 unit-proved the parser-level zeroSettle flag but its retro flagged the integration-layer gap. Added a ZERO_SETTLE trigger to test/fake-pi.mjs (emits a zero-tool-call settle) and an engine integration test that drives the real Job.execute and asserts meta.zeroSettle===true + a normal run is not flagged. Red/green proven: the test fails when s.zeroSettle=s.toolCalls===0 is reverted. npm test 77 green (+1), typecheck clean. Measurement hygiene, not a gain. |
+| **R23** (`pending`) | `INFRA` | — | test, infra | — | M5's k>1 mechanism (parallel composers + anonymized selector, Harness² §2.2) was fully wired in src/engine.ts but no test exercised it, and the live ablation is expensive (full /learn jobs). Added a fake-pi smoke test driving the real Job.trainTask with recursionK:2 that asserts the k>1-specific stages fire (running 2 independent composers + anonymized selector choosing among N candidates). Composers produce distinct valid trees via a k>1-only APPEND_SYSTEM.md marker (a stray .txt is validator-rejected as off-surface; an unconditional marker breaks the k=1 recursion test via the merged-fix check stage). Red/green proven: fails when recursionK forced to 1. npm test 78 green (+2), typecheck clean. Measurement hygiene / de-risking, not a gain. |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 
