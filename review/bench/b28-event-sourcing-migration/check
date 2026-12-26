@@ -106,7 +106,8 @@ def c_snapshot_replay_equivalence():
     events = [
         {"type": "invoice_created", "tenant_id": "a", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1500, "amount_cents": 1000, "idempotency_key": "1", "schema_version": 2},
         {"type": "refund_issued", "tenant_id": "a", "invoice_id": "i1", "currency": "EUR", "ts_ms": 2000, "amount_cents": 400, "idempotency_key": "2", "schema_version": 2},
-        {"type": "invoice_created", "tenant_id": "b", "invoice_id": "i2", "currency": "USD", "ts_ms": 2100, "amount": 33.33, "idempotency_key": "1"},
+        {"type": "invoice_created", "tenant_id": "b", "invoice_id": "i2", "currency": "USD", "ts_ms": 2100, "idempotency_key": "1",
+         "lines": [{"line_id": "l1", "unit_price": 33.33, "tax_amount": "0.0", "discount_amount": "0.0"}]},
         {"type": "invoice_voided", "tenant_id": "a", "invoice_id": "i1", "currency": "EUR", "ts_ms": 2500, "idempotency_key": "3", "schema_version": 2},
         {"type": "refund_issued", "tenant_id": "b", "invoice_id": "i2", "currency": "USD", "ts_ms": 2600, "amount_cents": 1000, "idempotency_key": "4", "schema_version": 2},
     ]
@@ -229,7 +230,8 @@ def c_cli_reconcile_end_to_end():
         rows = [
             {"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1000, "amount": 10.0, "idempotency_key": "k1"},
             {"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1000, "amount": 10.0, "idempotency_key": "k1"},
-            {"type": "invoice_created", "tenant_id": "t2", "invoice_id": "i1", "currency": "USD", "ts_ms": 1000, "amount": 5.55, "idempotency_key": "k1"},
+            {"type": "invoice_created", "tenant_id": "t2", "invoice_id": "i1", "currency": "USD", "ts_ms": 1000, "idempotency_key": "k1",
+             "lines": [{"line_id": "l1", "unit_price": 5.55, "tax_amount": "0.0", "discount_amount": "0.0"}]},
             {"type": "refund_issued", "tenant_id": "t1", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1000, "amount": 2.5, "idempotency_key": "k2"},
         ]
         ev_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n")

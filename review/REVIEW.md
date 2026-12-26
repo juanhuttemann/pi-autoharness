@@ -1821,3 +1821,101 @@ effort than one grader check.
   reference must be rebuilt and re-validated two-way after any fixture change.
 - **Standing:** b29 (0%×3) is the only clean low anchor; the 40-75% middle band is still open.
   The 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.
+
+## Round 20 — 2026-12-26
+
+Pre-registration (BEFORE measuring):
+
+- **Target (round 19's Next, option a, evidence-authorized):** round 19 proved the interaction lever
+  works (the new cross-module line-item check fails 3/3) but is a ~1.2pt lever per check — the model
+  clears the other 12 checks, so the mean only moved 82.1%→83.3%. Round 19's Next: add a CLUSTER of
+  interacting checks so a wrong upcast cascades into MORE of the model's failures. ONE bounded
+  change: **modify two existing grader checks to use v1 LINE-ITEM invoices** instead of top-level
+  amounts — `snapshot_replay_equivalence` (event #3 becomes a v1 line-item invoice with
+  `unit_price: 33.33`) and `cli_reconcile_end_to_end` (the t2 invoice becomes a v1 line-item invoice
+  with `unit_price: 5.55`). A wrong upcast (no line-item cents conversion) now cascades into BOTH
+  checks, on top of round 19's `line_item_v1_invoice_total_and_proration`. Grader change only — no
+  src change, no workspace source change.
+- **Two-way validation (before any bench run, DONE):** buggy workspace grades **2/14** (the two
+  modified checks now fail: snapshot `unknown invoice i2`, cli `t2 balance 0`). The reconstructed
+  reference grades **14/14**. A simulated partial-fix model (fixes top-level upcast + alloc + fx +
+  projector + store, but NOT line-item upcast) fails **5/14** (35.7%): `v1_upcast_decimal_precision`,
+  `v1_reject_negative`, `snapshot_replay_equivalence`, `cli_reconcile_end_to_end`, and
+  `line_item_v1_invoice_total_and_proration` — the cascade reaches 3 additional checks beyond round
+  19's single check. The cluster is cross-module by construction (each modified check needs the
+  line-item upcast in events.py to produce a nonzero invoice total).
+- **Win criterion:** after the cluster, a baseline n=3 measurement of b28 lands the bare model in
+  the **40-75% band** (the M3 target) with genuine variance. If the model still scores >75%, the
+  cluster did not bite hard enough and the round is a null/negative (recorded honestly). If it
+  scores <40%, the task overshot. The grader must stay at 14 checks and the reference must still
+  pass 14/14.
+- **Setup:** model pinned + verified; `--round 20 --only b28-event-sourcing-migration --runs 3`.
+
+### Round 20 results
+
+**The fixture change (done + two-way validated before measuring):** modified two existing grader
+checks to use v1 LINE-ITEM invoices instead of top-level amounts — `snapshot_replay_equivalence`
+(event #3 becomes a v1 line-item invoice with `unit_price: 33.33`) and `cli_reconcile_end_to_end`
+(the t2 invoice becomes a v1 line-item invoice with `unit_price: 5.55`). A wrong upcast (no
+line-item cents conversion) now cascades into BOTH checks, on top of round 19's
+`line_item_v1_invoice_total_and_proration`. The grader stays at 14 checks. Two-way validation:
+buggy workspace grades **2/14** (the two modified checks now fail), the reconstructed reference
+grades **14/14**, and a simulated partial-fix model (fixes everything except line-item upcast)
+fails **5/14** — the cascade reaches 3 additional checks beyond round 19's single check.
+
+**The measurement (`bench-2026-12-26T04-48-57`, baseline n=3, pinned model, `--round 20`):**
+
+| run | score | failing checks |
+|---|---|---|
+| #1 | 10/14 (71.4%) | upcast precision, snapshot equivalence, cli, line_item interaction |
+| #2 | 10/14 (71.4%) | upcast precision, snapshot equivalence, cli, line_item interaction |
+| #3 | 9/14 (64.3%) | upcast precision, snapshot equivalence, over_refund, cli |
+| mean | **69.0%** | — |
+
+**Against the pre-registered criterion: GAIN (the 40-75% band criterion is MET).** The bare model
+now lands at 69.0% mean (71.4/71.4/64.3) — squarely inside the 40-75% band, with genuine variance
+(64.3–71.4%). The cluster worked: a wrong upcast now cascades into `snapshot_replay_equivalence`,
+`cli_reconcile_end_to_end`, AND `line_item_v1_invoice_total_and_proration`, dragging the model from
+round 19's 83.3% down to 69.0% — a 14.3pt drop into the target band. This is the first time b28 has
+landed in the 40-75% band, giving the hard suite its first *reliable* mid-band anchor alongside
+b29's clean 0%.
+
+**What the failure pattern shows (the useful part):** the cascade is consistent across all 3 runs —
+`cli_reconcile_end_to_end` fails 3/3 (t2 balance 0), `line_item_v1_invoice_total_and_proration`
+fails 2/3 (run #3's model happened to fix the line path enough to pass it but failed
+`over_refund_and_void_semantics` instead), and `snapshot_replay_equivalence` fails 3/3 with varying
+error shapes (the model's partial fixes produce different cascade failures). The defects now
+genuinely interact: a wrong line-item upcast propagates into the invoice total, which propagates
+into the refund-proration, over-refund protection, snapshot equivalence, and the CLI reconcile. The
+model cannot clear them piecemeal anymore.
+
+**Honest read:** a GAIN round that finally closed the M3 calibration gap. b28 is now a real
+40-75% headroom task (69% mean) instead of a saturated ~83% task. The interacting-check cluster is
+the validated lever: modifying existing checks to use v1 line-item invoices makes a wrong upcast
+cascade into multiple downstream checks, and the difficulty scales with how many checks the
+interaction touches (round 19's single check = ~1.2pt; round 20's cluster = ~14pt). The reference
+still passes 14/14, so the grader is correct — the task is just genuinely harder for the bare model.
+
+### Retro
+
+1. Predicted right: that a cluster of interacting checks would drag the model into the band. It did
+   — 83.3%→69.0%, a 14.3pt drop, the first time b28 landed in 40-75%.
+2. Surprised: the difficulty scaled so cleanly with the number of interacting checks (1 check =
+   ~1.2pt, 3-check cluster = ~14pt). Round 19's "one check is too few" hypothesis was confirmed at
+   scale — the interaction lever is proportional to how many checks it touches.
+3. Slower than needed: 900s×3 for a measurement that confirmed a gain. The two-way validation (the
+   modelsim showing 5/14 for a partial fix) was the real work and predicted the outcome correctly.
+
+### Next
+
+- **Round 21 candidate (one bounded target, from this round's evidence):** b28 is now calibrated
+  (69%, in-band). The M3 item "add 1-2 more 40-75% tasks" is still open. Options: (a) calibrate ONE
+  of the other hard tasks (b13/b15/b17/b20/b21/b24) into the 40-75% band using the same
+  interacting-check lever, OR (b) build the deterministic zero-settle integration test (round 17's
+  deferred option b) as standing infra debt, OR (c) pivot to M2's open item ("first validated
+  extension gain on a --suite hard task") now that b28 has real headroom. Prefer (a): it reuses the
+  validated lever and directly advances the M3 "add 1-2 more 40-75% tasks" item. Pre-register before
+  measuring; the reference must be rebuilt and re-validated two-way after any fixture change.
+- **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is now the mid-band anchor. The 40-75%
+  middle band is finally covered. The 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain
+  rebuild-or-retire debt.
