@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "calibrated": false,
+  "workerMaxTurns": 35,
+  "workerMaxOutputTokens": 32000,
+  "workerTimeoutSec": 600,
+  "editorTimeoutSec": 900,
+  "learnMaxTokens": 3000000,
+  "margin": 0.03,
+  "coreMargin": 0.02,
+  "maxInvalidRate": 0.05,
+  "maxInvalidArmDiff": 0.05,
+  "maxRetries": 2,
+  "tiers": {
+    "screen": { "replicates": 2, "runsPerTask": 1 },
+    "confirm": { "replicates": 5, "runsPerTask": 1 },
+    "core": { "replicates": 3, "runsPerTask": 1 },
+    "sealed": { "replicates": 5, "runsPerTask": 1 }
+  }
+}
