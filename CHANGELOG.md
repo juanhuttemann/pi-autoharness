@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 22 zero-settle glitch guard proven at the integration layer (2026-12-26, infra):**
+  - Round 17 unit-proved the parser-level `zeroSettle` flag (`src/events.ts`) but its retro flagged the integration-layer gap. Added a deterministic `ZERO_SETTLE` trigger to `test/fake-pi.mjs` (emits a settle with zero tool calls — the round 16 provider-glitch shape) and an engine integration test in `test/engine.test.ts` that drives the real `Job.execute` and asserts `meta.zeroSettle === true`, `meta.toolCalls === 0`, and that a normal (untriggered) run is NOT flagged.
+  - **Red/green proven:** the test FAILS when `s.zeroSettle = s.toolCalls === 0` is reverted to `false` in `src/events.ts` (2 failures), and passes when restored — so it exercises the real guard end-to-end, not the fake-pi alone. `npm test` 77 green (+1), typecheck clean.
+  - Outcome `infra` — measurement hygiene, not a gain. The guard can no longer silently rot, and future bench runs that hit a provider glitch are reliably excluded from means.
 - **Round 21 shipwhen A/B on b28 (2026-12-26, null):**
   - A/B tested the `shipwhen` overlay (stop-when-correct rule) against baseline on b28 (now 69% headroom), n=3 each (`bench-2026-12-26T05-15-19`): baseline 69.0% (median 900s, 200 tool calls, 6 errors), shipwhen 71.4% (median 900s, 105 tool calls, 19 errors), pooled permutation **p = 1.000**.
   - **Null** — no validated gain. The +2.4pt accuracy edge is within noise; tool calls halved but errors rose and median time stayed at the 900s ceiling for both arms. Both arms fail the SAME four checks with the SAME shapes (`v1_upcast_decimal_precision`, `snapshot_replay_equivalence`, `cli_reconcile_end_to_end`, `line_item_v1_invoice_total_and_proration`).

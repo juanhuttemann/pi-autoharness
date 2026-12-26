@@ -51,7 +51,23 @@ function handlePrompt(prompt) {
 	turnCount++;
 	out({ type: "message_end", message: { role: "user", content: [{ type: "text", text: prompt }] } });
 
-	if (prompt.includes("INVARIANT editor")) {
+	if (prompt.includes("ZERO_SETTLE")) {
+		// Round 16 provider-glitch shape: the model thinks, then stops without acting (b20_1/b24_2).
+		// Emit a settle with ZERO tool calls so the engine's zeroSettle guard is proven at the
+		// integration layer (engine -> meta.zeroSettle -> [ZERO-SETTLE GLITCH] log), not just the parser.
+		out({
+			type: "message_end",
+			message: {
+				role: "assistant",
+				usage: { input: 100, output: 50, cost: { total: 0.01 } },
+				content: [
+					{ type: "thinking", thinking: "let me think about this for a very long time..." },
+					{ type: "text", text: "I will solve it." },
+				],
+				stopReason: "stop",
+			},
+		});
+	} else if (prompt.includes("INVARIANT editor")) {
 		const h = join(ctx, "harness");
 		const task = read(join(ctx, "task.md"));
 		const withSkill = libEntries().find((e) => existsSync(join(ctx, "library", e, "harness", "skills", "verify-run", "SKILL.md")));

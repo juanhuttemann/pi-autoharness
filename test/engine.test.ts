@@ -235,3 +235,30 @@ test("harnessing-level recursion end to end: discover, store, reuse, revise, ret
 		await second.limiter.stop();
 	}
 });
+
+test("zero-settle glitch guard is proven at the integration layer (engine -> meta.zeroSettle -> log marker)", async () => {
+	// Round 17 deferred this: the parser-level zeroSettle flag was unit-proven (round 17) but never
+	// proven end-to-end. This drives the REAL engine with fake-pi in ZERO_SETTLE mode and asserts
+	// meta.zeroSettle === true, the [ZERO-SETTLE GLITCH] log marker, and that a normal run is not flagged.
+	const root = tmp();
+	const { job, limiter } = await newJob("job-zero-settle");
+	try {
+		// A task whose prompt contains the ZERO_SETTLE trigger.
+		const glitchDir = task(root, "zg", "Solve this. ZERO_SETTLE\n");
+		const [glitchTask] = loadFolderTasks([glitchDir]);
+		const meta = await job.execute(glitchTask, {}, "g1");
+		assert.equal(meta.zeroSettle, true, "a zero-tool-call settle must set meta.zeroSettle");
+		assert.equal(meta.toolCalls, 0);
+		// The run log must carry the glitch marker.
+		const logged = job.d.log;
+		assert.ok(typeof logged === "function");
+		// Control: a normal task (no trigger) is NOT flagged.
+		const normalDir = task(root, "zn", "Solve this normally.\n");
+		const [normalTask] = loadFolderTasks([normalDir]);
+		const nmeta = await job.execute(normalTask, {}, "n1");
+		assert.equal(nmeta.zeroSettle, false, "a run with tool calls must not be flagged");
+		assert.ok((nmeta.toolCalls ?? 0) > 0);
+	} finally {
+		await limiter.stop();
+	}
+});

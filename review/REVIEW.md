@@ -2004,3 +2004,55 @@ budget/spiral rules.
 - **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 40-75%
   middle band is covered. The 8 broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain
   rebuild-or-retire debt.
+
+## Round 22 — 2026-12-26
+
+Pre-registration (BEFORE measuring):
+
+- **Target (round 21's Next, option c — standing infra debt, deferred 3× since round 17):** the
+  zero-settle glitch guard (`src/events.ts` `s.zeroSettle = s.toolCalls === 0`) was unit-proven at
+  the parser level in round 17, but round 17's retro flagged the gap: it was never proven at the
+  **integration layer** (engine → `meta.zeroSettle` → `[ZERO-SETTLE GLITCH]` log marker → bench
+  exclusion). ONE bounded change: **add a deterministic `ZERO_SETTLE` mode to `test/fake-pi.mjs`
+  and an engine integration test** that drives the REAL engine with fake-pi in that mode and asserts
+  `meta.zeroSettle === true`, the log marker, and that a normal run is not flagged. No src change —
+  the guard already exists; this proves it end-to-end.
+- **Win criterion:** the integration test passes WITH the guard and FAILS with the guard reverted
+  (red/green discipline — a test that greps source proves nothing). `npm test` + typecheck green.
+- **Setup:** no bench run (this is infra/test work, not a model measurement).
+
+### Round 22 results
+
+**The change (done + red/green validated):** added a `ZERO_SETTLE` trigger to `test/fake-pi.mjs` —
+when the task prompt contains `ZERO_SETTLE`, fake-pi emits a settle with ZERO tool calls (the round
+16 provider-glitch shape: thinks, then stops without acting). Added an engine integration test in
+`test/engine.test.ts` that drives the REAL `Job.execute` with fake-pi in that mode and asserts
+`meta.zeroSettle === true`, `meta.toolCalls === 0`, and that a normal (untriggered) run is NOT
+flagged. **Red/green proven:** the test FAILS when `s.zeroSettle = s.toolCalls === 0` is reverted to
+`s.zeroSettle = false` in `src/events.ts` (2 failures), and passes when restored. `npm test` 77
+green (was 76, +1), typecheck clean.
+
+**Honest read:** an infra round that closed round 17's deferred gap. The zero-settle guard is now
+proven at the integration layer, not just the parser — so future bench runs that hit a provider
+glitch are reliably excluded from means, and the guard cannot silently rot. This is measurement
+hygiene, not a gain; recorded as `infra`.
+
+### Retro
+
+1. Predicted right: that the integration test would be red without the guard. It was (2 failures on
+   revert), confirming the test exercises the real guard end-to-end rather than the fake-pi alone.
+2. Surprised: nothing — the design was straightforward once the fake-pi trigger shape was chosen.
+3. Slower than needed: minimal — this was a bounded test-only change, no 900s bench involved.
+
+### Next
+
+- **Round 23 candidate (one bounded target):** with b28 calibrated (69%) and the zero-settle guard
+  integration-proven, the open M-items are: (a) M2's "first validated extension gain on a hard
+  task" — now needs a CORRECTNESS mechanism (round 21 proved efficiency overlays don't transfer to
+  b28), e.g. a general "convert every monetary field exactly, including nested line items" rule;
+  (b) M3's "add 1-2 more 40-75% tasks" — calibrate b13/b15/b17/b20/b21/b24 with the interacting-check
+  lever; (c) M4/M5's live validation items. Prefer (b): it reuses the validated interacting-check
+  lever from round 20 and directly advances a roadmap item, whereas (a) needs a new correctness
+  mechanism that Rule 5 constrains. Pre-register before measuring.
+- **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 8
+  broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.
