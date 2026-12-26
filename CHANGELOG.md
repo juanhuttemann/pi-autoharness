@@ -4,6 +4,13 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [Unreleased]
+
+### Changed
+- Improved the `/learn model` interactive picker to decode Kitty CSI-u keys and bracketed pastes, check typed filter text before keybindings, display the user's active Pi keybindings, and check provider sign-in (`hasConfiguredAuth`) for both worker (including session-model mode) and improver before starting a job.
+- Fixed active-model resolution when a model ID itself contains a slash (e.g. OpenRouter or custom gateways) so the provider prefix is preserved.
+- Removed hardcoded personal inference-provider defaults from benchmark and driver scripts (`review/bench.ts`, `review/drive-learn.mjs`, `review/unattended.ts`), reading `--model`, `PI_AUTOTUNE_MODEL`, or the user's configured Pi model instead.
+
 ## [0.1.1] - 2026-12-26
 
 ### Changed

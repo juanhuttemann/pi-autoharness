@@ -54,10 +54,17 @@ if (!["all", "hard", "core"].includes(suite)) {
 	console.error(`unknown --suite ${suite} (use: all, hard, core)`);
 	process.exit(2);
 }
-const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
+const agentDir = process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
 const real: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: join(homedir(), ".cache", "pi-autotune") };
 const baseConfig = loadConfig(real);
-const provHint = (opt("--model") ?? baseConfig.worker ?? baseConfig.improver ?? "inference-loan/x").split("/")[0];
+const piSettings = readJson<{ defaultProvider?: string; defaultModel?: string }>(join(agentDir, "settings.json"), {});
+const settingsModel = piSettings.defaultProvider && piSettings.defaultModel ? `${piSettings.defaultProvider}/${piSettings.defaultModel}` : undefined;
+const model = opt("--model") ?? process.env.PI_AUTOTUNE_MODEL ?? baseConfig.worker ?? baseConfig.improver ?? settingsModel;
+if (!model || !model.includes("/")) {
+	console.error("need --model provider/id, PI_AUTOTUNE_MODEL, config.worker/improver, or Pi defaultProvider/defaultModel");
+	process.exit(2);
+}
+const provHint = model.split("/")[0];
 const concOpt = opt("--concurrency");
 const defaultConc = baseConfig.concurrency[provHint] ?? (/^(local|ollama|vllm|lmstudio|llama)/i.test(provHint) ? 1 : 4);
 const effectiveConc = Math.max(1, concOpt ? Number(concOpt) : defaultConc);
@@ -66,17 +73,6 @@ const config = {
 	concurrency: { ...baseConfig.concurrency, [provHint]: effectiveConc },
 	piCommand: [opt("--pi", "pi") ?? "pi"],
 };
-// Runs MUST go through pi with the inference-loan Qwen model unless explicitly
-// overridden — that is the calibrated worker for this repo's reviews.
-const DEFAULT_MODEL = "inference-loan/arc-inference/qwen4-35b-a3b-unlocked";
-const model = opt("--model") ?? config.worker ?? config.improver ?? DEFAULT_MODEL;
-if (model !== DEFAULT_MODEL && !opt("--model")) {
-	console.error(`note: using configured model ${model} (not the calibrated default ${DEFAULT_MODEL}); pass --model ${DEFAULT_MODEL} to override`);
-}
-if (!model || !model.includes("/")) {
-	console.error("need --model provider/id or config.worker/improver");
-	process.exit(2);
-}
 const currentOverlay = activeOverlay(real);
 const unknown = armNames.filter((a) => a !== "baseline" && a !== "current" && !(a in overlayArgs));
 if (unknown.length) {

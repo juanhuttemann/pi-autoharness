@@ -9,9 +9,9 @@ import { test } from "node:test";
 import { applyOverlay, BEGIN, END, makeProbeAgent, routeModels, stripOwned } from "../src/agentdir.ts";
 import { parseArgs } from "../src/args.ts";
 import { renderProgress } from "../src/widget.ts";
-import { rankModels, renderPicker } from "../src/picker.ts";
+import { decodeFilterText, rankModels, renderPicker, stepPickerInput } from "../src/picker.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { familiarModels, normalizeModelId, resolveModelId, searchModels } from "../src/pick.ts";
+import { familiarModels, normalizeModelId, resolveModelId, searchModels, validateModelChoice } from "../src/pick.ts";
 import { checkConsolidateNotes } from "../src/engine.ts";
 import type { Paths } from "../src/config.ts";
 import { leakHits, parseEvents } from "../src/events.ts";
@@ -687,6 +687,64 @@ test("searchable model picker: yours first, every word anywhere, exact and close
 	assert.equal(lines[3], "→ gw/acme/fast-model-1017");
 	for (const l of lines) assert.ok(visibleWidth(l) <= 80);
 	assert.match(renderPicker("Pick", { query: "zz", selected: 0 }, [], 6, new Set(), 80).join("\n"), /no model matches/);
+});
+
+test("model picker input: Kitty CSI-u, bracketed paste, text before keybindings, and auth validation", () => {
+	assert.equal(decodeFilterText("abc"), "abc");
+	assert.equal(decodeFilterText("\x1b[97u"), "a", "Kitty CSI-u printable key decodes");
+	assert.equal(decodeFilterText("\x1b[200~openrouter/anthropic/claude\n\x1b[201~"), "openrouter/anthropic/claude ");
+	assert.equal(decodeFilterText("\x1b"), undefined, "escape is not filter text");
+	assert.equal(decodeFilterText("\x7f"), undefined, "backspace is not filter text");
+
+	const st = { query: "", selected: 0 };
+	const matches = ["openrouter/anthropic/claude-sonnet-4", "openai/gpt-5"];
+	// Even if a user bound "a" to confirm, typing "a" filters instead of selecting.
+	const kb = {
+		matches: (data: string, id: string) =>
+			(id === "tui.select.confirm" && (data === "\r" || data === "a")) ||
+			(id === "tui.select.cancel" && data === "\x1b") ||
+			(id === "tui.select.down" && data === "\x1b[B") ||
+			(id === "tui.select.up" && data === "\x1b[A") ||
+			(id === "tui.editor.deleteCharBackward" && data === "\x7f"),
+	};
+	assert.deepEqual(stepPickerInput(st, "a", matches, kb), { kind: "redraw", refilter: true });
+	assert.equal(st.query, "a");
+	assert.deepEqual(stepPickerInput(st, "\x1b[200~bc\x1b[201~", matches, kb), { kind: "redraw", refilter: true });
+	assert.equal(st.query, "abc");
+	assert.deepEqual(stepPickerInput(st, "\x7f", matches, kb), { kind: "redraw", refilter: true });
+	assert.equal(st.query, "ab");
+	assert.deepEqual(stepPickerInput(st, "\x15", matches, kb), { kind: "redraw", refilter: true });
+	assert.equal(st.query, "");
+	assert.deepEqual(stepPickerInput(st, "\x1b[B", matches, kb), { kind: "redraw", refilter: false });
+	assert.equal(st.selected, 1);
+	assert.deepEqual(stepPickerInput(st, "\r", matches, kb), { kind: "select", value: "openai/gpt-5" });
+	assert.deepEqual(stepPickerInput(st, "\r", [], kb), { kind: "noop" });
+	assert.deepEqual(stepPickerInput(st, "\x1b", matches, kb), { kind: "cancel" });
+
+	const reg = {
+		find: (provider: string, id: string) => {
+			if (provider === "openrouter" && id === "anthropic/claude-sonnet-4") return { provider, id, baseUrl: "https://openrouter.ai/api/v1" };
+			if (provider === "anthropic" && id === "claude-sonnet-4") return { provider, id };
+			return undefined;
+		},
+		getAvailable: () => [{ provider: "openrouter", id: "anthropic/claude-sonnet-4", baseUrl: "https://openrouter.ai/api/v1" }],
+		hasConfiguredAuth: (m: { provider: string }) => m.provider === "openrouter",
+	};
+	const ok = validateModelChoice(reg, "openrouter/anthropic/claude-sonnet-4");
+	assert.equal(ok.ok, true);
+	if (ok.ok) assert.equal(ok.qualified, "openrouter/anthropic/claude-sonnet-4");
+	const noAuth = validateModelChoice(reg, "anthropic/claude-sonnet-4");
+	assert.equal(noAuth.ok, false);
+	if (!noAuth.ok) {
+		assert.equal(noAuth.reason, "no_auth");
+		assert.match(noAuth.message, /no sign-in for anthropic/i);
+	}
+	const missing = validateModelChoice(reg, "missing/model");
+	assert.equal(missing.ok, false);
+	if (!missing.ok) {
+		assert.equal(missing.reason, "not_found");
+		assert.match(missing.message, /openrouter\/anthropic\/claude-sonnet-4/);
+	}
 });
 
 test("a rule placed by hand is part of the active overlay, and undo brings it back (round 9)", () => {

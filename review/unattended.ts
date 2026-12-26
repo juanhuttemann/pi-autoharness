@@ -24,8 +24,6 @@ import type { BenchRecord, HistoryRecord, RoundRecord } from "./metrics.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = "/var/tmp/pi-autotune-auto"; // outside home and /tmp: both are replaced inside the sandbox
-const PROVIDER = "inference-loan";
-const MODEL = "arc-inference/qwen4-35b-a3b-unlocked";
 const DEFAULT_THINKING = "medium";
 const REPAIRS = 2;
 const MAX_BAD_ROUNDS = 2;
@@ -34,6 +32,18 @@ const MIN_GAIN_RUNS = 3;
 const [cmd, ...argv] = process.argv.slice(2);
 const opt = (n: string, d: string) => (argv.includes(n) ? (argv[argv.indexOf(n) + 1] ?? d) : d);
 const flag = (n: string) => argv.includes(n);
+
+function resolveModelSpec(): { provider: string; model: string; full: string } {
+	const live = process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
+	const settings = readJson<{ defaultProvider?: string; defaultModel?: string }>(join(live, "settings.json"), {});
+	const fallback = settings.defaultProvider && settings.defaultModel ? `${settings.defaultProvider}/${settings.defaultModel}` : "";
+	const full = opt("--model", process.env.PI_AUTOTUNE_MODEL || fallback);
+	const slash = full.indexOf("/");
+	if (slash <= 0 || slash === full.length - 1) {
+		throw new Error("need --model provider/id, PI_AUTOTUNE_MODEL, or defaultProvider/defaultModel in Pi settings.json");
+	}
+	return { provider: full.slice(0, slash), model: full.slice(slash + 1), full };
+}
 const num = (n: string, d: number, allowZero = false) => {
 	const v = Number(opt(n, String(d)));
 	if (!(allowZero ? v >= 0 : v > 0) || !Number.isFinite(v)) throw new Error(`${n} needs a ${allowZero ? "non-negative" : "positive"} number`);
@@ -82,8 +92,8 @@ function snapshotCommit(): string {
 	}
 }
 
-function prepare(dir: string, branch: string): void {
-	const live = join(homedir(), ".pi", "agent");
+function prepare(dir: string, branch: string, modelSpec: { provider: string; model: string; full: string }): void {
+	const live = process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
 	git(REPO, ["branch", branch, snapshotCommit()]);
 	git(ROOT, ["clone", "-q", "--no-hardlinks", "--single-branch", "--branch", branch, REPO, join(dir, "repo")]);
 	const repo = join(dir, "repo");
@@ -105,14 +115,14 @@ function prepare(dir: string, branch: string): void {
 		execFileSync("cp", ["-a", join(live, f), join(agent, f)]);
 	}
 	const models = readJson<{ providers?: Record<string, unknown> }>(join(live, "models.json"), {});
-	if (!models.providers?.[PROVIDER]) throw new Error(`provider ${PROVIDER} is not in ${join(live, "models.json")}`);
-	writeJson(join(agent, "models.json"), { providers: { [PROVIDER]: models.providers[PROVIDER] } });
-	chmodSync(join(agent, "models.json"), 0o600);
+	if (models.providers?.[modelSpec.provider]) {
+		writeJson(join(agent, "models.json"), { providers: { [modelSpec.provider]: models.providers[modelSpec.provider] } });
+		chmodSync(join(agent, "models.json"), 0o600);
+	}
 	writeJson(join(agent, "trust.json"), { ...readJson<object>(join(live, "trust.json"), {}), [repo]: true });
 	const state = mkdirp(join(agent, "pi-autotune"));
 	for (const f of ["config.json", "library"]) if (existsSync(join(live, "pi-autotune", f))) cpSync(join(live, "pi-autotune", f), join(state, f), { recursive: true });
-	const m = `${PROVIDER}/${MODEL}`;
-	writeJson(join(state, "config.json"), { ...readJson<object>(join(state, "config.json"), {}), worker: m, improver: m });
+	writeJson(join(state, "config.json"), { ...readJson<object>(join(state, "config.json"), {}), worker: modelSpec.full, improver: modelSpec.full });
 	mkdirp(join(dir, "cache"));
 	mkdirp(join(dir, "logs"));
 }
@@ -312,7 +322,8 @@ async function loop(dir: string): Promise<void> {
 	for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => abort.abort());
 	say("preparing");
 	try {
-		prepare(dir, branch);
+		const modelSpec = resolveModelSpec();
+		prepare(dir, branch, modelSpec);
 		const repo = join(dir, "repo");
 		const pi = (sessions: string, more: string[], prompt: string) => [
 			"pi",
@@ -323,9 +334,9 @@ async function loop(dir: string): Promise<void> {
 			"--session-dir",
 			sessions,
 			"--provider",
-			PROVIDER,
+			modelSpec.provider,
 			"--model",
-			MODEL,
+			modelSpec.model,
 			"--thinking",
 			thinking,
 			...more,
@@ -428,7 +439,7 @@ async function selftest(): Promise<void> {
 		console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `: ${problems.join(" | ") || "accepted"}`}`);
 	};
 	try {
-		prepare(dir, branch);
+		prepare(dir, branch, resolveModelSpec());
 		const repo = join(dir, "repo");
 		const base = git(repo, ["rev-parse", "HEAD"]);
 		const review = join(repo, "review", "REVIEW.md");
@@ -471,8 +482,9 @@ if (cmd === "start") {
 	num("--rounds", 0, true), num("--hours", 0, true), num("--round-hours", 3), num("--max-null-rounds", 5, true);
 	const no = await sandboxProblem();
 	if (no) throw new Error(`unattended rounds need the sandbox: ${no}`);
-	const ping = await runProc("pi", ["-p", "--no-session", "--no-tools", "--provider", PROVIDER, "--model", MODEL, "Reply with the single word OK"], { timeoutMs: 120_000 });
-	if (!/\bOK\b/i.test(ping.stdout)) throw new Error(`${PROVIDER}/${MODEL} does not answer: ${(ping.stderr || ping.stdout).trim().slice(0, 400)}`);
+	const modelSpec = resolveModelSpec();
+	const ping = await runProc("pi", ["-p", "--no-session", "--no-tools", "--provider", modelSpec.provider, "--model", modelSpec.model, "Reply with the single word OK"], { timeoutMs: 120_000 });
+	if (!/\bOK\b/i.test(ping.stdout)) throw new Error(`${modelSpec.full} does not answer: ${(ping.stderr || ping.stdout).trim().slice(0, 400)}`);
 	const dir = mkdirp(join(ROOT, stamp()));
 	const out = openSync(join(dir, "runner.log"), "a");
 	const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "run", dir, ...argv], { detached: true, stdio: ["ignore", out, out], cwd: ROOT });

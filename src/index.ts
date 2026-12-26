@@ -5,8 +5,8 @@ import { type Args, parseArgs, USAGE } from "./args.ts";
 import { type Config, loadConfig, paths, saveConfig } from "./config.ts";
 import { Job, STAGES, type TaskSummary } from "./engine.ts";
 import { activeOverlay, install, undo } from "./install.ts";
-import { familiarModels, normalizeModelId, resolveModelId, searchModels } from "./pick.ts";
-import { type PickerState, rankModels, renderPicker } from "./picker.ts";
+import { familiarModels, resolveModelId, searchModels, validateModelChoice } from "./pick.ts";
+import { type PickerState, rankModels, renderPicker, stepPickerInput } from "./picker.ts";
 import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
 import { Limiter, looksLocal } from "./proxy.ts";
@@ -199,55 +199,45 @@ export default function (pi: ExtensionAPI) {
 
 			// ---------------------------------------------------------------- one-time setup
 			const config = loadConfig(p);
-			// pi 1.8 registry ids may themselves carry the provider ("arc-inference/qwen4-…")
-			// and old configs doubled it; resolve against the registry and store what it says.
-			// Store the REGISTRY-QUALIFIED "provider/id" (not normalizeModelId's output): the
-			// model id here can itself contain a slash, and runPi splits the reference at the
-			// FIRST slash to pick --provider. Normalizing first would drop the real provider
-			// ("inference-loan") and pass the id's own prefix ("arc-inference") instead.
-			const resolveRole = (role: "worker" | "improver", m: string | undefined): string | undefined => {
+			// Registry ids may themselves contain a slash (e.g. OpenRouter or custom gateways).
+			// Store the registry-qualified "provider/id" because runPi splits at the first slash
+			// to pass --provider and --model.
+			const resolveRole = (m: string | undefined): string | undefined => {
 				if (!m) return undefined;
 				const model = resolveModelId(ctx.modelRegistry, m);
 				return model ? `${model.provider}/${model.id}` : m;
 			};
-			const worker0 = resolveRole("worker", config.worker);
-			const improver0 = resolveRole("improver", config.improver);
+			const worker0 = resolveRole(config.worker);
+			const improver0 = resolveRole(config.improver);
 			if (worker0) config.worker = worker0;
 			if (improver0) config.improver = improver0;
-			const current = ctx.model ? normalizeModelId(ctx.model.provider, ctx.model.id) : undefined;
+			// ctx.model already separates provider and id; keep both intact when id has a slash.
+			const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 			const worker = config.worker ?? sessionModel ?? current;
-			if (!worker) return void ctx.ui.notify("No model selected. Pick one with /model first.", "error");
+			if (!worker) return void ctx.ui.notify("No model selected. Pick one with /model or /learn model first.", "error");
 			if (!config.improver) {
 				const pick = await pickModel(ctx, p.agentDir, `Improver model (studies the runs of ${worker})`);
 				if (!pick) return;
 				config.improver = pick;
 			}
+			const cfgPath = join(p.state, "config.json");
+			const workerCheck = validateModelChoice(ctx.modelRegistry, worker, cfgPath);
+			if (!workerCheck.ok) return void ctx.ui.notify(workerCheck.message, "error");
+			const improverCheck = validateModelChoice(ctx.modelRegistry, config.improver, cfgPath);
+			if (!improverCheck.ok) return void ctx.ui.notify(improverCheck.message, "error");
+			if (config.worker) config.worker = workerCheck.qualified;
+			config.improver = improverCheck.qualified;
+
 			const routes: Array<{ provider: string; baseUrl: string }> = [];
-			for (const role of ["worker", "improver"] as const) {
-				const m = config[role];
-				if (!m) continue; // worker defaults to the session model; nothing to check yet
-				const model = resolveModelId(ctx.modelRegistry, m);
-				if (!model) {
-					// Diagnose, don't guess: the registry state that made this fail goes in the
-					// notification so the next bug report is actionable.
-					let diag = "";
-					try {
-						const av = ctx.modelRegistry.getAvailable().map((x: { provider: string; id: string }) => `${x.provider}|${x.id}`);
-						diag = ` [available: ${av.join(", ")}]`;
-					} catch {
-						/* diagnostics must not mask the real error */
-					}
-					return void ctx.ui.notify(`Model ${m} is not available${diag}. Check /model, or edit ${join(p.state, "config.json")}.`, "error");
-				}
+			for (const model of [workerCheck.model, improverCheck.model]) {
 				if (model.baseUrl && !routes.some((r) => r.provider === model.provider)) routes.push({ provider: model.provider, baseUrl: model.baseUrl });
 				// Never assume a server can take parallel requests: local ones get 1. Cloud APIs
 				// get 4. Both are shown when /learn starts and can be changed in the config.
 				if (config.concurrency[model.provider] === undefined) config.concurrency[model.provider] = !model.baseUrl || looksLocal(model.baseUrl) ? 1 : 4;
 			}
 			saveConfig(p, config);
-			// After the repair pass above: the ids the job actually runs with.
-			const workerModel = config.worker ?? worker;
-			const improver = config.improver;
+			const workerModel = workerCheck.qualified;
+			const improver = improverCheck.qualified;
 			const runs = args.runs ?? config.verifyRuns;
 			const effectiveConfig: Config = {
 				...config,
@@ -536,6 +526,10 @@ const AUTO = "session model";
  */
 async function pickModel(ctx: ExtensionContext, agentDir: string, heading: string, current?: string, withAuto = false): Promise<string | undefined> {
 	const available = ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`);
+	if (!available.length && !withAuto) {
+		ctx.ui.notify("No models with configured sign-in are available in Pi. Configure a provider with /login or models.json first.", "error");
+		return undefined;
+	}
 	const scoped = ctx.scopedModels.map((s) => `${s.model.provider}/${s.model.id}`);
 	const all = withAuto ? [AUTO, ...available] : available;
 	const familiar = [...(withAuto ? [AUTO] : []), ...familiarModels(agentDir, scoped).filter((m) => available.includes(m))];
@@ -552,33 +546,26 @@ async function pickModel(ctx: ExtensionContext, agentDir: string, heading: strin
 					return t;
 				}
 			};
-			const refilter = () => {
-				matches = rankModels(st.query, all, familiar, current);
-				st.selected = 0;
-			};
+			const confirmKeys = keybindings.getKeys("tui.select.confirm").join("/") || "enter";
+			const cancelKeys = keybindings.getKeys("tui.select.cancel").join("/") || "esc";
+			const hints = `type to filter · ↑↓ move · ${confirmKeys} select · ${cancelKeys} cancel`;
 			return {
-				render: (width: number) => renderPicker(title, st, matches, all.length, mineSet, width, paint),
+				render: (width: number) => renderPicker(title, st, matches, all.length, mineSet, width, paint, 10, hints),
 				invalidate() {},
 				handleInput(data: string) {
-					if (keybindings.matches(data, "tui.select.up")) st.selected = matches.length ? (st.selected - 1 + matches.length) % matches.length : 0;
-					else if (keybindings.matches(data, "tui.select.down")) st.selected = matches.length ? (st.selected + 1) % matches.length : 0;
-					else if (keybindings.matches(data, "tui.select.confirm")) {
-						if (matches[st.selected]) done(matches[st.selected]);
+					const act = stepPickerInput(st, data, matches, keybindings);
+					if (act.kind === "select") {
+						done(act.value);
 						return;
-					} else if (keybindings.matches(data, "tui.select.cancel")) {
+					}
+					if (act.kind === "cancel") {
 						done(undefined);
 						return;
-					} else if (data === "\x7f" || data === "\b") {
-						st.query = st.query.slice(0, -1);
-						refilter();
-					} else if (data === "\x15") {
-						st.query = ""; // ctrl+u clears the search
-						refilter();
-					} else if (/^[\x20-\x7e\u00a0-\uffff]+$/.test(data)) {
-						st.query += data; // typed or pasted text
-						refilter();
-					} else return;
-					tui.requestRender();
+					}
+					if (act.kind === "redraw") {
+						if (act.refilter) matches = rankModels(st.query, all, familiar, current);
+						tui.requestRender();
+					}
 				},
 			};
 		});

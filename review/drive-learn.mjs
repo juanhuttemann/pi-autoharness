@@ -25,11 +25,8 @@ const opt = (name, dflt) => {
 	const i = argv.indexOf(name);
 	return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
-const improver = opt("--improver", null);
-// Runs MUST use the calibrated inference-loan Qwen model. settings.json pins it
-// as defaultProvider/defaultModel; we also write an autotune config so worker
-// and improver are pinned explicitly for unattended runs.
-const CALIBRATED_MODEL = "inference-loan/arc-inference/qwen4-35b-a3b-unlocked";
+const improver = opt("--improver", process.env.PI_AUTOTUNE_IMPROVER ?? process.env.PI_AUTOTUNE_MODEL ?? null);
+const worker = opt("--worker", process.env.PI_AUTOTUNE_WORKER ?? null);
 const answer = opt("--answer", "no"); // the final Apply prompt; "yes" installs into the live pi
 const verifyDir = opt("--verify", null);
 const runs = opt("--runs", null);
@@ -37,20 +34,24 @@ const kBudget = opt("--k", null);
 const mode = opt("--mode", null);
 const probes = opt("--probes", null);
 const yes = argv.includes("--yes");
+const pin = argv.includes("--pin");
 const sessionFile = opt("--session", null);
 const repo = process.env.PI_AUTOTUNE_REPO || resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
-// Pin worker+improver to the calibrated model for unattended runs so a job can
-// never silently use a different model (settings.json also defaults to it).
-if (!opt("--no-pin")) {
+const agentDir = process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
+// Only write config.json when explicitly asked (--pin or --worker); never silently overwrite
+// a user's model choices with a hardcoded provider.
+if (pin || worker) {
 	const cfgDir = join(agentDir, "pi-autotune");
 	const cfgPath = join(cfgDir, "config.json");
 	try {
 		const cur = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-		if (cur.worker !== CALIBRATED_MODEL || cur.improver !== CALIBRATED_MODEL) {
+		const next = { ...cur };
+		if (worker) next.worker = worker;
+		if (improver) next.improver = improver;
+		if (next.worker !== cur.worker || next.improver !== cur.improver) {
 			mkdirSync(cfgDir, { recursive: true });
-			writeFileSync(cfgPath, JSON.stringify({ ...cur, worker: CALIBRATED_MODEL, improver: CALIBRATED_MODEL }, null, "\t") + "\n");
-			console.error(`driver: pinned config worker/improver to ${CALIBRATED_MODEL}`);
+			writeFileSync(cfgPath, JSON.stringify(next, null, "\t") + "\n");
+			console.error(`driver: pinned config (worker=${next.worker ?? "session"}, improver=${next.improver ?? "unset"})`);
 		}
 	} catch (e) {
 		console.error(`driver: config pin failed: ${e.message}`);
