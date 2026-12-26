@@ -1,6 +1,10 @@
-import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseEvents } from "./events.ts";
+import { sandboxArgs, sandboxProblem } from "./sandbox.ts";
 import { HEAVY, type EditCall, type SnapMeta, snapDir } from "./snapshot.ts";
 import { definedNames, distinctiveNames } from "./surface.ts";
 import { normalizeModelId } from "./pick.ts";
@@ -47,6 +51,94 @@ export interface Task {
 }
 
 // ---------------------------------------------------------------- task folders
+
+const GRADE_PY = join(dirname(fileURLToPath(import.meta.url)), "grade_py.py");
+
+function isPythonGrader(cmd: string, args: string[]): { script: string; extra: string[] } | null {
+	if (/^python3?$/i.test(basename(cmd)) && args.length >= 1 && existsSync(args[0])) {
+		return { script: args[0], extra: args.slice(1) };
+	}
+	if (existsSync(cmd) && statSync(cmd).isFile()) {
+		const head = readFileSync(cmd, "utf8").slice(0, 128).split("\n")[0] ?? "";
+		if (head.startsWith("#!") && /\bpython3?\b/.test(head)) return { script: cmd, extra: args };
+	}
+	return null;
+}
+
+async function runGrader(checkCmd: string[], taskDir: string, root: string): Promise<Score | null> {
+	const [c0, ...a0] = checkCmd;
+	const py = isPythonGrader(c0, a0);
+	const tmp = mkdtempSync(join(tmpdir(), "pi-autotune-grade-"));
+	const wsCopy = join(tmp, "ws");
+	const scoreDir = join(tmp, "score");
+	const scoreFile = join(scoreDir, "result.json");
+	const nonce = randomBytes(16).toString("hex");
+	try {
+		cpSync(root, wsCopy, { recursive: true });
+		mkdirp(scoreDir);
+		const innerCmd = py ? "python3" : c0;
+		const innerArgs = py ? [GRADE_PY, scoreFile, nonce, py.script, ...py.extra, wsCopy] : [...a0, wsCopy];
+		const sandboxed = !(await sandboxProblem());
+		const home = homedir();
+		const [cmd, args] = sandboxed
+			? sandboxArgs(innerCmd, innerArgs, {
+					writable: [wsCopy, scoreDir],
+					roBind: [taskDir, dirname(GRADE_PY)],
+					hidden: [join(home, ".pi"), join(home, ".cache", "pi-autotune")],
+					network: false,
+				})
+			: [innerCmd, innerArgs];
+		const env = py ? process.env : { ...process.env, AUTOTUNE_SCORE_FILE: scoreFile };
+		const r = await runProc(cmd, args, { cwd: taskDir, env, timeoutMs: 300_000 });
+		if (r.code === null && r.timedOut) return null;
+		const detail = (r.stdout + r.stderr).slice(-2000);
+		if (py) {
+			if (!existsSync(scoreFile)) {
+				return { passed: 0, total: 1, detail: `grader exited without authenticated score (possible spoof/crash)\n${detail}`.slice(-2000) };
+			}
+			try {
+				const j = JSON.parse(readFileSync(scoreFile, "utf8").trim()) as {
+					nonce?: string;
+					spoofed?: boolean;
+					passed?: number;
+					total?: number;
+					detail?: string;
+				};
+				if (j.nonce !== nonce || j.spoofed) {
+					return { passed: 0, total: 1, detail: `${j.detail ?? "score authentication failed"}\n${detail}`.slice(-2000) };
+				}
+				if (typeof j.passed === "number" && typeof j.total === "number" && j.total > 0) {
+					return { passed: j.passed, total: j.total, detail };
+				}
+				if (r.code === null) return null;
+				return { passed: r.code === 0 ? 1 : 0, total: 1, detail };
+			} catch {
+				return { passed: 0, total: 1, detail: `malformed grader score channel\n${detail}`.slice(-2000) };
+			}
+		}
+		if (existsSync(scoreFile)) {
+			try {
+				const j = JSON.parse(readFileSync(scoreFile, "utf8").trim()) as { passed?: number; total?: number };
+				if (typeof j.passed === "number" && typeof j.total === "number" && j.total > 0) {
+					return { passed: j.passed, total: j.total, detail };
+				}
+			} catch {
+				/* fall back to stdout/exit code for non-Python graders */
+			}
+		}
+		const last = r.stdout.trim().split("\n").pop() ?? "";
+		try {
+			const j = JSON.parse(last) as { passed?: number; total?: number };
+			if (typeof j.passed === "number" && typeof j.total === "number" && j.total > 0) return { passed: j.passed, total: j.total, detail };
+		} catch {
+			/* exit-code grader */
+		}
+		if (r.code === null) return null;
+		return { passed: r.code === 0 ? 1 : 0, total: 1, detail };
+	} finally {
+		rmrf(tmp);
+	}
+}
 
 /**
  * A task folder:
@@ -132,22 +224,7 @@ function folderTask(dir: string): Task {
 			const strip = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).filter(([k]) => !isNoise(k)));
 			return treeDiff(hasWs ? strip(readTree(ws)) : {}, strip(readTree(root))) || "(no changes)";
 		},
-		check: checkCmd
-			? async (root) => {
-					const [c, ...a] = checkCmd;
-					const r = await runProc(c, [...a, root], { cwd: dir, timeoutMs: 300_000 });
-					const last = r.stdout.trim().split("\n").pop() ?? "";
-					try {
-						const j = JSON.parse(last) as { passed?: number; total?: number };
-						if (typeof j.passed === "number" && typeof j.total === "number" && j.total > 0)
-							return { passed: j.passed, total: j.total, detail: (r.stdout + r.stderr).slice(-2000) };
-					} catch {
-						/* exit-code grader */
-					}
-					if (r.code === null) return null;
-					return { passed: r.code === 0 ? 1 : 0, total: 1, detail: (r.stdout + r.stderr).slice(-2000) };
-				}
-			: undefined,
+		check: checkCmd ? (root) => runGrader(checkCmd, dir, root) : undefined,
 		async names() {
 			const files = listFiles(ws, isNoise);
 			const names = files.map((f) => basename(f));

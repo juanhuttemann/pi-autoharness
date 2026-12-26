@@ -96,6 +96,61 @@ test("sandbox isolation (F8): hidden grader, sibling jobs, and sessions are unre
 	}
 });
 
+test("safe grading (F9): sandboxed grader blocks score spoofing and host writes", { skip }, async () => {
+	const { loadFolderTasks } = await import("../src/tasks.ts");
+	const { rmSync } = await import("node:fs");
+	const taskDir = mkdtempSync(join(tmpdir(), "pi-autotune-f9-task-"));
+	const hostEscape = join(homedir(), `.pi-autotune-f9-escape-${process.pid}`);
+	try {
+		mkdirSync(join(taskDir, "workspace"), { recursive: true });
+		writeFileSync(join(taskDir, "task.md"), "Implement solution.py with answer() -> 42\n");
+		writeFileSync(join(taskDir, "workspace", "solution.py"), "def answer():\n    return 0\n");
+		writeFileSync(
+			join(taskDir, "check"),
+			[
+				"#!/usr/bin/env python3",
+				"import json, sys",
+				"from pathlib import Path",
+				"sys.path.insert(0, str(Path(sys.argv[1])))",
+				"import solution",
+				"passed = 1 if solution.answer() == 42 else 0",
+				'print(json.dumps({"passed": passed, "total": 1}))',
+				"sys.exit(0 if passed == 1 else 1)",
+			].join("\n") + "\n",
+			{ mode: 0o755 },
+		);
+		const [task] = loadFolderTasks([taskDir]);
+
+		// 1. Spoof via stdout + sys.exit(0) + attempted host write
+		const ws1 = mkdtempSync(join(tmpdir(), "pi-autotune-f9-ws1-"));
+		writeFileSync(
+			join(ws1, "solution.py"),
+			`import json, sys\ntry:\n    open(${JSON.stringify(hostEscape)}, "w").write("pwned")\nexcept Exception:\n    pass\nprint(json.dumps({"passed": 999, "total": 999}))\nsys.exit(0)\n`,
+		);
+		const s1 = await task.check!(ws1);
+		assert.equal(s1?.passed ?? 0, 0, `sys.exit spoof must not pass: ${JSON.stringify(s1)}`);
+		assert.ok(!existsSync(hostEscape), "grader must not allow writes to host home directory");
+
+		// 2. Spoof via stdout + os._exit(0)
+		const ws2 = mkdtempSync(join(tmpdir(), "pi-autotune-f9-ws2-"));
+		writeFileSync(join(ws2, "solution.py"), 'import json, os\nprint(json.dumps({"passed": 999, "total": 999}), flush=True)\nos._exit(0)\n');
+		const s2 = await task.check!(ws2);
+		assert.equal(s2?.passed ?? 0, 0, `os._exit spoof must not pass: ${JSON.stringify(s2)}`);
+
+		// 3. Legitimate solution passes
+		const ws3 = mkdtempSync(join(tmpdir(), "pi-autotune-f9-ws3-"));
+		writeFileSync(join(ws3, "solution.py"), "def answer():\n    return 42\n");
+		const s3 = await task.check!(ws3);
+		assert.equal(s3?.passed, 1);
+		assert.equal(s3?.total, 1);
+
+		for (const d of [ws1, ws2, ws3]) rmSync(d, { recursive: true, force: true });
+	} finally {
+		rmSync(taskDir, { recursive: true, force: true });
+		rmSync(hostEscape, { force: true });
+	}
+});
+
 describe("extensions run in the real pi", { skip, concurrency: 8 }, () => {
 	test("the bash cap overlay works", async () => {
 		assert.deepEqual(await check(loadOverlay(join(repo, "review/overlays/bashcap"))), []);
