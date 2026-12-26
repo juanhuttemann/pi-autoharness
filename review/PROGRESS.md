@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 27 | **2** | 3 | 8 | 4 | 10 | 3 | R23 (infra) |
+| 28 | **2** | 3 | 9 | 4 | 10 | 3 | R24 (null) |
 
 ## 1. Accuracy Over Time
 
@@ -52,6 +52,7 @@
 | **R21** (`60f404f`) | `NULL` | — | bench, overlay | — | A/B shipwhen (stop-when-correct) vs baseline on b28 (now 69% headroom), n=3 each. baseline 69.0% (median 900s, 200 calls, 6 errs), shipwhen 71.4% (median 900s, 105 calls, 19 errs), p=1.000. Both arms fail the SAME four checks with the SAME shapes — the root cause is the missing line-item cents upcast, which no verification-budget rule fixes. The 900s ceiling is a symptom, not the cause. Durable finding: b28's difficulty is correctness-driven, so M2's extension-gain item needs a correctness mechanism, not an efficiency one. |
 | **R22** (`01a8e81`) | `INFRA` | — | test, infra | — | Round 17 unit-proved the parser-level zeroSettle flag but its retro flagged the integration-layer gap. Added a ZERO_SETTLE trigger to test/fake-pi.mjs (emits a zero-tool-call settle) and an engine integration test that drives the real Job.execute and asserts meta.zeroSettle===true + a normal run is not flagged. Red/green proven: the test fails when s.zeroSettle=s.toolCalls===0 is reverted. npm test 77 green (+1), typecheck clean. Measurement hygiene, not a gain. |
 | **R23** (`2132774`) | `INFRA` | — | test, infra | — | M5's k>1 mechanism (parallel composers + anonymized selector, Harness² §2.2) was fully wired in src/engine.ts but no test exercised it, and the live ablation is expensive (full /learn jobs). Added a fake-pi smoke test driving the real Job.trainTask with recursionK:2 that asserts the k>1-specific stages fire (running 2 independent composers + anonymized selector choosing among N candidates). Composers produce distinct valid trees via a k>1-only APPEND_SYSTEM.md marker (a stray .txt is validator-rejected as off-surface; an unconditional marker breaks the k=1 recursion test via the merged-fix check stage). Red/green proven: fails when recursionK forced to 1. npm test 78 green (+2), typecheck clean. Measurement hygiene / de-risking, not a gain. |
+| **R24** (`pending`) | `NULL` | — | bench, infra | — | Ran k=1 vs k=2 --mode parallel /learn on review/tasks/t3 (n=1 smoke). Both arms hit the same failure: the t3 reference run times out (k=1 ref1 rc=timeout at 900s/139 calls; re-run at 1800s still rc=timeout/209 calls), so trainTask never reaches the k>1 composer/selector path. The /learn report reads 't3: skipped (reference run unusable)' for both arms. The k>1 mechanism is proven WIRED (round 23 smoke test) but this ablation cannot show whether it HELPS because the task never gets past the reference stage. Task-selection failure, not a recursion failure. Durable artifacts: t3 is a timeout-spiral task for the bare model; the drive-learn RPC path is confirmed working end-to-end (k=1 arm completed rc=0 and emitted its report). |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 

@@ -2135,3 +2135,67 @@ harness than k=1, record the outcome honestly (gain or null), and decide whether
 a gain claim or call it a null. This is the highest-value open M-item and the first candidate for a
 PRODUCT gain that could satisfy M6 — but the mechanism being wired (round 23) does not prove it HELPS,
 so an honest null is a live possibility.
+
+## Round 24 — 2026-12-26
+
+Pre-registration (BEFORE measuring):
+
+- **Target (M5 open item, live k>1 ablation):** round 23 proved the k>1 mechanism is wired; this
+  round runs the live ablation — k=1 vs k=2 `--mode parallel` `/learn` jobs on `review/tasks/t3`
+  with the calibrated model, `--runs 1` as a methodology smoke. Win criterion: k=2 produces a better
+  adopted harness than k=1 (a validated gain would scale to n>=3). A null/negative is recorded
+  honestly.
+- **Setup:** drive-learn RPC driver, calibrated model, n=1 smoke per arm.
+
+### Round 24 results
+
+**The ablation ran but the task is the confound, not the recursion.** Both arms (k=1 and k=2) hit
+the SAME failure: the t3 reference run **times out** (`rc=timeout`) before the recursion stages
+(propose/probe/compose/selector) ever run. The k=1 arm's ref1 timed out at 900s (139 tool calls);
+raised to 1800s and re-run, ref1 STILL timed out at 1800s (209 tool calls) — the model spirals on
+t3's refactor task ("deduplicate discount-and-tax into `src/pricing.js` without changing behavior")
+regardless of k. The `/learn` report for both arms reads `t3: skipped (reference run unusable)`.
+Because the reference run is unusable, `trainTask` never reaches the k>1 composer/selector path, so
+the ablation measures nothing about recursion — it measures that t3 is too hard for the bare model
+to complete a single reference run within the worker timeout.
+
+**Verdict: NULL / inconclusive for M5.** The k>1 mechanism is proven *wired* (round 23's smoke test),
+but this live ablation cannot show whether it *helps* because the task never gets past the reference
+stage. This is a task-selection failure, not a recursion failure: t3 is a multi-file refactor that
+the bare model spirals on (the same correctness/budget difficulty pattern as the hard bench suite),
+so it is the wrong probe for a recursion ablation. The ablation needs a task where a single reference
+run COMPLETES (so the editors have usable evidence to compose against) but where recursion could
+still plausibly help — i.e. a task with headroom that is not a timeout spiral.
+
+**Durable artifacts:** (1) the evidence that t3 is a timeout-spiral task for the bare model at both
+900s and 1800s (209 tool calls, rc=timeout) — it belongs in the "too hard for a single reference
+run" category, not the recursion-ablation category; (2) the drive-learn RPC path is confirmed working
+end-to-end (the k=1 arm completed rc=0 and emitted its report), so the ablation harness itself is
+sound — only the task choice was wrong.
+
+### Retro
+
+1. Predicted wrong: that t3 would be a suitable recursion-ablation probe. It is a timeout spiral —
+   the reference run never completes, so recursion never gets a chance to matter. The mechanism being
+   wired (round 23) does not imply any task will exercise it.
+2. Surprised: that raising the worker timeout from 900s to 1800s did NOT save t3 (209 tool calls,
+   still timed out). The model's spiral on t3 is not a budget problem that a longer timeout fixes —
+   it is a task-difficulty problem. This matches round 21's finding (b28's 900s ceiling was a symptom,
+   not the cause).
+3. Slower than needed: ~35 min per arm for a null. The reference-run timeout was visible in the FIRST
+   k=1 arm (rc=timeout at 900s) — a cheaper pre-check (run ONE reference run and confirm it completes
+   before launching the full ablation) would have flagged t3 as unsuitable in ~15 min instead of running
+   both arms.
+
+### Next
+
+- **Round 25 candidate (one bounded target, from this round's evidence):** the M5 live ablation needs
+  a task where a single reference run COMPLETES but recursion could still help. Options: (a) pick a
+  HARDER-but-COMPLETABLE task (one of the in-band bench tasks b13/b15/b20/b21/b24 whose reference
+  runs finish within the timeout, promoted to a /learn task folder), OR (b) accept that the recursion
+  ablation is not cheaply measurable and pivot to M2/M4, OR (c) build a task specifically designed so
+  a single reference run completes but a wrong-first-attempt leaves headroom for recursion. Prefer
+  (a): reuse an existing validated hard task rather than authoring new. Pre-register before measuring;
+  the reference run MUST complete (rc != timeout) before the ablation is meaningful.
+- **Standing:** b29 (0%×3) is the clean low anchor; b28 (69%) is the mid-band anchor. The 8
+  broken-fixture tasks (b2/b4/b6/b7/b8/b9/b10/b11) remain rebuild-or-retire debt.
