@@ -160,70 +160,11 @@ async function boxed(dir: string, args: string[], o: { timeoutMs: number; networ
 }
 
 /**
- * Objective check for whether `base..HEAD` recorded a validated benchmark gain.
- * Requires BOTH:
- *   1. a newly appended `kind: "round"` entry with `outcome: "gain"`, AND
- *   2. newly appended `kind: "bench"` entries (same runId + task, runs >= 3) where a candidate
- *      arm outperforms `baseline` on accuracy (higher meanPct) or on efficiency (equal/higher
- *      meanPct with >= 20% fewer tool calls or >= 20% lower median latency and no more errors).
+ * Legacy gain gate disabled (Phase 0.9 / F2-F6): small-n bench.ts rows in agent-writable
+ * history.jsonl cannot validate a gain. Always refuses until wired to research/evaluate.ts.
  */
-function hasValidatedGain(repo: string, base: string): { gain: boolean; reason: string } {
-	const rel = "review/metrics/history.jsonl";
-	const p = join(repo, rel);
-	if (!existsSync(p)) return { gain: false, reason: "no history.jsonl" };
-	let beforeLines = 0;
-	try {
-		beforeLines = git(repo, ["show", `${base}:${rel}`]).split("\n").filter((l) => l.trim()).length;
-	} catch {
-		beforeLines = 0;
-	}
-	const allLines = readFileSync(p, "utf8").split("\n").filter((l) => l.trim());
-	const added: HistoryRecord[] = [];
-	for (const line of allLines.slice(beforeLines)) {
-		try {
-			added.push(JSON.parse(line) as HistoryRecord);
-		} catch {
-			/* ignore malformed lines */
-		}
-	}
-	const gainRound = added.find((r): r is RoundRecord => r.kind === "round" && r.outcome === "gain");
-	if (!gainRound) return { gain: false, reason: "no round marked outcome=gain" };
-
-	const benches = added.filter((r): r is BenchRecord => r.kind === "bench" && r.source === "bench.ts" && r.runs >= MIN_GAIN_RUNS);
-	const byKey = new Map<string, BenchRecord[]>();
-	for (const b of benches) {
-		const k = `${b.runId}::${b.task}`;
-		const arr = byKey.get(k) ?? [];
-		arr.push(b);
-		byKey.set(k, arr);
-	}
-	for (const [key, rows] of byKey) {
-		const runId = key.split("::")[0];
-		const runRows = benches.filter((b) => b.runId === runId);
-		const baseRow = rows.find((r) => r.arm === "baseline");
-		if (!baseRow) continue;
-		for (const cand of rows) {
-			if (cand.arm === "baseline") continue;
-			// Anti-regression guard: the winning arm must not regress accuracy on any other task in the same runId.
-			const regressed = runRows.some((other) => {
-				if (other.arm !== cand.arm || other.task === "POOLED") return false;
-				const ob = runRows.find((x) => x.task === other.task && x.arm === "baseline");
-				return !!ob && other.meanPct < ob.meanPct - 1e-6;
-			});
-			if (regressed) continue;
-			const accGain = cand.meanPct > baseRow.meanPct + 1e-6;
-			const noAccDrop = cand.meanPct >= baseRow.meanPct - 1e-6;
-			const callCut = baseRow.toolCalls > 0 && cand.toolCalls <= baseRow.toolCalls * 0.8 && cand.toolErrors <= baseRow.toolErrors;
-			const timeCut = baseRow.medianSecs > 0 && cand.medianSecs <= baseRow.medianSecs * 0.8 && cand.toolErrors <= baseRow.toolErrors;
-			if (accGain) return { gain: true, reason: `${cand.task} ${cand.arm}: accuracy ${baseRow.meanPct}% -> ${cand.meanPct}% (n=${cand.runs})` };
-			if (noAccDrop && (callCut || timeCut))
-				return {
-					gain: true,
-					reason: `${cand.task} ${cand.arm}: efficiency calls ${baseRow.toolCalls}->${cand.toolCalls}, secs ${baseRow.medianSecs}->${cand.medianSecs} at ${cand.meanPct}% (n=${cand.runs})`,
-				};
-		}
-	}
-	return { gain: false, reason: `round marked gain, but no paired bench.ts run with n>=${MIN_GAIN_RUNS} beat baseline without regression` };
+export function hasValidatedGain(_repo: string, _base: string): { gain: boolean; reason: string } {
+	return { gain: false, reason: "legacy gate disabled; use research/evaluate.ts" };
 }
 
 /**
@@ -476,38 +417,41 @@ async function selftest(): Promise<void> {
 	process.exitCode = failed ? 1 : 0;
 }
 
-const cur = readJson<Status | null>(LATEST, null);
-if (cmd === "start") {
-	if (alive(cur)) throw new Error(`already running (pid ${cur!.pid}, ${cur!.dir}); stop it first`);
-	num("--rounds", 0, true), num("--hours", 0, true), num("--round-hours", 3), num("--max-null-rounds", 5, true);
-	const no = await sandboxProblem();
-	if (no) throw new Error(`unattended rounds need the sandbox: ${no}`);
-	const modelSpec = resolveModelSpec();
-	const ping = await runProc("pi", ["-p", "--no-session", "--no-tools", "--provider", modelSpec.provider, "--model", modelSpec.model, "Reply with the single word OK"], { timeoutMs: 120_000 });
-	if (!/\bOK\b/i.test(ping.stdout)) throw new Error(`${modelSpec.full} does not answer: ${(ping.stderr || ping.stdout).trim().slice(0, 400)}`);
-	const dir = mkdirp(join(ROOT, stamp()));
-	const out = openSync(join(dir, "runner.log"), "a");
-	const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "run", dir, ...argv], { detached: true, stdio: ["ignore", out, out], cwd: ROOT });
-	child.unref();
-	console.log(`started (pid ${child.pid})\nfolder: ${dir}\nbranch: autotune/auto-${basename(dir)}\npush: ${flag("--push") ? `every accepted round (promote main + push ${opt("--remote", "origin")})` : flag("--push-on-gain") ? `on validated gain (promote main + push ${opt("--remote", "origin")})` : "no"}\nmax-null-rounds: ${num("--max-null-rounds", 5, true) || "unlimited"}\nnode review/unattended.ts status | stop`);
-} else if (cmd === "run" && argv[0]) await loop(resolve(argv[0]));
-else if (cmd === "selftest") await selftest();
-else if (cmd === "status") {
-	if (!cur) console.log("never started");
-	else {
-		console.log(`${alive(cur) ? "RUNNING" : "not running"}: ${cur.state}\nbranch ${cur.branch} (push: ${cur.pushAll ? `all -> ${cur.remote}` : cur.pushOnGain ? `gain -> ${cur.remote}` : "off"}, plateau stop: ${cur.maxNullRounds || "off"})\nfolder ${cur.dir}\nupdated ${cur.updated}`);
-		for (const r of cur.rounds)
-			console.log(
-				`round ${r.n}: ${r.ok ? "accepted" : "REJECTED"} in ${r.minutes} min; ${r.commits.join("; ") || "no commits"}${r.gain ? `; GAIN: ${r.gain}${r.promoted ? " [MAIN]" : ""}${r.pushed ? " [PUSHED]" : ""}` : ""}${r.flags.length ? `; CHECK: ${r.flags.join(", ")}` : ""}${r.problems.length ? `\n  ${r.problems.join("\n  ")}` : ""}`,
-			);
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+	const cur = readJson<Status | null>(LATEST, null);
+	if (cmd === "start") {
+		if (alive(cur)) throw new Error(`already running (pid ${cur!.pid}, ${cur!.dir}); stop it first`);
+		num("--rounds", 0, true), num("--hours", 0, true), num("--round-hours", 3), num("--max-null-rounds", 5, true);
+		const no = await sandboxProblem();
+		if (no) throw new Error(`unattended rounds need the sandbox: ${no}`);
+		const modelSpec = resolveModelSpec();
+		const ping = await runProc("pi", ["-p", "--no-session", "--no-tools", "--provider", modelSpec.provider, "--model", modelSpec.model, "Reply with the single word OK"], { timeoutMs: 120_000 });
+		if (!/\bOK\b/i.test(ping.stdout)) throw new Error(`${modelSpec.full} does not answer: ${(ping.stderr || ping.stdout).trim().slice(0, 400)}`);
+		const dir = mkdirp(join(ROOT, stamp()));
+		const out = openSync(join(dir, "runner.log"), "a");
+		const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "run", dir, ...argv], { detached: true, stdio: ["ignore", out, out], cwd: ROOT });
+		child.unref();
+		console.log(`started (pid ${child.pid})\nfolder: ${dir}\nbranch: autotune/auto-${basename(dir)}\npush: ${flag("--push") ? `every accepted round (promote main + push ${opt("--remote", "origin")})` : flag("--push-on-gain") ? `on validated gain (promote main + push ${opt("--remote", "origin")})` : "no"}\nmax-null-rounds: ${num("--max-null-rounds", 5, true) || "unlimited"}\nnode review/unattended.ts status | stop`);
+	} else if (cmd === "run" && argv[0]) await loop(resolve(argv[0]));
+	else if (cmd === "selftest") await selftest();
+	else if (cmd === "status") {
+		if (!cur) console.log("never started");
+		else {
+			console.log(`${alive(cur) ? "RUNNING" : "not running"}: ${cur.state}\nbranch ${cur.branch} (push: ${cur.pushAll ? `all -> ${cur.remote}` : cur.pushOnGain ? `gain -> ${cur.remote}` : "off"}, plateau stop: ${cur.maxNullRounds || "off"})\nfolder ${cur.dir}\nupdated ${cur.updated}`);
+			for (const r of cur.rounds)
+				console.log(
+					`round ${r.n}: ${r.ok ? "accepted" : "REJECTED"} in ${r.minutes} min; ${r.commits.join("; ") || "no commits"}${r.gain ? `; GAIN: ${r.gain}${r.promoted ? " [MAIN]" : ""}${r.pushed ? " [PUSHED]" : ""}` : ""}${r.flags.length ? `; CHECK: ${r.flags.join(", ")}` : ""}${r.problems.length ? `\n  ${r.problems.join("\n  ")}` : ""}`,
+				);
+		}
+	} else if (cmd === "stop") {
+		if (!alive(cur)) console.log("not running");
+		else {
+			process.kill(cur!.pid, "SIGTERM");
+			console.log(`stopping pid ${cur!.pid}; accepted rounds stay on ${cur!.branch}`);
+		}
+	} else {
+		console.error('usage: unattended.ts start [--rounds 0|N] [--hours 0|H] [--round-hours H] [--max-null-rounds 5] [--thinking medium] [--push | --push-on-gain] [--remote origin] [--focus "..."] | status | stop | selftest');
+		process.exit(2);
 	}
-} else if (cmd === "stop") {
-	if (!alive(cur)) console.log("not running");
-	else {
-		process.kill(cur!.pid, "SIGTERM");
-		console.log(`stopping pid ${cur!.pid}; accepted rounds stay on ${cur!.branch}`);
-	}
-} else {
-	console.error('usage: unattended.ts start [--rounds 0|N] [--hours 0|H] [--round-hours H] [--max-null-rounds 5] [--thinking medium] [--push | --push-on-gain] [--remote origin] [--focus "..."] | status | stop | selftest');
-	process.exit(2);
 }

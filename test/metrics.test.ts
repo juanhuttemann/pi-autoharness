@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appendHistory, type BenchRecord, countExtensionFires, overlayMechanisms, readHistory, type RoundRecord } from "../review/metrics.ts";
 import { buildTimeline, generateReport } from "../review/report.ts";
+import { hasValidatedGain } from "../review/unattended.ts";
 import { rmrf } from "../src/util.ts";
 
 test("overlayMechanisms classifies prompt, skill, script, extension, template, settings", () => {
@@ -119,4 +120,10 @@ test("buildTimeline synthesizes untagged-free bench runs and generateReport writ
 	} finally {
 		rmrf(dir);
 	}
+});
+
+test("legacy unattended hasValidatedGain refuses gains until wired to research/evaluate.ts (Phase 0.9)", () => {
+	const r = hasValidatedGain("/tmp/unused", "HEAD");
+	assert.equal(r.gain, false);
+	assert.match(r.reason, /research\/evaluate\.ts/);
 });
