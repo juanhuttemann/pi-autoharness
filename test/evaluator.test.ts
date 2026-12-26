@@ -176,3 +176,30 @@ test("evaluator shutdown: SIGTERM aborts active produce_worker cleanly with no o
 		rmrf(fakeAgent);
 	}
 });
+
+test("read-only frozen task workspace (chmod a-w): copied scratch workspace stays writable and removable", async () => {
+	const { chmodSync } = await import("node:fs");
+	const { loadFolderTasks } = await import("../src/tasks.ts");
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-ro-task-"));
+	const taskDir = join(root, "ro-task");
+	const wsDir = join(taskDir, "workspace");
+	const scratchDst = join(root, "scratch-ws");
+	try {
+		mkdirSync(wsDir, { recursive: true });
+		writeFileSync(join(taskDir, "task.md"), "Fix app.py\n");
+		writeFileSync(join(wsDir, "app.py"), "x = 1\n");
+		// Simulate chmod -R a-w on a frozen evaluator worktree
+		chmodSync(join(wsDir, "app.py"), 0o444);
+		chmodSync(wsDir, 0o555);
+		chmodSync(taskDir, 0o555);
+
+		const [task] = loadFolderTasks([taskDir]);
+		await task.prepareWorkspace(scratchDst);
+		writeFileSync(join(scratchDst, "app.py"), "x = 2\n");
+		assert.equal(readFileSync(join(scratchDst, "app.py"), "utf8"), "x = 2\n");
+		rmrf(scratchDst);
+		assert.equal(existsSync(scratchDst), false);
+	} finally {
+		rmrf(root);
+	}
+});

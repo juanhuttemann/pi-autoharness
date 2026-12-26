@@ -9,7 +9,7 @@ import { HEAVY, type EditCall, type SnapMeta, snapDir } from "./snapshot.ts";
 import { definedNames, distinctiveNames } from "./surface.ts";
 import { normalizeModelId } from "./pick.ts";
 import { readTree, treeDiff } from "./tree.ts";
-import { mkdirp, readJson, rmrf, runProc, sha256 } from "./util.ts";
+import { makeWritable, mkdirp, readJson, rmrf, runProc, sha256 } from "./util.ts";
 
 export interface Score {
 	passed: number;
@@ -211,14 +211,18 @@ function folderTask(dir: string): Task {
 		hiddenPaths: [dir, dirname(dir)],
 		async prepareWorkspace(dst) {
 			rmrf(dst);
-			if (hasWs) cpSync(ws, dst, { recursive: true });
-			else mkdirp(dst);
+			if (hasWs) {
+				cpSync(ws, dst, { recursive: true });
+				makeWritable(dst);
+			} else mkdirp(dst);
 			return dst;
 		},
 		async sourceForEditors(dst) {
 			rmrf(dst);
-			if (hasWs) cpSync(ws, dst, { recursive: true, filter: (s) => !isNoise(relative(ws, s)) });
-			else mkdirp(dst);
+			if (hasWs) {
+				cpSync(ws, dst, { recursive: true, filter: (s) => !isNoise(relative(ws, s)) });
+				makeWritable(dst);
+			} else mkdirp(dst);
 		},
 		async deliverable(root) {
 			const strip = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).filter(([k]) => !isNoise(k)));

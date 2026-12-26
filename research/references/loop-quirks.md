@@ -264,3 +264,7 @@ bench runs; update this file when a round discovers a new quirk.
 - **`pkill -f` self-match trap.** Never run `pkill -f "pattern"` from a shell whose own command
   line contains `"pattern"` — bracket the first character (`pkill -f "[p]attern"`) so it never
   kills itself.
+- **Read-only frozen worktree (`chmod -R a-w`) `cpSync` permissions trap.** `cpSync` preserves
+  `0555`/`0444` permissions when copying task `workspace/` from a `chmod -R a-w` frozen evaluator
+  worktree into scratch, causing worker `EACCES` on edits and `rmrf` `EACCES` on cleanup. Fixed
+  via `makeWritable(dst)` after `cpSync` in `src/tasks.ts` and `EACCES` fallback in `rmrf()`.

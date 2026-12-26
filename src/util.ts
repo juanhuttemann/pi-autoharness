@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export function sha256(data: string | Buffer): string {
 	return createHash("sha256").update(data).digest("hex");
@@ -12,8 +12,46 @@ export function mkdirp(dir: string): string {
 	return dir;
 }
 
+/** Ensure copied scratch trees from read-only worktrees (`chmod -R a-w`) are writable by workers and removable. */
+export function makeWritable(path: string): void {
+	if (!existsSync(path)) return;
+	const walk = (p: string) => {
+		const st = lstatSync(p);
+		if (st.isSymbolicLink()) return;
+		if (st.isDirectory()) {
+			try {
+				chmodSync(p, (st.mode & 0o777) | 0o700);
+			} catch {
+				/* ignore */
+			}
+			for (const name of readdirSync(p)) walk(join(p, name));
+		} else {
+			try {
+				chmodSync(p, (st.mode & 0o777) | 0o200);
+			} catch {
+				/* ignore */
+			}
+		}
+	};
+	walk(path);
+}
+
 export function rmrf(path: string): void {
-	rmSync(path, { recursive: true, force: true });
+	try {
+		rmSync(path, { recursive: true, force: true });
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "EACCES" || code === "EPERM") {
+			try {
+				makeWritable(path);
+			} catch {
+				/* ignore */
+			}
+			rmSync(path, { recursive: true, force: true });
+			return;
+		}
+		throw e;
+	}
 }
 
 export function writeText(path: string, text: string): void {

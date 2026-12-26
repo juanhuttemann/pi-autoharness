@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "createdAt": "2026-12-26T23:47:26.708Z",
+  "createdAt": "2026-12-26T23:49:55.955Z",
   "files": {
     "research/eval_stats.ts": "de09825f2c50b3b4f5d60e38777b6a822332a95e9e0e19c8b0ee34b00ee3a198",
     "research/evaluate.ts": "3fd04db44fcbc2a9139016f9dca31cfccb3606fc3e9a9be5a26e55364d90d266",
@@ -107,9 +107,9 @@
     "src/snapshot.ts": "6855142abeb1e309bccd75a5b6a2771c857d6adec1873edc61c9f28a8b854883",
     "src/stats.ts": "a37786c8abab860ee44770fbb52d25e81c1456c0c6d9d32a54fa12ac9b29847d",
     "src/surface.ts": "d456c495e965a8d913c4bf90cdbf2c6d376f89da22fe00d51b4e3ea9f4f50c98",
-    "src/tasks.ts": "0b28cb377760a92b3da8370970e5c5071622f98d83f4c63fcea4c4237e06ca14",
+    "src/tasks.ts": "da6887a8be592e9cfbe668a4272d6897e63704ba408c27b8fb281f4581972f23",
     "src/tree.ts": "990182e2cdc4d52a2c617ba0e76346f1d2522bf02e6167a49630f33c583364fd",
-    "src/util.ts": "036b602bfc0c8e31b4415087e9b3537340851e322184d89d415281c3f2109db7",
+    "src/util.ts": "3413e86f3cb44da87cda3d8d9b058ddaf47e79b48f7cd9a22d040441e7c314ec",
     "src/verify.ts": "a11808d0ccaa5240678debc9debec6a064f189d227303a5dbf1a8738240eb108"
   }
 }
