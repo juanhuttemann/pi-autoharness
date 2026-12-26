@@ -240,7 +240,7 @@ const roBinds = [
 	...piCmdPaths,
 ].filter((p) => existsSync(p));
 
-async function produceReplicate(repo: string, arm: "candidate" | "champion", idx: number): Promise<ProduceOut> {
+async function produceReplicate(repo: string, arm: "candidate" | "champion", idx: number, subConcurrency: number): Promise<ProduceOut> {
 	const subScratch = join(scratchRoot, "produce", `${arm}_r${idx}`);
 	const outFile = join(subScratch, "result.json");
 	mkdirp(subScratch);
@@ -261,7 +261,7 @@ async function produceReplicate(repo: string, arm: "candidate" | "champion", idx
 		"--pi",
 		piCmd.join(" "),
 		"--concurrency",
-		String(concurrency),
+		String(subConcurrency),
 		"--train-json",
 		JSON.stringify(trainPaths),
 		"--hidden-json",
@@ -424,40 +424,56 @@ const netLoc = computeNetLoc(championDir, candidateDir);
 try {
 	// -------------------------------------------------- Stage 1: Produce overlays
 	if (saveOverlaysDir) mkdirp(saveOverlaysDir);
-	const candReps: ProduceOut[] = [];
-	const champReps: ProduceOut[] = [];
+	const candReps: ProduceOut[] = new Array(replicates);
+	const champReps: ProduceOut[] = new Array(replicates);
+	interface ProduceJob {
+		arm: "candidate" | "champion";
+		r: number;
+		repo: string;
+	}
+	const produceQueue: ProduceJob[] = [];
 	for (let r = 1; r <= replicates; r++) {
-		if (stopCtrl.signal.aborted) break;
-		const tCand = Date.now();
-		console.log(`[produce] candidate replicate ${r}/${replicates}`);
-		const candRep = await produceReplicate(candidateDir, "candidate", r);
-		if (stopCtrl.signal.aborted) break;
-		candReps.push(candRep);
-		console.log(
-			`[produce] candidate replicate ${r}/${replicates} done in ${((Date.now() - tCand) / 1000).toFixed(1)}s (ok=${candRep.ok}, keepBase=${candRep.keepBase}, learn=${(candRep.learnTokens / 1e6).toFixed(2)}M, tasks=${candRep.funnel.tasksRun}, lib=${candRep.funnel.libraryAdded}, budgetHit=${candRep.funnel.budgetHit})`,
-		);
-		if (saveOverlaysDir) {
-			writeFileSync(join(saveOverlaysDir, `cand_rep_${r}.json`), `${JSON.stringify(candRep, null, 2)}\n`);
-		}
-		let champRep: ProduceOut;
+		produceQueue.push({ arm: "candidate", r, repo: candidateDir });
 		if (emptyChampion) {
-			champRep = emptyProduce();
+			champReps[r - 1] = emptyProduce();
+			if (saveOverlaysDir) {
+				writeFileSync(join(saveOverlaysDir, `champ_rep_${r}.json`), `${JSON.stringify(champReps[r - 1], null, 2)}\n`);
+			}
 		} else if (championOverlaysDir && existsSync(join(championOverlaysDir, `rep_${r}.json`))) {
-			champRep = readJson<ProduceOut>(join(championOverlaysDir, `rep_${r}.json`), emptyProduce());
+			champReps[r - 1] = readJson<ProduceOut>(join(championOverlaysDir, `rep_${r}.json`), emptyProduce());
+			if (saveOverlaysDir) {
+				writeFileSync(join(saveOverlaysDir, `champ_rep_${r}.json`), `${JSON.stringify(champReps[r - 1], null, 2)}\n`);
+			}
 		} else {
-			const tChamp = Date.now();
-			console.log(`[produce] champion replicate ${r}/${replicates}`);
-			champRep = await produceReplicate(championDir, "champion", r);
-			if (stopCtrl.signal.aborted) break;
-			console.log(
-				`[produce] champion replicate ${r}/${replicates} done in ${((Date.now() - tChamp) / 1000).toFixed(1)}s (ok=${champRep.ok}, keepBase=${champRep.keepBase}, learn=${(champRep.learnTokens / 1e6).toFixed(2)}M, tasks=${champRep.funnel.tasksRun}, lib=${champRep.funnel.libraryAdded}, budgetHit=${champRep.funnel.budgetHit})`,
-			);
-		}
-		champReps.push(champRep);
-		if (saveOverlaysDir) {
-			writeFileSync(join(saveOverlaysDir, `champ_rep_${r}.json`), `${JSON.stringify(champRep, null, 2)}\n`);
+			produceQueue.push({ arm: "champion", r, repo: championDir });
 		}
 	}
+	// Run up to 2 independent produce replicates in parallel when concurrency >= 2,
+	// splitting per-worker concurrency so total in-flight requests stay <= concurrency.
+	const produceParallel = Math.min(produceQueue.length, concurrency >= 2 ? 2 : 1);
+	const subConcurrency = Math.max(1, Math.floor(concurrency / Math.max(1, produceParallel)));
+	let nextJobIdx = 0;
+	const runProduceWorker = async () => {
+		while (!stopCtrl.signal.aborted) {
+			const idx = nextJobIdx++;
+			if (idx >= produceQueue.length) break;
+			const jobSpec = produceQueue[idx];
+			const t0 = Date.now();
+			console.log(`[produce] ${jobSpec.arm} replicate ${jobSpec.r}/${replicates}`);
+			const rep = await produceReplicate(jobSpec.repo, jobSpec.arm, jobSpec.r, subConcurrency);
+			if (stopCtrl.signal.aborted) break;
+			if (jobSpec.arm === "candidate") candReps[jobSpec.r - 1] = rep;
+			else champReps[jobSpec.r - 1] = rep;
+			console.log(
+				`[produce] ${jobSpec.arm} replicate ${jobSpec.r}/${replicates} done in ${((Date.now() - t0) / 1000).toFixed(1)}s (ok=${rep.ok}, keepBase=${rep.keepBase}, learn=${(rep.learnTokens / 1e6).toFixed(2)}M, tasks=${rep.funnel.tasksRun}, lib=${rep.funnel.libraryAdded}, budgetHit=${rep.funnel.budgetHit})`,
+			);
+			if (saveOverlaysDir) {
+				const prefix = jobSpec.arm === "candidate" ? "cand" : "champ";
+				writeFileSync(join(saveOverlaysDir, `${prefix}_rep_${jobSpec.r}.json`), `${JSON.stringify(rep, null, 2)}\n`);
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: produceParallel }, () => runProduceWorker()));
 	if (stopCtrl.signal.aborted) {
 		process.exitCode = 130;
 		throw new Error("aborted by signal");

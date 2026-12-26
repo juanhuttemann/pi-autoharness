@@ -245,12 +245,15 @@ bench runs; update this file when a round discovers a new quirk.
 ## Phase 0 autoresearch operational quirks (2026-12-26)
 
 - **Match `CONCURRENCY` to the inference server's real `--max-concurrent` slots.** A dual-GPU
-  tensor-parallel server (`xe-serve --devices 0,1 --tp 2 --max-concurrent 1 --prefix-cache-mb 1024`)
-  only processes 1 request at a time. Sending `CONCURRENCY=4` provides zero parallelism, thrashes
-  in-VRAM KV prefix caches across 4 interleaved sessions, inflates per-run wall time into spurious
-  `workerTimeoutSec` timeouts, and triggers retries. Because `Job.slot(prov)` gates whole runs
-  before starting each run's timeout timer, `CONCURRENCY=1` preserves hot prefix cache locality
-  for the full lifetime of every worker/editor session and eliminates queue-induced timeouts.
+  tensor-parallel server (`xe-serve --devices 0,1 --tp 2`) configured with `--max-concurrent 1`
+  only processes 1 request at a time, so `CONCURRENCY=4` causes zero speedup, prefix-cache
+  thrashing, and queue-induced timeouts. Switching `xe-serve` to `--max-concurrent 4` (which
+  auto-enables `--kv-unified` 2 MiB paged INT8 KV pooling across all 4 slots, `decode_batch=12`,
+  with native MTP-K2 and live-slot prefix caching intact on `B65 + B580`) jumped measured
+  4-stream throughput from `195.5 tok/s` (serialized, `48.9 tok/s` worst stream) to
+  `348.9 tok/s` (`87–103 tok/s` per stream, `97%+` multi-turn prefix cache hits) with zero
+  single-stream regression (`176.9 tok/s`). Match evaluator `--concurrency` to the server's
+  `--max-concurrent` (and split Stage 1 across 2 parallel replicates × `concurrency/2` slots).
 - **`research/*.ts` must stay in `tsconfig.json` `include`.** Omitting `research/` from
   `tsconfig.json` allowed an out-of-scope variable bug in `evaluate.ts`'s crash branch to pass
   `npm run typecheck`. Fixed by including `"research/*.ts"` in `tsconfig.json`.
