@@ -414,27 +414,36 @@ const netLoc = computeNetLoc(championDir, candidateDir);
 
 try {
 	// -------------------------------------------------- Stage 1: Produce overlays
+	if (saveOverlaysDir) mkdirp(saveOverlaysDir);
 	const candReps: ProduceOut[] = [];
 	const champReps: ProduceOut[] = [];
 	for (let r = 1; r <= replicates; r++) {
+		const tCand = Date.now();
 		console.log(`[produce] candidate replicate ${r}/${replicates}`);
-		candReps.push(await produceReplicate(candidateDir, "candidate", r));
-		if (emptyChampion) {
-			champReps.push(emptyProduce());
-		} else if (championOverlaysDir && existsSync(join(championOverlaysDir, `rep_${r}.json`))) {
-			const loaded = readJson<ProduceOut>(join(championOverlaysDir, `rep_${r}.json`), emptyProduce());
-			champReps.push(loaded);
-		} else {
-			console.log(`[produce] champion replicate ${r}/${replicates}`);
-			champReps.push(await produceReplicate(championDir, "champion", r));
+		const candRep = await produceReplicate(candidateDir, "candidate", r);
+		candReps.push(candRep);
+		console.log(
+			`[produce] candidate replicate ${r}/${replicates} done in ${((Date.now() - tCand) / 1000).toFixed(1)}s (ok=${candRep.ok}, keepBase=${candRep.keepBase}, learn=${(candRep.learnTokens / 1e6).toFixed(2)}M, tasks=${candRep.funnel.tasksRun}, lib=${candRep.funnel.libraryAdded}, budgetHit=${candRep.funnel.budgetHit})`,
+		);
+		if (saveOverlaysDir) {
+			writeFileSync(join(saveOverlaysDir, `cand_rep_${r}.json`), `${JSON.stringify(candRep, null, 2)}\n`);
 		}
-	}
-
-	if (saveOverlaysDir) {
-		mkdirp(saveOverlaysDir);
-		for (let r = 0; r < replicates; r++) {
-			writeFileSync(join(saveOverlaysDir, `cand_rep_${r + 1}.json`), `${JSON.stringify(candReps[r], null, 2)}\n`);
-			writeFileSync(join(saveOverlaysDir, `champ_rep_${r + 1}.json`), `${JSON.stringify(champReps[r], null, 2)}\n`);
+		let champRep: ProduceOut;
+		if (emptyChampion) {
+			champRep = emptyProduce();
+		} else if (championOverlaysDir && existsSync(join(championOverlaysDir, `rep_${r}.json`))) {
+			champRep = readJson<ProduceOut>(join(championOverlaysDir, `rep_${r}.json`), emptyProduce());
+		} else {
+			const tChamp = Date.now();
+			console.log(`[produce] champion replicate ${r}/${replicates}`);
+			champRep = await produceReplicate(championDir, "champion", r);
+			console.log(
+				`[produce] champion replicate ${r}/${replicates} done in ${((Date.now() - tChamp) / 1000).toFixed(1)}s (ok=${champRep.ok}, keepBase=${champRep.keepBase}, learn=${(champRep.learnTokens / 1e6).toFixed(2)}M, tasks=${champRep.funnel.tasksRun}, lib=${champRep.funnel.libraryAdded}, budgetHit=${champRep.funnel.budgetHit})`,
+			);
+		}
+		champReps.push(champRep);
+		if (saveOverlaysDir) {
+			writeFileSync(join(saveOverlaysDir, `champ_rep_${r}.json`), `${JSON.stringify(champRep, null, 2)}\n`);
 		}
 	}
 
@@ -468,35 +477,28 @@ try {
 			description: `${description} [crash: ${errDetail.slice(0, 120)}]`,
 		});
 		if (dumpJsonPath) {
-		mkdirp(dirname(resolve(dumpJsonPath)));
-		writeFileSync(
-			resolve(dumpJsonPath),
-			`${JSON.stringify(
-				{
-					evalRunId,
-					tier,
-					tasks: evalTasks.map((t) => t.id),
-					replicates,
-					runsPerTask,
-					status,
-					heldoutScore,
-					championScore,
-					delta,
-					ci90,
-					pOneSided,
-					candMat: candMatClean,
-					champMat: champMatClean,
-					candReps,
-					champReps,
-					cells,
-				},
-				null,
-				2,
-			)}\n`,
-		);
-	}
+			mkdirp(dirname(resolve(dumpJsonPath)));
+			writeFileSync(
+				resolve(dumpJsonPath),
+				`${JSON.stringify(
+					{
+						evalRunId,
+						tier,
+						tasks: evalTasks.map((t) => t.id),
+						replicates,
+						runsPerTask,
+						status: "crash",
+						error: errDetail,
+						candReps,
+						champReps,
+					},
+					null,
+					2,
+				)}\n`,
+			);
+		}
 
-	printSummary({
+		printSummary({
 			status: "crash",
 			tier,
 			heldoutScore: 0,
@@ -619,6 +621,8 @@ try {
 	}
 
 	const cells: ScoredCell[] = [];
+	const tScore = Date.now();
+	console.log(`[score] starting ${queue.length} cells across ${evalTasks.length} tasks (replicates=${replicates}, runsPerTask=${runsPerTask})`);
 	try {
 		await Promise.all(
 			queue.map(async (item) => {
@@ -688,6 +692,9 @@ try {
 					console.log(`[score] retrying invalid run ${item.task.id} ${label} (attempt ${attempt + 1}/${thresholds.maxRetries}; ${invalidReason})`);
 				}
 				cells.push(bestCell!);
+				if (cells.length % 10 === 0 || cells.length === queue.length) {
+					console.log(`[score] completed ${cells.length}/${queue.length} cells in ${((Date.now() - tScore) / 1000).toFixed(1)}s`);
+				}
 			}),
 		);
 	} finally {
