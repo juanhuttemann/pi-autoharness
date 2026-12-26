@@ -28,6 +28,7 @@ const budget = JSON.parse(opt("--budget-json") ?? "{}") as {
 	workerTimeoutSec?: number;
 	editorTimeoutSec?: number;
 	learnMaxTokens?: number;
+	consolidateReserveTokens?: number;
 };
 const sourceAgentDir = opt("--source-agent-dir") ?? "";
 
@@ -70,6 +71,11 @@ const trainTasks = loadFolderTasks(trainPaths).map((t) => ({ ...t, check: undefi
 
 const workerProv = worker.split("/")[0];
 const improverProv = improver.split("/")[0];
+const reserveTokens = budget.consolidateReserveTokens ?? 0;
+const trainBudgetTokens =
+	budget.learnMaxTokens && reserveTokens > 0 && budget.learnMaxTokens > reserveTokens
+		? budget.learnMaxTokens - reserveTokens
+		: budget.learnMaxTokens;
 const config = {
 	...DEFAULTS,
 	worker,
@@ -79,7 +85,7 @@ const config = {
 	editorTimeoutSec: budget.editorTimeoutSec ?? DEFAULTS.editorTimeoutSec,
 	workerMaxTurns: budget.workerMaxTurns,
 	workerMaxOutputTokens: budget.workerMaxOutputTokens,
-	learnMaxTokens: budget.learnMaxTokens,
+	learnMaxTokens: trainBudgetTokens,
 	piCommand: piCmd,
 };
 
@@ -142,6 +148,11 @@ try {
 			funnel.tasksSkipped++;
 			logs.push(`task ${task.id} error: ${(e as Error).message}`);
 		}
+	}
+	// Restore full learnMaxTokens (releasing consolidateReserveTokens) so consolidate()
+	// can always run on lessons already learned instead of discarding them on budgetHit.
+	if (budget.learnMaxTokens) {
+		config.learnMaxTokens = Math.max(budget.learnMaxTokens, job.totalTokens + Math.max(reserveTokens, 500_000));
 	}
 	try {
 		const cons = await job.consolidate();

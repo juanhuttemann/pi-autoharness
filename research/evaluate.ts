@@ -70,6 +70,7 @@ interface Thresholds {
 	workerTimeoutSec: number;
 	editorTimeoutSec: number;
 	learnMaxTokens: number;
+	consolidateReserveTokens?: number;
 	margin: number;
 	coreMargin: number;
 	maxInvalidRate: number;
@@ -265,6 +266,7 @@ async function produceReplicate(repo: string, arm: "candidate" | "champion", idx
 			workerTimeoutSec: thresholds.workerTimeoutSec,
 			editorTimeoutSec: thresholds.editorTimeoutSec,
 			learnMaxTokens: thresholds.learnMaxTokens,
+			consolidateReserveTokens: thresholds.consolidateReserveTokens,
 		}),
 		...(sourceAgentDir && existsSync(sourceAgentDir) ? ["--source-agent-dir", sourceAgentDir] : []),
 	];
@@ -592,6 +594,7 @@ try {
 		secs: number;
 		timedOut: boolean;
 		budgetExceeded: string | null;
+		invalidReason: string | null;
 		cost: number;
 	}
 
@@ -635,6 +638,7 @@ try {
 						secs: 0,
 						timedOut: false,
 						budgetExceeded: null,
+						invalidReason: null,
 						cost: 0,
 					});
 					return;
@@ -644,11 +648,18 @@ try {
 					const label = `${item.arm}_r${item.rep + 1}_run${item.run}_a${attempt}`;
 					const meta: RunMeta = await scoreJob.execute(item.task, item.overlay, label);
 					const g = scoreJob.grade(item.task, label);
-					const invalid =
-						meta.modelErrors.length > 0 ||
-						meta.zeroSettle === true ||
-						meta.leaks.length > 0 ||
-						(g === null && !meta.budgetExceeded && meta.rc !== "timeout");
+					const nonAbortModelErrors = meta.budgetExceeded
+						? meta.modelErrors.filter((e) => !/abort/i.test(e))
+						: meta.modelErrors;
+					const unrecoveredModelError =
+						nonAbortModelErrors.length > 0 && (meta.rc !== 0 || meta.toolCalls === 0);
+					const invalidReasons: string[] = [];
+					if (unrecoveredModelError) invalidReasons.push(`modelErrors=${JSON.stringify(nonAbortModelErrors.slice(0, 2))}`);
+					if (meta.zeroSettle === true) invalidReasons.push("zeroSettle");
+					if (meta.leaks.length > 0) invalidReasons.push(`leaks=${JSON.stringify(meta.leaks)}`);
+					if (g === null && !meta.budgetExceeded && meta.rc !== "timeout") invalidReasons.push("gradeNull");
+					const invalid = invalidReasons.length > 0;
+					const invalidReason = invalid ? invalidReasons.join("; ") : null;
 					const runDir = join(scoreJob.dir, "tasks", item.task.id, "runs", label);
 					const eventsPath = join(runDir, "events.jsonl");
 					const eventsText = existsSync(eventsPath) ? readFileSync(eventsPath, "utf8") : "";
@@ -670,10 +681,11 @@ try {
 						secs: meta.secs ?? 0,
 						timedOut: meta.rc === "timeout",
 						budgetExceeded: meta.budgetExceeded ?? null,
+						invalidReason,
 						cost: meta.cost ?? 0,
 					};
 					if (!invalid) break;
-					console.log(`[score] retrying invalid run ${item.task.id} ${label} (attempt ${attempt + 1}/${thresholds.maxRetries})`);
+					console.log(`[score] retrying invalid run ${item.task.id} ${label} (attempt ${attempt + 1}/${thresholds.maxRetries}; ${invalidReason})`);
 				}
 				cells.push(bestCell!);
 			}),
