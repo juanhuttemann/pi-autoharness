@@ -90,6 +90,14 @@ test("sandbox isolation (F8): hidden grader, sibling jobs, and sessions are unre
 		const found = (await import("node:fs")).readFileSync(join(runDir, "found.txt"), "utf8").trim();
 		assert.equal(found, "", `canary leaked into sandboxed worker: ${found}`);
 		assert.equal((await import("node:fs")).readFileSync(join(runDir, "echo.txt"), "utf8").trim(), "allowed");
+
+		// External mounts (/mnt) are masked with empty tmpfs when unused, avoiding WSL drvfs stalls on `find /`.
+		if (existsSync("/mnt")) {
+			const [mc, ma] = sandboxArgs("sh", ["-c", "ls -A /mnt"], { writable: [runDir], network: false });
+			const mres = await runProc(mc, ma);
+			assert.equal(mres.code, 0, mres.stderr);
+			assert.equal(mres.stdout.trim(), "", "expected /mnt to be masked inside sandbox");
+		}
 	} finally {
 		(await import("node:fs")).rmSync(root, { recursive: true, force: true });
 		(await import("node:fs")).rmSync(homeRoot, { recursive: true, force: true });

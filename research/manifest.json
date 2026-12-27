@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "createdAt": "2026-12-26T23:49:55.955Z",
+  "createdAt": "2026-12-27T00:29:37.081Z",
   "files": {
     "research/eval_stats.ts": "de09825f2c50b3b4f5d60e38777b6a822332a95e9e0e19c8b0ee34b00ee3a198",
     "research/evaluate.ts": "3fd04db44fcbc2a9139016f9dca31cfccb3606fc3e9a9be5a26e55364d90d266",
@@ -103,7 +103,7 @@
     "src/install.ts": "02b73f4c70069d5b7468f13962de825640af1f6ff738e1d12206adbfa0c7703c",
     "src/pi.ts": "514725aca69d02684745af3442e7d6a3f4341135a9808e5a927efff4f83e0ce7",
     "src/proxy.ts": "5612d215e834a8e76b7a2363442ec6939628ba0613fd08dff0885e4ffd8395af",
-    "src/sandbox.ts": "d04debeac81ae521e6872dfb4f3bbfd2cd59cac3e6429e3bc1c96651ccbd6d0d",
+    "src/sandbox.ts": "6b83d7852eaf7f08c9c9d0d5410b5c4c0e9cca7bcecb81a85db8c9d35973c8e4",
     "src/snapshot.ts": "6855142abeb1e309bccd75a5b6a2771c857d6adec1873edc61c9f28a8b854883",
     "src/stats.ts": "a37786c8abab860ee44770fbb52d25e81c1456c0c6d9d32a54fa12ac9b29847d",
     "src/surface.ts": "d456c495e965a8d913c4bf90cdbf2c6d376f89da22fe00d51b4e3ea9f4f50c98",

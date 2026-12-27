@@ -28,6 +28,23 @@ export function sandboxArgs(cmd: string, args: string[], o: SandboxOpts): [strin
 	const a = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"];
 	const home = realpathSync(homedir());
 	a.push("--tmpfs", realpathSync("/tmp"), "--overlay-src", home, "--tmp-overlay", home);
+	// Mask external/host mount trees (e.g. WSL /mnt/c Windows drives) unless an active
+	// workspace/bind lives under them. Prevents both host drive exposure and 15+ minute
+	// drvfs stalls when an agent runs `find /`.
+	const neededPaths = [
+		home,
+		...o.writable,
+		...(o.roBind ?? []),
+		...(o.layer ? [o.layer.from, o.layer.at] : []),
+	]
+		.filter((p) => existsSync(p))
+		.map((p) => realpathSync(p));
+	for (const mountRoot of ["/mnt", "/media"]) {
+		if (!existsSync(mountRoot) || !statSync(mountRoot).isDirectory()) continue;
+		const resolved = realpathSync(mountRoot);
+		const needed = neededPaths.some((p) => p === resolved || p.startsWith(`${resolved}/`));
+		if (!needed) a.push("--tmpfs", resolved);
+	}
 	if (o.hidden?.length) {
 		const masked = [...new Set(o.hidden.filter((h) => existsSync(h)).map((h) => realpathSync(h)))].sort((x, y) => x.length - y.length);
 		for (const h of masked) {

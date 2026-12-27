@@ -268,3 +268,7 @@ bench runs; update this file when a round discovers a new quirk.
   `0555`/`0444` permissions when copying task `workspace/` from a `chmod -R a-w` frozen evaluator
   worktree into scratch, causing worker `EACCES` on edits and `rmrf` `EACCES` on cleanup. Fixed
   via `makeWritable(dst)` after `cpSync` in `src/tasks.ts` and `EACCES` fallback in `rmrf()`.
+- **WSL `/mnt/c` `find /` stall inside `bwrap`.** Because `bwrap` started with `--ro-bind / /`,
+  models running `find / -name ...` crawled into `/mnt/c/Windows/WinSxS` over WSL2 9p/drvfs,
+  stalling workers and editors for 15+ minutes with the GPU idle. `src/sandbox.ts` now masks
+  `/mnt` and `/media` with `--tmpfs` whenever no writable/roBind/home path resides under them.
