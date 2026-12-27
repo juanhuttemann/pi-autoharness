@@ -101,7 +101,7 @@ export interface TrainOpts {
 export const REUSE_MIN = 0.2;
 
 /** The editors that propose changes, each with its own scope and prompt (prompts/propose_*.md). */
-export const SCOPES = ["inv", "dom"] as const;
+export const SCOPES = ["inv"] as const;
 /** Tries an editor gets to satisfy the validator. Code needs more rounds than prose. */
 const TRIES = 2;
 const TRIES_WITH_EXTENSIONS = 4;
@@ -620,7 +620,7 @@ export class Job {
 			const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
 			st(
 				"propose",
-				`${k > 1 && mode === "sequential" ? `step ${stepNo}/${k}: ` : ""}two editors study the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
+				`${k > 1 && mode === "sequential" ? `step ${stepNo}/${k}: ` : ""}an editor studies the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
 			);
 			const edits = await Promise.all(
 				SCOPES.map((s) =>
