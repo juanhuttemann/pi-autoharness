@@ -55,18 +55,19 @@ A validator rejects off-surface files, broken scripts, colliding skills, failing
 
 ## Project state
 
-Current version: `0.1.0`, working toward `0.2.0` across 25 recorded evaluation rounds.
+Current version: `0.1.1`, working toward `0.2.0`.
 
 | Area | Status | Notes |
 |---|---|---|
-| Core `/learn` pipeline (`k=1`) | Working | Snapshots, throwaway replays, 3 editors, composer, experience library, consolidator, `--verify` ablation, and `/learn undo`. |
+| Core `/learn` pipeline (`k=1`) | Working | Snapshots, throwaway replays, editors, composer, experience library, consolidator, `--verify` ablation, and `/learn undo`. |
 | Pi surface & RPC replay | Working | Prompt templates, `settings.overlay.json`, SDK subagent and memory patterns, and turn-by-turn RPC session replay. |
+| Sandbox & grading isolation | Shipped (`eval-v1`) | `bubblewrap` masks graders, sibling jobs, ledger, sessions, and `/mnt`/`/media`; task graders run network-less with an authenticated score channel; fixed Round 25's workspace-wandering leak. |
+| Frozen autoresearch harness | Shipped (`eval-v1`) | Disjoint `TRAIN` (3) / `DEV` (9) / `CORE` (7) splits, live turn/output/learn token caps, A/A-calibrated thresholds, and two-stage SHA-256-verified evaluator ([research/evaluate.ts](research/evaluate.ts)). |
 | Editor reliability | Shipped, live win open | Sandboxed editors, `rollout_evidence` canary checks, and live RPC loop breaking (`LoopGuard`). First validated `/learn`-generated extension win on a hard task is still pending. |
-| Recursion (`k > 1`) & multi-probes | Wired & smoke-tested | Parallel composers with anonymized selector and sequential chaining pass fake-Pi tests; live ablation on hard tasks is still inconclusive. |
-| Benchmark suite | Calibrating | A 26-task sweep put the bare model at 55.1% pooled (8 hard headroom tasks, 9 saturated smoke tasks, 8 broken-fixture tasks to repair or retire). So far: one replicated efficiency win (`shipwhen` on `b27`, -58% tool calls) and one mid-band calibration (`b28` at 69%). |
-| Top blocker | Open | Round 25 caught a worker wandering outside its workspace and reading held-out task folders during a `k=2` run. Hardening that sandbox comes before the next live `k > 1` ablation and the `0.2.0` release gate. |
+| Recursion (`k > 1`) & multi-probes | Wired & smoke-tested | Parallel composers with anonymized selector and sequential chaining pass fake-Pi tests; equal-budget live ablation on `DEV` is queued under [research/PROGRAM.md](research/PROGRAM.md). |
+| Active work | In progress | Running disciplined autoresearch studies ([research/PROGRAM.md](research/PROGRAM.md)) against frozen `eval-v1` to achieve a statistically validated gain before tagging `0.2.0`. |
 
-Full logs and tracking live in [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md), [review/PROGRESS.md](review/PROGRESS.md), and [review/REVIEW.md](review/REVIEW.md).
+Full logs and tracking live in [ROADMAP.md](ROADMAP.md), [research/PROGRAM.md](research/PROGRAM.md), [CHANGELOG.md](CHANGELOG.md), [review/PROGRESS.md](review/PROGRESS.md), and [review/REVIEW.md](review/REVIEW.md).
 
 ## Development
 

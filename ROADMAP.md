@@ -2,35 +2,36 @@
 
 `pi-autotune` implements **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) for [Pi](https://docs.earendil.com/pi/latest/), evolving the execution harness around a frozen model without ground-truth verifiers during learning.
 
-This roadmap sequences the work across six milestones so the `autotune-loop` advances systematically instead of reacting round-by-round.
+This roadmap sequences product milestones toward `0.2.0`. Disciplined empirical optimization of `/learn` is governed by [research/PROGRAM.md](research/PROGRAM.md), which supersedes the legacy `review/unattended.ts` loop.
 
 ---
 
-## Current Baseline (after Round 16)
+## Current Baseline (`v0.1.1` + Phase 0 `eval-v1`)
 
-- **Working:** `k=1` Propose → Probe → Compose → Reflect → Library → Consolidate pipeline, `--verify` held-out check & w/o-library ablation, bubblewrap worker sandbox, real-Pi canary extension testing (`src/extcheck.ts`), mechanism editor (`prompts/propose_mech.md`), LoopGuard repeat-call breaker, sandboxed editors, `rollout_evidence` trigger grounding.
-- **Measured progress:** 1 replicated efficiency gain (`shipwhen` rule on `b27`: tool calls `-58%`, tool errors `-67%`, accuracy unchanged at `100%`). Round 12's `/learn` product on b27 repeated the efficiency win but regressed pooled accuracy; rounds 13-15 narrowed it to a thrice-confirmed behavioural stub-fix that is accuracy-neutral and slightly efficiency-negative. **Round 16's saturation audit** ended the accuracy-blind era: a full-suite baseline n=3 sweep scored the bare model at **55.1% pooled** and split the suite into 9 saturated smoke tasks, 8 real-headroom hard tasks (b13/b15/b17/b20/b21/b24/b28/b29), and 8 broken-fixture tasks (missing gitignored workspaces). b27 retagged hard→core (measured 100%).
-- **Open bottlenecks:** the hard suite has no *reliable* low anchor yet (b28 miscalibrated at 11/13; b29 is the clean 0%); 3/78 sweep runs were zero-tool-call provider settles that drag means (needs a flag/retry guard in `src/engine.ts`); 8 broken-fixture tasks need rebuild-or-retire; `k=1` only (no parallel/sequential recursion or anonymized selector validated live); 4 of 8 paper harness components missing.
+- **Working product:** `k=1` and `k>1` (parallel + anonymized selector, sequential) Propose → Probe → Compose → Reflect → Library → Consolidate pipeline, `--verify` held-out check & w/o-library ablation, hardened `bubblewrap` worker/editor sandbox, sandboxed network-less grading with authenticated score channel, real-Pi canary extension testing (`src/extcheck.ts`), LoopGuard repeat-call breaker, `rollout_evidence` trigger grounding, cumulative token accounting, and live turn/output/learn token caps.
+- **Frozen autoresearch foundation (`eval-v1`):** Completed Phase 0.1–0.11 of [research/PROGRAM.md](research/PROGRAM.md) — fixed workspace-less tasks (`F12`), committed original workspaces and retired broken/duplicate fixtures, masked graders/sessions/repos/`/mnt`/`/media` in `bwrap` (`F8`), isolated graders (`F9`), disabled the unsound legacy unattended gate (`F2–F6`), built the disjoint `TRAIN` (3) / `DEV` (9) / `CORE` (7) split ([research/splits.json](research/splits.json)), calibrated A/A thresholds (`margin = 0.076`, `confirm = 5×2`, `MDE = 0.130` in [research/thresholds.json](research/thresholds.json)), and froze the 109-file SHA-256 evaluator manifest ([research/evaluate.ts](research/evaluate.ts)).
+- **Baseline measurement (Phase 0.11):** Untouched `/learn` vs. empty overlay on `DEV` (`R=5×2`) scored `0.7748` vs `0.7775` (`delta = -0.0027`, `p = 0.5198`), and on `CORE` (`R=3×1`) `0.9657` vs `0.9513` (`delta = +0.0144`, `p = 0.3000`). Primary bottleneck: editor token burn hits the `6.5M` replicate cap before finishing all 3 `TRAIN` tasks.
+- **Active focus:** Running local autoresearch studies on `autoresearch/<tag>` branches per [research/PROGRAM.md](research/PROGRAM.md) to land statistically validated simplifications and accuracy gains before merging to `main` for `0.2.0`.
 - **Visuals & history:** see [review/PROGRESS.md](review/PROGRESS.md) and [review/REVIEW.md](review/REVIEW.md).
 
 ---
 
 ## Commit, Push & Publish Policy
 
-- **Commit and push every accepted round** (`review: round N — <summary>`), including honest null and negative results, updating `review/REVIEW.md`, `review/metrics/history.jsonl`, `review/PROGRESS.md`, `review/charts/*.svg`, and (when `src/` or `prompts/` changed) `CHANGELOG.md` under `## [Unreleased]`, once `npm run typecheck && npm test` is green.
-- **Publish via tag on validated product gains.** When a round ships a validated gain (`n >= 3` bench win, no core regressions) touching `src/` or `prompts/`, promote `CHANGELOG.md` to the next version heading, bump `package.json` / `package-lock.json` (`npm version patch --no-git-tag-version`), verify tests pass, commit + create an annotated tag (`git tag -a v<version> -m "v<version>"`), and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
+- **Research studies stay on local branches** (`autoresearch/<tag>`), governed by [research/PROGRAM.md](research/PROGRAM.md); the maintainer decides what merges to `main`.
+- **Publish via tag on validated product gains.** When validated gains (passing `confirm` + `core` in `research/evaluate.ts` with no core regressions) merge to `main`, promote `CHANGELOG.md` to the next version heading, bump `package.json` / `package-lock.json` (`npm version minor|patch --no-git-tag-version`), verify `npm run typecheck && npm test`, commit + create an annotated tag (`git tag -a v<version> -m "v<version>"`), and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
 
 ---
 
 ## Milestones
 
-### M1 — Loop Governance, Continuous Execution & Visual Telemetry *(active)*
-- [x] Authoritative phased `ROADMAP.md` (this file).
-- [x] Up-to-date `CHANGELOG.md` enforced per round when product/prompts/tooling change.
-- [x] Continuous loop discipline in `.agents/skills/autotune-loop/SKILL.md` (no stopping to ask after one round; push-only-on-gains rule).
-- [x] Outer-runner `--push-on-gain` and continuous `--rounds 0` support in `review/unattended.ts`.
-- [x] Structured append-only benchmark & round history (`review/metrics/history.jsonl`) written automatically by `review/bench.ts` (including tokens, extension fires, tool calls/errors).
-- [x] Zero-dependency SVG chart & scorecard generator (`review/report.ts` → `review/charts/*.svg` + `review/PROGRESS.md`) with annotated "why" inflection points.
+### M1 — Loop Governance, Frozen Evaluation & Visual Telemetry *(complete)*
+- [x] Authoritative phased `ROADMAP.md` (this file) and autoresearch specification (`research/PROGRAM.md`).
+- [x] Up-to-date `CHANGELOG.md` enforced on product/prompt/tooling changes.
+- [x] Repo-local dev skill `.agents/skills/pi-autotune-dev/SKILL.md` delegating to `research/PROGRAM.md`; legacy unsound `hasValidatedGain()` gate in `review/unattended.ts` disabled (`Phase 0.9`).
+- [x] Hardened `bubblewrap` sandbox masking graders/sessions/repos/`/mnt`/`/media` (`F8`), network-less sandboxed grading with authenticated score channel (`F9`), and live turn/output/learn token caps (`F15`).
+- [x] Frozen two-stage evaluator (`research/evaluate.ts`), disjoint `TRAIN/DEV/CORE` splits (`research/splits.json`), A/A-calibrated thresholds (`research/thresholds.json`), and 109-file SHA-256 manifest (`eval-v1`).
+- [x] Structured append-only benchmark history (`review/metrics/history.jsonl`) and zero-dependency SVG chart & scorecard generator (`review/report.ts` → `review/charts/*.svg` + `review/PROGRESS.md`).
 - [x] Clean benchmark-language leak from `review/overlays/shipwhen/overlay.json`.
 
 ### M2 — Mechanism Editor Reliability & Isolation *(all src fixes shipped; live extension win next)*
@@ -48,8 +49,8 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 - [x] **Multi-file Python & Go hard tasks (two-way validated):**
   - `b28-event-sourcing-migration` (8-file Python event-sourced billing/FX/proration/compaction ledger; buggy 2/13, reference 13/13).
   - `b29-go-dag-scheduler` (5-file Go concurrent DAG scheduler under `go test -race`; buggy 0/8 with data race, reference 8/8).
-- [x] **Calibrate `b28` & `b29` bare-model scores (`n >= 3`)** and add 1–2 more 40–75% multi-turn / TypeScript tasks as needed. *(Round 16 did the calibration half: full-suite baseline n=3 sweep, pooled 55.1%. Hard suite is now evidence-based — b13/b15/b17/b20/b21/b24/b28/b29; b27 retagged hard→core. b28 measured miscalibrated at 11/13, not 2/13; b29 is the clean 0% anchor. The "add 1-2 more 40-75% tasks" half is still open — M3's remaining item.)*
-- [ ] **Multi-turn RPC session benchmark:** real recorded session replayed turn-by-turn (`--session`) against hidden checks.
+- [x] **Calibrate `b28` & `b29` bare-model scores (`n >= 3`) and build disjoint headroom splits:** committed original workspaces, retired broken/duplicate fixtures (`Phase 0.2`), recalibrated `b28` to 69% (`Round 20`), added 3-way validated `TRAIN` tasks (`t11-config-overlay`, `t12-event-window`) alongside `t10`, and locked 9 `DEV` + 7 `CORE` tasks in `research/splits.json` (`Phase 0.5`).
+- [ ] **Multi-turn RPC session benchmark:** real recorded session replayed turn-by-turn (`--session`) against hidden checks (and optional `SEALED` final-exam task split).
 
 ### M4 — Full Pi Platform Leverage (`sdk`, `rpc`, tools, skills, templates, settings) *(core implemented; live validation on `--suite hard` next)*
 *Goal: use the full Pi runtime surface documented at `docs.earendil.com/pi/latest/{sdk,rpc,extensions,codemode,prompt-templates,settings}`.*
@@ -71,6 +72,6 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 - [ ] **Live `k > 1` ablation on `--suite hard` tasks** proving parallel/sequential recursion lift over `k = 1`.
 
 ### M6 — Release `0.2.0`
-- [ ] Replicated, statistically significant accuracy and/or efficiency gain on the unsaturated hard benchmark suite (`n >= 5`, `p < 0.05`, no regressions on core suite).
+- [ ] Statistically validated gain on the frozen `eval-v1` `DEV` split (`confirm` `delta >= 0.076`, `p_one_sided <= 0.05`, no `CORE` regression `>= -0.03`) via `research/evaluate.ts`, confirmed against untouched `eval-v1` (and `SEALED` if provided).
 - [ ] Verified `--verify` w/o-library ablation demonstrating positive library lift.
-- [ ] Complete `CHANGELOG.md` release entry, updated `README.md` and `review/PROGRESS.md` visuals, pushed and tagged.
+- [ ] Complete `CHANGELOG.md` release entry, updated `README.md` and `review/PROGRESS.md` visuals, pushed and tagged `v0.2.0`.

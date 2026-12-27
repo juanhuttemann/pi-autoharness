@@ -278,3 +278,10 @@ bench runs; update this file when a round discovers a new quirk.
   network for all user packages (`pi-deep-research`, `pi-memory`, `pi-lean-context`, etc.) and
   loaded unrelated third-party extensions into benchmarks. `evaluate.ts` and `produce_worker.ts`
   now synthesize a clean `settings.json` keeping only `defaultThinkingLevel` and `packages: []`.
+- **Symlinked `eval-v1/node_modules/.bin/pi` disappears inside `bwrap` when `--pi` is omitted.**
+  `evaluate.ts` masks `EVAL_ROOT` with `--tmpfs` before applying `roBind` (`realpathSync(r)`).
+  When `eval-v1/node_modules` is a symlink to the main repo's `node_modules`, `realpathSync`
+  binds the main repo's `node_modules` while `eval-v1/node_modules/.bin/pi` itself vanishes
+  inside the empty `eval-v1` tmpfs (`rc=1`, 0s `zeroSettle` across every cell). Always pass
+  `--pi /path/to/main-repo/node_modules/.bin/pi` (outside the masked `eval-v1` worktree) when
+  invoking `research/evaluate.ts` from a symlinked frozen worktree.
