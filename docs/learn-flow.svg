@@ -30,7 +30,7 @@
 
   <!-- Top architectural header strip -->
   <text x="40" y="36" class="f-mono eyebrow">PI-AUTOTUNE · HARNESS² LOOP</text>
-  <text x="1080" y="36" text-anchor="end" class="f-mono eyebrow">FROZEN WEIGHTS · ZERO GRADES IN /LEARN</text>
+  <text x="1080" y="36" text-anchor="end" class="f-mono eyebrow">EDITS THE HARNESS, NOT THE MODEL</text>
   <line x1="40" y1="48" x2="1080" y2="48" stroke="#eceef1" stroke-width="1" />
 
   <!-- Subtle row zone markers (pure grayscale micro-labels) -->
@@ -107,7 +107,7 @@
     <circle cx="345" cy="117" r="1.6" fill="#ffffff" stroke="#1a1a1a" stroke-width="1.1" />
     <text x="512" y="96" text-anchor="end" class="f-sans num">02</text>
     <text x="374" y="115" class="f-sans node-title">Propose</text>
-    <text x="374" y="133" class="f-mono node-sub">inv · dom · mech</text>
+    <text x="374" y="133" class="f-mono node-sub">rules · domain · code</text>
     <text x="334" y="156" class="f-sans node-sub">Validator + real-Pi canary</text>
     <rect x="334" y="168" width="76" height="2" rx="1" fill="#e5e7eb" />
     <rect x="416" y="168" width="32" height="2" rx="1" fill="#f0f1f3" />
@@ -122,7 +122,7 @@
     <path d="M 624 105 L 630 107.5 L 630 112.5 Q 630 117 624 119.5 Q 618 117 618 112.5 L 618 107.5 Z" fill="none" stroke="#1a1a1a" stroke-width="1.15" stroke-linejoin="round" />
     <text x="788" y="96" text-anchor="end" class="f-sans num">03</text>
     <text x="650" y="115" class="f-sans node-title">Sandbox Probe</text>
-    <text x="650" y="133" class="f-mono node-sub">bwrap · isolated replay</text>
+    <text x="650" y="133" class="f-mono node-sub">isolated throwaway copy</text>
     <text x="610" y="156" class="f-sans node-sub">Re-run task per candidate</text>
     <rect x="610" y="168" width="60" height="2" rx="1" fill="#e5e7eb" />
     <rect x="676" y="168" width="40" height="2" rx="1" fill="#f0f1f3" />
