@@ -53,7 +53,14 @@ test("evaluator end-to-end smoke: produce + frozen score + ledger + summary bloc
 	const fakeAgent = mkdtempSync(join(tmpdir(), "pi-autotune-eval-agent-"));
 	const overlaysOut = mkdtempSync(join(tmpdir(), "pi-autotune-eval-ov-"));
 	try {
-		writeFileSync(join(fakeAgent, "settings.json"), "{}\n");
+		writeFileSync(
+			join(fakeAgent, "settings.json"),
+			JSON.stringify({
+				defaultThinkingLevel: "medium",
+				packages: ["npm:fake-user-pkg-that-must-be-stripped"],
+				piBolt: { packages: ["npm:fake-bolt-pkg"], packagesOverlay: true },
+			}) + "\n",
+		);
 		const r = await runProc(
 			process.execPath,
 			[
@@ -117,7 +124,14 @@ test("evaluator shutdown: SIGTERM aborts active produce_worker cleanly with no o
 	const fakeAgent = mkdtempSync(join(tmpdir(), "pi-autotune-eval-sig-agent-"));
 	const slowPi = join(fakeAgent, "slow-pi.mjs");
 	try {
-		writeFileSync(join(fakeAgent, "settings.json"), "{}\n");
+		writeFileSync(
+			join(fakeAgent, "settings.json"),
+			JSON.stringify({
+				defaultThinkingLevel: "medium",
+				packages: ["npm:fake-user-pkg-that-must-be-stripped"],
+				piBolt: { packages: ["npm:fake-bolt-pkg"], packagesOverlay: true },
+			}) + "\n",
+		);
 		// Scripted fake pi that hangs until signaled so we can prove SIGTERM cascades cleanly.
 		writeFileSync(slowPi, "setInterval(() => {}, 60000);\n");
 		const child = spawn(

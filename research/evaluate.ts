@@ -558,14 +558,24 @@ try {
 	const scoreWorkDir = join(scratchRoot, "score-work");
 	for (const d of [scoreAgentDir, scoreStateDir, scoreWorkDir]) mkdirp(d);
 	if (sourceAgentDir && existsSync(sourceAgentDir)) {
-		for (const f of ["models.json", "settings.json"]) {
-			const src = join(sourceAgentDir, f);
-			if (existsSync(src)) cpSync(src, join(scoreAgentDir, f));
-		}
+		const modelsSrc = join(sourceAgentDir, "models.json");
+		if (existsSync(modelsSrc)) cpSync(modelsSrc, join(scoreAgentDir, "models.json"));
 		const auth = join(sourceAgentDir, "auth.json");
 		if (existsSync(auth)) symlinkSync(auth, join(scoreAgentDir, "auth.json"));
+		// Seed a clean settings.json (no personal packages / piBolt overlays) so workers
+		// never stall running `npm install` or load unrelated user extensions.
+		const srcSettings = readJson<Record<string, unknown>>(join(sourceAgentDir, "settings.json"), {});
+		const cleanSettings: Record<string, unknown> = {
+			enableInstallTelemetry: false,
+			remoteControl: { enabled: false },
+			packages: [],
+		};
+		if (typeof srcSettings.defaultThinkingLevel === "string") {
+			cleanSettings.defaultThinkingLevel = srcSettings.defaultThinkingLevel;
+		}
+		writeFileSync(join(scoreAgentDir, "settings.json"), `${JSON.stringify(cleanSettings, null, 2)}\n`);
 	} else {
-		writeFileSync(join(scoreAgentDir, "settings.json"), "{}\n");
+		writeFileSync(join(scoreAgentDir, "settings.json"), '{"enableInstallTelemetry":false,"packages":[]}\n');
 	}
 
 	const workerProv = worker.split("/")[0];

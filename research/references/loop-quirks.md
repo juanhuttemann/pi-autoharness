@@ -272,3 +272,9 @@ bench runs; update this file when a round discovers a new quirk.
   models running `find / -name ...` crawled into `/mnt/c/Windows/WinSxS` over WSL2 9p/drvfs,
   stalling workers and editors for 15+ minutes with the GPU idle. `src/sandbox.ts` now masks
   `/mnt` and `/media` with `--tmpfs` whenever no writable/roBind/home path resides under them.
+- **Personal `packages` in `settings.json` caused 3–4 min `npm install` stalls per cell.**
+  Copying `~/.pi/agent/settings.json` verbatim into isolated temp `agentDir`s forced every fresh
+  sandboxed `pi` worker (with no persistent `~/.npm` cache) to re-run `npm install` over the
+  network for all user packages (`pi-deep-research`, `pi-memory`, `pi-lean-context`, etc.) and
+  loaded unrelated third-party extensions into benchmarks. `evaluate.ts` and `produce_worker.ts`
+  now synthesize a clean `settings.json` keeping only `defaultThinkingLevel` and `packages: []`.
