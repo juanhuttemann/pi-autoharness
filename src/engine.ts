@@ -102,6 +102,9 @@ export const REUSE_MIN = 0.2;
 
 /** The editors that propose changes, each with its own scope and prompt (prompts/propose_*.md). */
 export const SCOPES = ["inv"] as const;
+/** Per-editor turn and token bounds so a single editor session cannot exhaust the whole replicate budget. */
+export const EDITOR_MAX_TURNS = 15;
+export const EDITOR_MAX_TOKENS = 1_000_000;
 /** Tries an editor gets to satisfy the validator. Code needs more rounds than prose. */
 const TRIES = 2;
 const TRIES_WITH_EXTENSIONS = 4;
@@ -239,6 +242,11 @@ export class Job {
 		const limit = this.d.config.learnMaxTokens;
 		if (!limit) return undefined;
 		return Math.max(1, limit - this.totalTokens);
+	}
+
+	private editorTokenCap(): number {
+		const rem = this.remainingTokens();
+		return rem !== undefined ? Math.min(rem, EDITOR_MAX_TOKENS) : EDITOR_MAX_TOKENS;
 	}
 
 	/** Paths masked inside bwrap so workers/editors cannot read graders, sibling jobs, ledger, or past sessions. */
@@ -452,7 +460,7 @@ export class Job {
 			writeTree(start, join(ctx, "harness"));
 			this.installedContext(ctx);
 			this.assertNoLeak(ws, markers);
-			this.piContext(ctx); // after the leak check: pi's docs use everyday file names
+			if (extensionNames(start).length > 0) this.piContext(ctx); // only when extensions are in scope
 			const runId = `${scopeDir}.${label}`.replace(/\//g, ".");
 			const editorThinking = this.d.config.editorThinkingLevel;
 			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(runId), editorThinking);
@@ -462,8 +470,8 @@ export class Job {
 			const loopGuardCfg = useLoopGuard
 				? {
 						commitNudge: {
-							afterCalls: 25,
-							afterMs: Math.max(60_000, Math.round(this.d.config.editorTimeoutSec * 400)),
+							afterCalls: 8,
+							afterMs: Math.max(45_000, Math.round(this.d.config.editorTimeoutSec * 250)),
 						},
 					}
 				: false;
@@ -478,7 +486,8 @@ export class Job {
 					thinking: editorThinking,
 					eventsPath: join(od, `events${n}.jsonl`),
 					timeoutSec: this.d.config.editorTimeoutSec,
-					maxTotalTokens: this.remainingTokens(),
+					maxTurns: EDITOR_MAX_TURNS,
+					maxTotalTokens: this.editorTokenCap(),
 					flags: EDITOR_FLAGS,
 					loopGuard: loopGuardCfg,
 					signal: this.d.signal,
@@ -910,7 +919,8 @@ export class Job {
 				thinking: editorThinking,
 				eventsPath: join(od, "events.jsonl"),
 				timeoutSec: this.d.config.editorTimeoutSec,
-				maxTotalTokens: this.remainingTokens(),
+				maxTurns: EDITOR_MAX_TURNS,
+				maxTotalTokens: this.editorTokenCap(),
 				flags: EDITOR_FLAGS,
 				loopGuard: this.d.config.editorLoopGuard !== false,
 				signal: this.d.signal,

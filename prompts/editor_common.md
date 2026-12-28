@@ -55,42 +55,15 @@ The library is how this improvement process learns across tasks. Use it, but cri
   only use the standard library. There is no harness variable of any kind.
 - `prompts/<name>.md`: a Pi prompt template exposed as the `/<name>` slash command
   (supports optional YAML frontmatter `description` / `argument-hint` and `$1` / `$@`
-  placeholders; see `context/pi/docs/prompt-templates.md`). Costs zero always-on tokens.
+  placeholders). Costs zero always-on tokens.
 - `settings.overlay.json`: allowlisted Pi runtime knobs merged non-destructively into
-  `settings.json` (see `context/pi/docs/settings.md` and `codemode.md`). Allowed keys:
+  `settings.json`. Allowed keys:
   - `"defaultTools"`: array of `+tool`/`-tool` deltas (e.g. `["+codemode", "+grep", "+find"]`);
   - `"codemode"`: `{"mode": "on"|"only", "inlineBudget": 3000}`;
   - `"defaultThinkingLevel"`: `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"`;
   - `"compaction"`: `{"enabled": true, "reserveTokens": 16384, "keepRecentTokens": 20000}`.
-- `extensions/<name>.ts` (or `extensions/<name>/index.ts` with more `.ts` files beside it): a pi
-  extension, TypeScript that runs in the agent loop. It can add custom tools, SDK-backed
-  bounded subagents (`createAgentSession`), persistent session memory (`pi.appendEntry` +
-  `context` hooks), change or block tool calls, rewrite results, and send the agent back
-  before it finishes. It costs no prompt text, except for the tools it adds. It must never
-  block valid work. When present, `context/pi/` has the API reference (`docs/`), working
-  examples (`worked-example/`, `examples/`), and SDK/memory patterns (`patterns/`).
-- `extensions/<name>.check.json`: required with every extension. Scripted agent runs, played in
-  the real pi (offline, sandboxed) with a stand-in model that makes exactly the listed tool
-  calls and then says "Done.":
-
-  ```json
-  {"cases": [
-    {"name": "what it shows", "files": {"a.txt": "optional starting files"},
-     "rollout_evidence": ["exact substring observed in context/rollouts/ref1.md"],
-     "steps": [{"tool": "bash", "input": {"command": "cat a.txt"}}],
-     "expect": {"contains": "text in the last tool result"}}
-  ]}
-  ```
-
-  `rollout_evidence` (recommended on trigger cases) lists exact substrings that the validator
-  verifies actually appeared in `context/rollouts/ref1.md`, preventing dead-code triggers.
-
-  `expect` takes any of: `is_error` (true/false: the last tool result is an error; a blocked
-  call is one), `contains`, `not_contains` (last tool result), `model_sees`, `model_not_sees`
-  (anywhere in what the model was sent: system prompt, tool descriptions, messages),
-  `continues` (true/false: the agent goes on after saying "Done."). `prompt` sets the request.
-  Every case is also run WITHOUT the extension. At least one must fail there, or nothing shows
-  that the extension does anything. A built-in case checks that ordinary work still succeeds.
+- Do not write new `extensions/` files; if `context/harness/` already carries an extension,
+  keep its `.check.json` alongside it or remove both together.
 
 ## This overlay is INSTALLED into the user's pi for ALL future tasks
 
