@@ -6,6 +6,9 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 
 ## [Unreleased]
 
+### Fixed
+- Added `--unshare-pid` to the Linux `bubblewrap` sandbox (`src/sandbox.ts`) so detached/new-process-group grandchildren (such as runaway scripts spawned by shell commands) are automatically reaped by the kernel when a sandboxed run exits or aborts.
+
 ### Changed
 - Improved the `/learn model` interactive picker to decode Kitty CSI-u keys and bracketed pastes, check typed filter text before keybindings, display the user's active Pi keybindings, and check provider sign-in (`hasConfiguredAuth`) for both worker (including session-model mode) and improver before starting a job.
 - Fixed active-model resolution when a model ID itself contains a slash (e.g. OpenRouter or custom gateways) so the provider prefix is preserved.

@@ -59,6 +59,23 @@ test("sandbox: writes outside the run folder are discarded, inside they are kept
 	assert.ok(!existsSync(stray), "the home folder was not touched");
 });
 
+test("sandbox PID isolation: setsid grandchildren are reaped when bwrap exits", { skip }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-pidns-"));
+	const marker = join(dir, "escaped");
+	try {
+		const [c, a] = sandboxArgs(
+			"sh",
+			["-c", `setsid sh -c 'sleep 0.4; echo ALIVE > "${marker}"' </dev/null >/dev/null 2>&1 & sleep 0.05`],
+			{ writable: [dir], network: false },
+		);
+		assert.equal((await runProc(c, a)).code, 0);
+		await new Promise((r) => setTimeout(r, 700));
+		assert.ok(!existsSync(marker), "detached setsid grandchild must not survive bwrap exit");
+	} finally {
+		(await import("node:fs")).rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("sandbox isolation (F8): hidden grader, sibling jobs, and sessions are unreadable (canary proof)", { skip }, async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-autotune-canary-"));
 	// Place under home so --tmpfs /tmp does not already hide it; this mirrors real repos & ~/.cache.

@@ -9,7 +9,8 @@ import { runProc } from "./util.ts";
  * - paths in `hidden` (task/grader folders, other jobs, ledger, past sessions, repos) are
  *   masked with empty tmpfs / /dev/null BEFORE binding `roBind` and `writable`, so a run
  *   cannot read held-out tasks, graders, or sibling runs;
- * - writes outside `writable` are discarded.
+ * - writes outside `writable` are discarded, and `--unshare-pid` ensures the kernel reaps
+ *   every descendant (including detached/setsid grandchildren) when `bwrap` exits.
  */
 
 export interface SandboxOpts {
@@ -59,7 +60,7 @@ export function sandboxArgs(cmd: string, args: string[], o: SandboxOpts): [strin
 		for (const n of o.layer.names) a.push("--ro-bind", `${o.layer.files}/${n}`, `${o.layer.at}/${n}`);
 	}
 	if (!o.network) a.push("--unshare-net");
-	a.push("--die-with-parent", "--", cmd, ...args);
+	a.push("--unshare-pid", "--die-with-parent", "--", cmd, ...args);
 	return ["bwrap", a];
 }
 
