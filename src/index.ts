@@ -113,7 +113,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("learn", {
 		description: "Learn from this session in the background and propose a better pi harness (asks before applying)",
 		getArgumentCompletions: (prefix) => {
-			const items = ["undo", "stop", "model", "help", "--verify", "--runs", "--k", "--mode", "--probes", "--yes"].filter((x) => x.startsWith(prefix));
+			const items = ["undo", "stop", "model", "help"].filter((x) => x.startsWith(prefix));
 			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
 		},
 		handler: async (raw, ctx) => {
@@ -332,9 +332,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.registerCommand("solve", {
-		description: "Run True Harness² test-time solver (propose -> probe -> compose + F10 safeguard) on this folder",
+		description: "Work extra hard on a task by refining a custom harness for it (asks before applying)",
 		getArgumentCompletions: (prefix) => {
-			const items = ["--k", "--mode", "--probes", "--no-library", "--yes", "--help"].filter((x) => x.startsWith(prefix));
+			const items = ["--deep", "--help"].filter((x) => x.startsWith(prefix));
 			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
 		},
 		handler: async (raw, ctx) => {
@@ -345,13 +345,13 @@ export default function (pi: ExtensionAPI) {
 			}
 			let args;
 			try {
-				args = parseSolveArgs(raw, SOLVE_USAGE);
+				args = parseSolveArgs(raw, { allowDeep: true, usage: SOLVE_USAGE });
 			} catch (e) {
 				ctx.ui.notify(String((e as Error).message), "error");
 				return;
 			}
 			if (args.help || !args.prompt) return void ctx.ui.notify(SOLVE_USAGE, "info");
-			if (running) return void ctx.ui.notify('Another pi-autotune job is running. Cancel it first with "/learn stop".', "info");
+			if (running) return void ctx.ui.notify('Another job is already running. Cancel it first with "/learn stop".', "info");
 
 			const p = paths(getAgentDir());
 			const resolved = await resolveModels(ctx, p);
@@ -359,12 +359,10 @@ export default function (pi: ExtensionAPI) {
 			const { config, workerModel, improver, routes } = resolved;
 			const effectiveConfig: Config = {
 				...config,
-				...(args.k !== undefined ? { recursionK: args.k } : {}),
-				...(args.mode !== undefined ? { recursionMode: args.mode } : {}),
-				...(args.probes !== undefined ? { probes: args.probes } : {}),
+				recursionK: args.deep ? 2 : 1,
+				recursionMode: "parallel",
+				probes: 1,
 			};
-			const k = effectiveConfig.recursionK ?? 1;
-			const probes = effectiveConfig.probes ?? 1;
 			const jobId = `solve-${stamp()}`;
 			const abort = new AbortController();
 			const snap = await captureStart(p.work, jobId, ctx.cwd, { timeoutMs: 15_000 });
@@ -375,7 +373,9 @@ export default function (pi: ExtensionAPI) {
 			running = { job: jobId, abort };
 			ctx.ui.notify(
 				[
-					`Solving in the background with True Harness² (k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes}, library=${args.noLibrary ? "off" : "on"}).`,
+					args.deep
+						? "Solving in the background with deeper exploration — refining a custom harness for this task."
+						: "Solving in the background — refining a custom harness for this task.",
 					`Worker: ${workerModel} · Improver: ${improver}`,
 					'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
 				].join("\n"),
@@ -391,7 +391,6 @@ export default function (pi: ExtensionAPI) {
 				routes,
 				task,
 				targetRoot,
-				noLibrary: !!args.noLibrary,
 				abort,
 			}).finally(() => {
 				running = undefined;
@@ -401,11 +400,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("adapt", {
-		description: "Fast Figure 7 task-conditioned adaptation: pick matching library skills/scripts and run once",
-		getArgumentCompletions: (prefix) => {
-			const items = ["--yes", "--help"].filter((x) => x.startsWith(prefix));
-			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
-		},
+		description: "Fast mode: apply relevant lessons from your library to a task in one run (asks before applying)",
 		handler: async (raw, ctx) => {
 			ui = ctx;
 			if (!ctx.hasUI) {
@@ -414,19 +409,19 @@ export default function (pi: ExtensionAPI) {
 			}
 			let args;
 			try {
-				args = parseSolveArgs(raw, ADAPT_USAGE);
+				args = parseSolveArgs(raw, { allowDeep: false, usage: ADAPT_USAGE });
 			} catch (e) {
 				ctx.ui.notify(String((e as Error).message), "error");
 				return;
 			}
 			if (args.help || !args.prompt) return void ctx.ui.notify(ADAPT_USAGE, "info");
-			if (running) return void ctx.ui.notify('Another pi-autotune job is running. Cancel it first with "/learn stop".', "info");
+			if (running) return void ctx.ui.notify('Another job is already running. Cancel it first with "/learn stop".', "info");
 
 			const p = paths(getAgentDir());
 			const libCount = new Library(join(p.state, "library")).entries().length;
 			if (!libCount) {
 				return void ctx.ui.notify(
-					'Your Experience Library is empty. Run "/learn" after a session or "/solve <prompt>" first to populate it.',
+					'Nothing learned yet. Finish a task and run "/learn", or use "/solve <task>" directly.',
 					"info",
 				);
 			}
@@ -443,7 +438,7 @@ export default function (pi: ExtensionAPI) {
 			running = { job: jobId, abort };
 			ctx.ui.notify(
 				[
-					`Adapting from ${libCount} Experience Library entr${libCount === 1 ? "y" : "ies"} (1 fast editor call + 1 worker run).`,
+					`Reusing your learned library (${libCount} entr${libCount === 1 ? "y" : "ies"}) to tackle this task in one run.`,
 					`Worker: ${workerModel} · Improver: ${improver}`,
 					'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
 				].join("\n"),
@@ -459,7 +454,6 @@ export default function (pi: ExtensionAPI) {
 				routes,
 				task,
 				targetRoot,
-				noLibrary: false,
 				abort,
 			}).finally(() => {
 				running = undefined;
@@ -478,7 +472,6 @@ export default function (pi: ExtensionAPI) {
 		routes: Array<{ provider: string; baseUrl: string }>;
 		task: Task;
 		targetRoot: string;
-		noLibrary: boolean;
 		abort: AbortController;
 	}): Promise<void> {
 		const limiter = new Limiter((prov) => o.config.concurrency[prov] ?? 1);
@@ -525,10 +518,7 @@ export default function (pi: ExtensionAPI) {
 			let finalWs = "";
 			let report = "";
 			if (o.mode === "solve") {
-				const res: SolveResult = await job.solveTask(o.task, {
-					library: o.noLibrary ? null : undefined,
-					write: !o.noLibrary,
-				});
+				const res: SolveResult = await job.solveTask(o.task);
 				finalWs = res.finalWorkspaceDir;
 				const diff = await o.task.deliverable(finalWs);
 				report = buildSolveReport(o, job, res, diff);
@@ -742,23 +732,23 @@ function buildSolveReport(
 	const out = [
 		`# /solve report (${o.jobId})`,
 		"",
-		`Worker: \`${o.worker}\` · Improver: \`${o.improver}\` · Target: \`${o.targetRoot}\``,
+		`Worker: \`${o.worker}\` · Improver: \`${o.improver}\` · Folder: \`${o.targetRoot}\``,
 		"",
-		"## Harness² execution summary",
+		"## Summary",
 		"",
-		`- **Base run (\`${res.refLabel}\`):** rc=${res.refMeta.rc}, ${res.refMeta.turns ?? "?"} turns, ${res.refMeta.toolCalls} tool calls, ${res.refMeta.toolErrors} tool errors${res.refMeta.budgetExceeded ? `, budgetExceeded=${res.refMeta.budgetExceeded}` : ""}`,
-		`- **Winning run (\`${res.finalLabel}\`):** rc=${res.finalMeta.rc}, ${res.finalMeta.turns ?? "?"} turns, ${res.finalMeta.toolCalls} tool calls, ${res.finalMeta.toolErrors} tool errors${res.finalMeta.budgetExceeded ? `, budgetExceeded=${res.finalMeta.budgetExceeded}` : ""}`,
-		`- **Adopted task harness:** ${res.keepBase ? "kept base harness (`KEEP_BASE`)" : files.map((f) => `\`${f}\``).join(", ")}`,
-		`- **Experience Library:** ${res.summary.library ? "added new entry" : "no new entry"} (${job.lib.entries().length} active total)`,
-		`- **Total tokens:** ${(res.totalTokens / 1e6).toFixed(2)}M · Cost: $${(job.workerCost + job.editorCost).toFixed(4)}`,
+		`- **Initial run:** ${res.refMeta.turns ?? "?"} turns, ${res.refMeta.toolCalls} tool calls, ${res.refMeta.toolErrors} errors${res.refMeta.budgetExceeded ? ` (stopped at limit)` : ""}`,
+		`- **Selected run:** ${res.finalMeta.turns ?? "?"} turns, ${res.finalMeta.toolCalls} tool calls, ${res.finalMeta.toolErrors} errors${res.finalMeta.budgetExceeded ? ` (stopped at limit)` : ""}`,
+		`- **Custom harness used:** ${res.keepBase ? "none (initial run was kept)" : files.map((f) => `\`${f}\``).join(", ")}`,
+		`- **Library:** ${res.summary.library ? "saved new lesson" : "no new lesson"} (${job.lib.entries().length} total)`,
+		`- **Usage:** ${(res.totalTokens / 1e6).toFixed(2)}M tokens · $${(job.workerCost + job.editorCost).toFixed(4)}`,
 		"",
-		"## Deliverable diff",
+		"## Proposed changes",
 		"",
 		"```diff",
 		diff.slice(0, 12_000),
 		"```",
 		"",
-		`- Winning workspace: \`${res.finalWorkspaceDir}\``,
+		`- Saved workspace: \`${res.finalWorkspaceDir}\``,
 	];
 	return `${out.join("\n")}\n`;
 }
@@ -773,25 +763,25 @@ function buildAdaptReport(
 	const out = [
 		`# /adapt report (${o.jobId})`,
 		"",
-		`Worker: \`${o.worker}\` · Improver: \`${o.improver}\` · Target: \`${o.targetRoot}\``,
+		`Worker: \`${o.worker}\` · Improver: \`${o.improver}\` · Folder: \`${o.targetRoot}\``,
 		"",
-		"## Fast library adaptation summary",
+		"## Summary",
 		"",
-		`- **Adapted task harness:** ${res.keepBase ? "kept base harness (`KEEP_BASE`)" : files.map((f) => `\`${f}\``).join(", ")}`,
-		`- **Run (\`${res.finalLabel}\`):** rc=${res.finalMeta.rc}, ${res.finalMeta.turns ?? "?"} turns, ${res.finalMeta.toolCalls} tool calls, ${res.finalMeta.toolErrors} tool errors${res.finalMeta.budgetExceeded ? `, budgetExceeded=${res.finalMeta.budgetExceeded}` : ""}`,
-		`- **Total tokens:** ${(res.totalTokens / 1e6).toFixed(2)}M · Cost: $${(job.workerCost + job.editorCost).toFixed(4)}`,
+		`- **Applied from library:** ${res.keepBase ? "none (no matching library entry)" : files.map((f) => `\`${f}\``).join(", ")}`,
+		`- **Run:** ${res.finalMeta.turns ?? "?"} turns, ${res.finalMeta.toolCalls} tool calls, ${res.finalMeta.toolErrors} errors${res.finalMeta.budgetExceeded ? ` (stopped at limit)` : ""}`,
+		`- **Usage:** ${(res.totalTokens / 1e6).toFixed(2)}M tokens · $${(job.workerCost + job.editorCost).toFixed(4)}`,
 		"",
-		"## Adapter notes",
+		"## Notes",
 		"",
 		res.notes || "_none_",
 		"",
-		"## Deliverable diff",
+		"## Proposed changes",
 		"",
 		"```diff",
 		diff.slice(0, 12_000),
 		"```",
 		"",
-		`- Winning workspace: \`${res.finalWorkspaceDir}\``,
+		`- Saved workspace: \`${res.finalWorkspaceDir}\``,
 	];
 	return `${out.join("\n")}\n`;
 }

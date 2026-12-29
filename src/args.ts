@@ -1,27 +1,16 @@
-export const USAGE = `/learn                       learn from this session in the background; asks before applying
-/learn undo                  restore your pi as it was before the last apply
-/learn stop                  cancel a running /learn, /solve, or /adapt
-/learn model                 change the improved model or the improver
-/learn <task-folder>...      learn from task folders instead (task.md + workspace/)
-/learn ... --verify <dir>    also measure the result on held-out task folders with checks
-/learn ... --k <n>           task-level recursion budget (default 1; >1 enables selector/chaining)
-/learn ... --mode <m>        recursion mode when k > 1: parallel (default) or sequential
-/learn ... --probes <n>      probe executions per candidate/reference (default 1)
+export const USAGE = `/learn                  learn from this session in the background; asks before applying
+/learn model            change the worker or improver model
+/learn undo             restore your pi as it was before the last apply
+/learn stop             cancel a running /learn, /solve, or /adapt
 
-/solve [flags] <prompt>      True Harness² test-time solver on this folder (asks before applying)
-/adapt [flags] <prompt>      Fast zero-probe library adaptation on this folder (asks before applying)`;
+/solve <task>           refine a custom harness for this task and return the best result
+/solve --deep <task>    deeper exploration for harder tasks
+/adapt <task>           fast mode: reuse what you've learned on this task in one run`;
 
-export const SOLVE_USAGE = `/solve [flags] <prompt>      run True Harness² (propose -> probe -> compose + F10 safeguard) on this folder
-  --k <n>                    task-level recursion budget (default 1; 2 enables parallel selector/chaining)
-  --mode <m>                 parallel (default) or sequential when k > 1
-  --probes <n>               probe executions per candidate (default 1)
-  --no-library               ignore and do not update the Experience Library
-  --yes                      skip the upfront confirmation prompt
-  --help                     show this help`;
+export const SOLVE_USAGE = `/solve <task>           refine a custom harness for this task (asks before applying)
+/solve --deep <task>    deeper exploration for harder tasks`;
 
-export const ADAPT_USAGE = `/adapt [flags] <prompt>      fast Figure 7 adaptation: 1 editor picks matching library skills/scripts, then runs once
-  --yes                      skip confirmation
-  --help                     show this help`;
+export const ADAPT_USAGE = `/adapt <task>           apply relevant lessons from your library to this task in one run (asks before applying)`;
 
 export interface Args {
 	sub?: "undo" | "stop" | "help" | "model";
@@ -37,12 +26,8 @@ export interface Args {
 
 export interface SolveArgs {
 	help?: boolean;
+	deep?: boolean;
 	prompt: string;
-	k?: number;
-	mode?: "parallel" | "sequential";
-	probes?: number;
-	noLibrary?: boolean;
-	yes?: boolean;
 }
 
 export function parseArgs(raw: string): Args {
@@ -84,45 +69,26 @@ export function parseArgs(raw: string): Args {
 	return a;
 }
 
-export function parseSolveArgs(raw: string, usage = SOLVE_USAGE): SolveArgs {
-	const toks = raw.match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^["']|["']$/g, "")) ?? [];
+export function parseSolveArgs(raw: string, opts: { allowDeep?: boolean; usage?: string } = {}): SolveArgs {
+	const allowDeep = opts.allowDeep ?? true;
+	const usage = opts.usage ?? (allowDeep ? SOLVE_USAGE : ADAPT_USAGE);
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed === "--help" || trimmed === "help") return { help: true, prompt: "" };
+	const toks = trimmed.match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^["']|["']$/g, "")) ?? [];
 	const out: SolveArgs = { prompt: "" };
 	const words: string[] = [];
 	let parsingFlags = true;
-	const value = (flag: string, i: number): string => {
-		const v = toks[i + 1];
-		if (v === undefined || v.startsWith("--")) {
-			const want = flag === "--mode" ? "parallel or sequential" : "an integer >= 1";
-			throw new Error(`${flag} needs ${want}\n\n${usage}`);
-		}
-		return v;
-	};
 	for (let i = 0; i < toks.length; i++) {
 		const t = toks[i];
 		if (parsingFlags && t === "--") {
 			parsingFlags = false;
 			continue;
 		}
-		if (parsingFlags && (t === "--help" || (i === 0 && t === "help"))) {
-			out.help = true;
-			return out;
+		if (parsingFlags && t === "--help") {
+			return { help: true, prompt: "" };
 		}
-		if (parsingFlags && t === "--k") {
-			const n = Number(value("--k", i++));
-			if (!Number.isInteger(n) || n < 1) throw new Error(`--k needs an integer >= 1\n\n${usage}`);
-			out.k = n;
-		} else if (parsingFlags && t === "--mode") {
-			const m = value("--mode", i++);
-			if (m !== "parallel" && m !== "sequential") throw new Error(`--mode needs parallel or sequential\n\n${usage}`);
-			out.mode = m;
-		} else if (parsingFlags && t === "--probes") {
-			const n = Number(value("--probes", i++));
-			if (!Number.isInteger(n) || n < 1) throw new Error(`--probes needs an integer >= 1\n\n${usage}`);
-			out.probes = n;
-		} else if (parsingFlags && t === "--no-library") {
-			out.noLibrary = true;
-		} else if (parsingFlags && t === "--yes") {
-			out.yes = true;
+		if (parsingFlags && allowDeep && t === "--deep") {
+			out.deep = true;
 		} else if (parsingFlags && t.startsWith("--")) {
 			throw new Error(`unknown option ${t}\n\n${usage}`);
 		} else {

@@ -8,24 +8,24 @@ import { captureStart } from "../src/snapshot.ts";
 import { applyWorkspaceChanges, promptTask } from "../src/tasks.ts";
 import { rmrf } from "../src/util.ts";
 
-test("parseSolveArgs parses flags and multi-word prompt cleanly", () => {
-	const a = parseSolveArgs("--k 2 --mode sequential --probes 2 --no-library Fix the race condition in scheduler.go");
-	assert.equal(a.k, 2);
-	assert.equal(a.mode, "sequential");
-	assert.equal(a.probes, 2);
-	assert.equal(a.noLibrary, true);
+test("parseSolveArgs keeps end-user CLI minimal (--deep only on /solve, zero flags on /adapt)", () => {
+	const a = parseSolveArgs("Fix the race condition in scheduler.go");
+	assert.equal(a.deep, undefined);
 	assert.equal(a.prompt, "Fix the race condition in scheduler.go");
+
+	const deep = parseSolveArgs("--deep Fix the race condition in scheduler.go");
+	assert.equal(deep.deep, true);
+	assert.equal(deep.prompt, "Fix the race condition in scheduler.go");
 
 	const b = parseSolveArgs("--help");
 	assert.equal(b.help, true);
 
-	const c = parseSolveArgs("-- --k is literal text");
-	assert.equal(c.k, undefined);
-	assert.equal(c.prompt, "--k is literal text");
+	const c = parseSolveArgs("-- --deep is literal text");
+	assert.equal(c.deep, undefined);
+	assert.equal(c.prompt, "--deep is literal text");
 
-	assert.throws(() => parseSolveArgs("--k 0 fix bug"));
-	assert.throws(() => parseSolveArgs("--mode bogus fix bug"));
-	assert.throws(() => parseSolveArgs("--unknown fix bug"));
+	assert.throws(() => parseSolveArgs("--k 2 fix bug"));
+	assert.throws(() => parseSolveArgs("--deep fix bug", { allowDeep: false }));
 });
 
 test("promptTask snapshots workspace and applyWorkspaceChanges copies only non-heavy diffs", async () => {
