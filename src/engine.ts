@@ -95,13 +95,101 @@ export interface TrainOpts {
 	write: boolean;
 	/** Label prefix that keeps an ablation arm's runs and edits apart. */
 	arm?: string;
+	/**
+	 * True Harness² per-task mode (arXiv:2610.14224v1 §2.2 / App. H): uses `editor_task.md`,
+	 * allows verified workspace facts in the task-local harness (grader leak guard stays active),
+	 * and retains finished workspaces so `solveTask()` can return the winning deliverable.
+	 */
+	taskScoped?: boolean;
+	/** Retain each executed run's final workspace at `runs/<label>/workspace_out`. */
+	keepWorkspace?: boolean;
+}
+
+export interface SolveResult {
+	summary: TaskSummary;
+	finalLabel: string;
+	finalWorkspaceDir: string;
+	refLabel: string;
+	refMeta: RunMeta;
+	finalMeta: RunMeta;
+	adopted: Tree;
+	keepBase: boolean;
+	totalTokens: number;
+}
+
+export interface AdaptResult {
+	adapted: Tree;
+	notes: string;
+	finalLabel: string;
+	finalWorkspaceDir: string;
+	finalMeta: RunMeta;
+	keepBase: boolean;
+	totalTokens: number;
+}
+
+export function isUsableRun(r: RunMeta): boolean {
+	return r.rc !== "timeout" && r.rc !== null && !r.modelErrors.length && r.toolCalls > 0 && !r.zeroSettle;
+}
+
+export interface RunSummaryEntry {
+	label: string;
+	meta: RunMeta;
+	diffLines: number;
+}
+
+export function formatPoolSummary(
+	refs: RunSummaryEntry[],
+	candidates: Array<{ id: string; runs: RunSummaryEntry[] }>,
+): string {
+	const fmtRow = (name: string, e: RunSummaryEntry) => {
+		const m = e.meta;
+		return `| ${name} | ${m.rc} | ${m.turns ?? "-"} | ${m.toolCalls} | ${m.toolErrors} | ${m.outputTokens} | ${m.totalTokens ?? "-"} | ${m.budgetExceeded ?? "no"} | ${m.skillReads} | ${e.diffLines} |`;
+	};
+	const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+	const fmtDelta = (base: number, cur: number) => {
+		const d = cur - base;
+		return `${Math.round(base)} -> ${Math.round(cur)} (${d >= 0 ? "+" : ""}${Math.round(d)})`;
+	};
+	const lines = [
+		"# Mechanical comparison (reference vs candidate probes)",
+		"",
+		"| run | rc | turns | toolCalls | toolErrors | outputTokens | totalTokens | budgetExceeded | skillReads | diffLines |",
+		"|---|---:|---:|---:|---:|---:|---:|---|---:|---:|",
+	];
+	for (const r of refs) lines.push(fmtRow(r.label, r));
+	for (const c of candidates) {
+		for (const [idx, r] of c.runs.entries()) {
+			const name = c.runs.length === 1 ? `${c.id} (probe)` : `${c.id} (probe ${idx + 1})`;
+			lines.push(fmtRow(name, r));
+		}
+	}
+	if (refs.length && candidates.length) {
+		const refTurns = avg(refs.map((r) => r.meta.turns ?? 0));
+		const refCalls = avg(refs.map((r) => r.meta.toolCalls));
+		const refErrs = avg(refs.map((r) => r.meta.toolErrors));
+		const refOut = avg(refs.map((r) => r.meta.outputTokens));
+		const refBudget = refs.filter((r) => !!r.meta.budgetExceeded).length;
+		lines.push("", "## Delta vs reference mean");
+		for (const c of candidates) {
+			if (!c.runs.length) continue;
+			const cTurns = avg(c.runs.map((r) => r.meta.turns ?? 0));
+			const cCalls = avg(c.runs.map((r) => r.meta.toolCalls));
+			const cErrs = avg(c.runs.map((r) => r.meta.toolErrors));
+			const cOut = avg(c.runs.map((r) => r.meta.outputTokens));
+			const cBudget = c.runs.filter((r) => !!r.meta.budgetExceeded).length;
+			lines.push(
+				`- ${c.id}: turns ${fmtDelta(refTurns, cTurns)}, toolCalls ${fmtDelta(refCalls, cCalls)}, toolErrors ${fmtDelta(refErrs, cErrs)}, outputTokens ${fmtDelta(refOut, cOut)}, budgetExceeded ${refBudget}/${refs.length} -> ${cBudget}/${c.runs.length}`,
+			);
+		}
+	}
+	return `${lines.join("\n")}\n`;
 }
 
 /** A library entry counts as reused when at least this share of a candidate came from it. */
 export const REUSE_MIN = 0.2;
 
 /** The editors that propose changes, each with its own scope and prompt (prompts/propose_*.md). */
-export const SCOPES = ["inv"] as const;
+export const SCOPES = ["inv", "dom"] as const;
 /** Per-editor turn and token bounds so a single editor session cannot exhaust the whole replicate budget. */
 export const EDITOR_MAX_TURNS = 15;
 export const EDITOR_MAX_TOKENS = 1_000_000;
@@ -267,10 +355,12 @@ export class Job {
 	// ------------------------------------------------------------ worker runs
 
 	/** Run a task with the user's real pi + overlay. Idempotent by label within a job. */
-	async execute(task: Task, overlay: Tree, label: string): Promise<RunMeta> {
+	async execute(task: Task, overlay: Tree, label: string, opts?: { keepWorkspace?: boolean }): Promise<RunMeta> {
 		const rd = join(this.dir, "tasks", task.id, "runs", label);
 		const metaPath = join(rd, "meta.json");
-		if (existsSync(metaPath)) return readJson<RunMeta>(metaPath, null as unknown as RunMeta);
+		if (existsSync(metaPath) && (!opts?.keepWorkspace || existsSync(join(rd, "workspace_out")))) {
+			return readJson<RunMeta>(metaPath, null as unknown as RunMeta);
+		}
 		this.checkAbort();
 		this.checkBudget();
 		return this.slot(this.d.worker).with(async () => {
@@ -348,6 +438,11 @@ export class Job {
 				const g: Score | null = await task.check(wsRoot).catch(() => null);
 				writeJson(join(this.dir, "grades", task.id, `${label}.json`), g);
 			}
+			if (opts?.keepWorkspace) {
+				const outWs = join(rd, "workspace_out");
+				rmrf(outWs);
+				cpSync(wsRoot, outWs, { recursive: true });
+			}
 			writeJson(metaPath, meta);
 			this.workerCost += r.cost;
 			this.workerTokens += r.totalTokens;
@@ -368,6 +463,55 @@ export class Job {
 			trajectory: readFileSync(join(rd, "trajectory.md"), "utf8"),
 			deliverable: readFileSync(join(rd, "deliverable.diff"), "utf8"),
 		};
+	}
+
+	runWorkspaceDir(task: Task, label: string): string {
+		return join(this.dir, "tasks", task.id, "runs", label, "workspace_out");
+	}
+
+	readRunMeta(task: Task, label: string): RunMeta {
+		const rd = join(this.dir, "tasks", task.id, "runs", label);
+		return readJson<RunMeta>(join(rd, "meta.json"), {
+			label,
+			task: task.id,
+			model: this.d.worker,
+			rc: null,
+			secs: 0,
+			queueSecs: 0,
+			requests: 0,
+			cost: 0,
+			toolCalls: 0,
+			toolErrors: 0,
+			tools: {},
+			firstInputTokens: null,
+			outputTokens: 0,
+			modelErrors: [],
+			system: { sections: [], addendum: "", skills: [], chars: 0 },
+			skillReads: 0,
+			skillScriptRuns: 0,
+			touched: [],
+			leaks: [],
+			final: "",
+		});
+	}
+
+	private summaryEntry(task: Task, label: string): RunSummaryEntry {
+		const rd = join(this.dir, "tasks", task.id, "runs", label);
+		const meta = this.readRunMeta(task, label);
+		const diff = existsSync(join(rd, "deliverable.diff")) ? readFileSync(join(rd, "deliverable.diff"), "utf8") : "";
+		const diffLines = diff.trim() ? diff.trimEnd().split("\n").length : 0;
+		return { label, meta, diffLines };
+	}
+
+	private writePoolSummary(
+		task: Task,
+		ctx: string,
+		refLabels: string[],
+		candidates: Array<{ id: string; labels: string[] }>,
+	): void {
+		const refs = refLabels.map((l) => this.summaryEntry(task, l));
+		const cands = candidates.map((c) => ({ id: c.id, runs: c.labels.map((l) => this.summaryEntry(task, l)) }));
+		writeText(join(ctx, "SUMMARY.md"), formatPoolSummary(refs, cands));
 	}
 
 	// ------------------------------------------------------------ editors
@@ -404,14 +548,14 @@ export class Job {
 		walk(root);
 	}
 
-	private validateTree(tree: Tree): string[] {
+	private validateTree(tree: Tree, opts?: { allowWorkspaceFacts?: boolean }): string[] {
 		// Skills this tool installed earlier are stripped before each install, so re-proposing
 		// one is legitimate; only the user's own skills collide (job16 dropped overlay skills
 		// it believed the user owned, leaving APPEND rules pointing at nothing).
 		const ownedSkills = new Set(skillNames(this.d.owned));
 		const ownedPrompts = new Set(promptNames(this.d.owned));
 		return validate(tree, {
-			forbidden: this.forbidden,
+			forbidden: opts?.allowWorkspaceFacts ? new Set() : this.forbidden,
 			existingSkills: this.existingSkills,
 			ownedSkills,
 			existingExtensions: this.existingExtensions,
@@ -441,7 +585,13 @@ export class Job {
 		start: Tree,
 		markers: string[],
 		checkNotes?: (notes: string, tree: Tree) => string[],
-		opts?: { rollout?: string; loopGuard?: boolean; hiddenPaths?: string[] },
+		opts?: {
+			rollout?: string;
+			loopGuard?: boolean;
+			hiddenPaths?: string[];
+			allowWorkspaceFacts?: boolean;
+			commonPrompt?: "editor_common" | "editor_task" | "none";
+		},
 	): Promise<EditResult> {
 		const od = join(this.dir, scopeDir, "edits", label);
 		const resPath = join(od, "result.json");
@@ -475,7 +625,11 @@ export class Job {
 						},
 					}
 				: false;
-			const text = prompt("editor_common").replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax)) + "\n" + instructions;
+			const basePrompt =
+				opts?.commonPrompt === "none"
+					? ""
+					: prompt(opts?.commonPrompt ?? "editor_common").replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax)) + "\n";
+			const text = basePrompt + instructions.replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax));
 			const go = (p: string, n: number) =>
 				runPi({
 					agentDir: join(wd, "agent"),
@@ -504,7 +658,11 @@ export class Job {
 			let tree = readTree(join(ctx, "harness"));
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
 			const check = async () => {
-				const e = [...this.validateTree(tree), ...(await checkScripts(tree)), ...(checkNotes?.(notesOf(notes), tree) ?? [])];
+				const e = [
+					...this.validateTree(tree, { allowWorkspaceFacts: opts?.allowWorkspaceFacts }),
+					...(await checkScripts(tree)),
+					...(checkNotes?.(notesOf(notes), tree) ?? []),
+				];
 				// Only a well-formed overlay is worth executing.
 				return e.length ? e : checkExtensions(tree, { base: this.snap, command: this.d.config.piCommand, rollout: opts?.rollout });
 			};
@@ -602,17 +760,20 @@ export class Job {
 		const mode = this.d.config.recursionMode ?? "parallel";
 		const base: TaskSummary = { task: task.id, title: task.title, adoptedChanged: false, adopted: H, notes: {}, library: false, provenance: {}, used: [], revised: [], retired: [] };
 
-		const refLabels = Array.from({ length: probes }, (_, i) => `ref${i + 1}`);
+		const taskScoped = !!opts.taskScoped;
+		const keepWorkspace = !!opts.keepWorkspace;
+		const editorPromptMode = taskScoped ? ("editor_task" as const) : ("editor_common" as const);
+		const refLabels = Array.from({ length: probes }, (_, i) => `${arm}ref${i + 1}`);
 		st("reference", probes > 1 ? `replaying the task ${probes}× with your pi as it is` : "replaying the task with your pi as it is");
-		const refs = await Promise.all(refLabels.map((lab) => this.execute(task, H, lab)));
-		const usableRefs = refs.filter((r) => r.rc !== "timeout" && !r.modelErrors.length && r.toolCalls > 0);
+		const refs = await Promise.all(refLabels.map((lab) => this.execute(task, H, lab, { keepWorkspace })));
+		const usableRefLabels = refLabels.filter((_, i) => isUsableRun(refs[i]));
 		for (const ref of refs) {
 			for (const s of ref.system.skills) if (!skillNames(H).includes(s)) this.existingSkills.add(s);
 		}
 		await this.refreshSkills(); // a skill created in the user's pi while this job runs is caught too
 		const names = await task.names([...new Set(refs.flatMap((r) => r.touched))]);
 		for (const n of names) this.forbidden.add(n);
-		if (!usableRefs.length) {
+		if (!usableRefLabels.length) {
 			this.d.log(`[${task.id}] reference run unusable (rc=${refs[0].rc}, ${refs[0].modelErrors.length} model errors); skipping`);
 			return { ...base, skipped: "reference run unusable" };
 		}
@@ -629,7 +790,7 @@ export class Job {
 			const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
 			st(
 				"propose",
-				`${k > 1 && mode === "sequential" ? `step ${stepNo}/${k}: ` : ""}an editor studies the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
+				`${k > 1 && mode === "sequential" ? `step ${stepNo}/${k}: ` : ""}editors study the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
 			);
 			const edits = await Promise.all(
 				SCOPES.map((s) =>
@@ -641,7 +802,7 @@ export class Job {
 						curH,
 						task.hiddenMarkers,
 						undefined,
-						{ hiddenPaths: task.hiddenPaths },
+						{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: taskScoped, commonPrompt: editorPromptMode },
 					),
 				),
 			);
@@ -663,14 +824,39 @@ export class Job {
 			let probed = 0;
 			const probeMsg = () => `testing ${cands.length} candidate${cands.length > 1 ? "s" : ""} (${probed}/${uniqueProbes.size} runs)`;
 			st("probe", probeMsg());
+			const resolvedProbes = new Map<string, { label: string; meta: RunMeta }>();
 			await Promise.all(
-				[...uniqueProbes].map(([lab, tree]) =>
-					this.execute(task, tree, lab).then(() => {
-						probed++;
-						st("probe", probeMsg());
-					}),
-				),
+				[...uniqueProbes].map(async ([lab, tree]) => {
+					let meta = await this.execute(task, tree, lab, { keepWorkspace });
+					let usedLabel = lab;
+					if (!isUsableRun(meta)) {
+						this.d.log(`[${task.id}] ${lab} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
+						usedLabel = `${lab}_retry`;
+						meta = await this.execute(task, tree, usedLabel, { keepWorkspace });
+					}
+					resolvedProbes.set(lab, { label: usedLabel, meta });
+					probed++;
+					st("probe", probeMsg());
+				}),
 			);
+
+			const usableCands: typeof cands = [];
+			for (const c of cands) {
+				const goodLabels = c.probeLabels
+					.map((l) => resolvedProbes.get(l))
+					.filter((x): x is { label: string; meta: RunMeta } => !!x && isUsableRun(x.meta))
+					.map((x) => x.label);
+				if (!goodLabels.length) {
+					this.d.log(`[${task.id}] probe ${c.id} unusable after retry; excluding from compose`);
+					continue;
+				}
+				c.probeLabels = goodLabels;
+				c.probe = goodLabels[0];
+				usableCands.push(c);
+			}
+			if (!usableCands.length) {
+				return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every candidate probe was unusable after retry" };
+			}
 
 			const compCount = mode === "parallel" ? k : 1;
 			st("compose", compCount > 1 ? `running ${compCount} independent composers` : "keeping only the edits the runs support");
@@ -684,7 +870,13 @@ export class Job {
 						prompt("compose").replaceAll("{j}", String(j)).replaceAll("{k}", String(compCount)),
 						async (ctx) => {
 							await this.baseContext(task, ctx, curRefs, lib);
-							for (const c of cands) {
+							this.writePoolSummary(
+								task,
+								ctx,
+								curRefs,
+								usableCands.map((c) => ({ id: c.id, labels: c.probeLabels })),
+							);
+							for (const c of usableCands) {
 								const pd = join(ctx, "pool", c.id);
 								writeTree(c.r.tree, join(pd, "harness"));
 								writeText(join(pd, "diff.patch"), treeDiff(curH, c.r.tree) || "(identical to current harness)");
@@ -695,7 +887,7 @@ export class Job {
 						curH,
 						task.hiddenMarkers,
 						undefined,
-						{ hiddenPaths: task.hiddenPaths },
+						{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: taskScoped, commonPrompt: editorPromptMode },
 					).then((res) => ({ label: cLabel, res }));
 				}),
 			);
@@ -703,7 +895,7 @@ export class Job {
 
 			if (composers.length === 1) {
 				const chosen = composers[0].res.tree;
-				const reused = cands.find((c) => treesEqual(c.r.tree, chosen));
+				const reused = usableCands.find((c) => treesEqual(c.r.tree, chosen));
 				return { next: chosen, probe: reused ? reused.probeLabels[0] : null, composeNotes: composers[0].res.notes };
 			}
 
@@ -714,7 +906,7 @@ export class Job {
 				if (treesEqual(c.res.tree, curH)) continue;
 				const h = treeHash(c.res.tree);
 				if (uniqueComps.some((u) => u.hash === h)) continue;
-				const reused = cands.find((x) => treesEqual(x.r.tree, c.res.tree));
+				const reused = usableCands.find((x) => treesEqual(x.r.tree, c.res.tree));
 				const pLabels = reused ? reused.probeLabels : this.probeLabels(`${arm}comp_${uniqueComps.length + 1}${stepSuffix}`, probes);
 				uniqueComps.push({ hash: h, tree: c.res.tree, probeLabels: pLabels, sourceNotes: c.res.notes });
 			}
@@ -724,12 +916,38 @@ export class Job {
 				return { next: only.tree, probe: only.probeLabels[0], composeNotes: only.sourceNotes };
 			}
 
-			// Probe any composed harnesses not already probed during candidate probing.
+			// Probe any composed harnesses not already probed during candidate probing, retrying unusable runs once.
+			const compProbes = new Map<string, { label: string; meta: RunMeta }>();
 			const toProbe = uniqueComps.flatMap((u) => u.probeLabels.map((lab) => ({ lab, tree: u.tree })));
-			await Promise.all(toProbe.map(({ lab, tree }) => this.execute(task, tree, lab)));
+			await Promise.all(
+				toProbe.map(async ({ lab, tree }) => {
+					if (compProbes.has(lab)) return;
+					let meta = await this.execute(task, tree, lab, { keepWorkspace });
+					let usedLabel = lab;
+					if (!isUsableRun(meta)) {
+						usedLabel = `${lab}_retry`;
+						meta = await this.execute(task, tree, usedLabel, { keepWorkspace });
+					}
+					compProbes.set(lab, { label: usedLabel, meta });
+				}),
+			);
+			const usableComps = uniqueComps
+				.map((u) => ({
+					...u,
+					probeLabels: u.probeLabels
+						.map((l) => compProbes.get(l))
+						.filter((x): x is { label: string; meta: RunMeta } => !!x && isUsableRun(x.meta))
+						.map((x) => x.label),
+				}))
+				.filter((u) => u.probeLabels.length > 0);
+			if (!usableComps.length) return { next: curH, probe: null, composeNotes: "KEEP_BASE -> every composed probe was unusable after retry" };
+			if (usableComps.length === 1) {
+				const only = usableComps[0];
+				return { next: only.tree, probe: only.probeLabels[0], composeNotes: only.sourceNotes };
+			}
 
 			// Anonymize deterministically by content hash (independent of composer index).
-			const ordered = [...uniqueComps].sort((a, b) => a.hash.localeCompare(b.hash));
+			const ordered = [...usableComps].sort((a, b) => a.hash.localeCompare(b.hash));
 			const anonMap: Record<string, { tree: Tree; probe: string; notes: string }> = {};
 			const anonEntries = ordered.map((u, idx) => {
 				const id = `candidate_${String.fromCharCode(65 + idx)}`;
@@ -743,6 +961,12 @@ export class Job {
 				prompt("select"),
 				async (ctx) => {
 					await this.baseContext(task, ctx, curRefs, lib);
+					this.writePoolSummary(
+						task,
+						ctx,
+						curRefs,
+						anonEntries.map(({ id, u }) => ({ id, labels: u.probeLabels })),
+					);
 					for (const { id, u } of anonEntries) {
 						const pd = join(ctx, "pool", id);
 						writeTree(u.tree, join(pd, "harness"));
@@ -753,7 +977,7 @@ export class Job {
 				curH,
 				task.hiddenMarkers,
 				undefined,
-				{ hiddenPaths: task.hiddenPaths },
+				{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: taskScoped, commonPrompt: editorPromptMode },
 			);
 			notes[`select${stepSuffix}`] = sel.notes;
 			const picked = parseSelection(
@@ -771,7 +995,7 @@ export class Job {
 
 		if (k > 1 && mode === "sequential") {
 			let curH = H;
-			let curRefs = [...refLabels];
+			let curRefs = [...usableRefLabels];
 			const stepNotes: string[] = [];
 			for (let s = 1; s <= k; s++) {
 				const step = await runStep(s, curH, curRefs);
@@ -781,14 +1005,17 @@ export class Job {
 				adoptedProbe = step.probe;
 				if (s < k) {
 					const nextLab = step.probe ?? `${arm}seq_${s}`;
-					if (!step.probe) await this.execute(task, curH, nextLab);
+					if (!step.probe) {
+						const m = await this.execute(task, curH, nextLab, { keepWorkspace });
+						if (!isUsableRun(m)) break;
+					}
 					curRefs = [...curRefs, nextLab];
 				}
 			}
 			adopted = curH;
 			composeSummaryNotes = stepNotes.join("\n\n");
 		} else {
-			const step = await runStep(1, H, refLabels);
+			const step = await runStep(1, H, usableRefLabels);
 			adopted = step.next;
 			adoptedProbe = step.probe;
 			composeSummaryNotes = step.composeNotes;
@@ -814,17 +1041,25 @@ export class Job {
 				return { entry: e, cited: cited.includes(e), containment, kept: !treesEqual(adopted, H) && ((provAdopted[e] ?? 0) >= REUSE_MIN || citedKept.includes(e)) };
 			})
 			.filter((u) => u.cited || u.containment >= REUSE_MIN);
-		const summary: TaskSummary = { ...base, adoptedChanged: !treesEqual(adopted, H), adopted, notes, provenance: provAdopted, used };
+		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
+		const finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
+		if (finalLabel === `${arm}final1` && (opts.write || keepWorkspace)) {
+			st("check", "running the merged fix once, to see it work as a whole");
+			await this.execute(task, adopted, finalLabel, { keepWorkspace });
+		}
+		const summary: TaskSummary = {
+			...base,
+			adoptedChanged: !treesEqual(adopted, H),
+			adopted,
+			notes,
+			provenance: provAdopted,
+			used,
+		};
+		writeJson(join(this.dir, scope, "final_label.json"), { finalLabel, refLabel: usableRefLabels[0] });
 		if (!opts.write) return summary; // frozen library: no reflection, no update
 
-		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
-		const finalLabel = treesEqual(adopted, H) ? "ref1" : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
-		if (finalLabel === `${arm}final1`) {
-			st("check", "running the merged fix once, to see it work as a whole");
-			await this.execute(task, adopted, finalLabel);
-		}
 		st("reflect", used.length ? `writing down lessons; re-checking ${used.length} reused entr${used.length === 1 ? "y" : "ies"}` : "writing down the lessons the runs support");
-		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used);
+		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used, usableRefLabels[0]);
 		if (lib) {
 			const at = new Date().toISOString();
 			for (const u of used) lib.recordUse(u.entry, { job: this.id, task: task.id, at, cited: u.cited, containment: u.containment, kept: u.kept });
@@ -847,6 +1082,93 @@ export class Job {
 		return summary;
 	}
 
+	/**
+	 * True Harness² per-task execution (arXiv:2610.14224v1 §2.2 + §2.3):
+	 * refines the execution harness FOR this task using inv+dom editors, probes,
+	 * composer, and the Experience Library, then returns the winning deliverable
+	 * workspace along with updated library state.
+	 */
+	async solveTask(
+		task: Task,
+		opts: { library?: Library | null; write?: boolean; arm?: string } = {},
+	): Promise<SolveResult> {
+		const tokBefore = this.totalTokens;
+		const arm = opts.arm ?? "";
+		const lib = opts.library === undefined ? this.lib : opts.library;
+		const write = opts.write ?? true;
+		const summary = await this.trainTask(task, {
+			library: lib,
+			write,
+			arm,
+			taskScoped: true,
+			keepWorkspace: true,
+		});
+		const scope = join("tasks", task.id, arm || "train");
+		const rec = readJson<{ finalLabel?: string; refLabel?: string }>(join(this.dir, scope, "final_label.json"), {});
+		const refLabel = rec.refLabel ?? `${arm}ref1`;
+		const finalLabel = rec.finalLabel ?? refLabel;
+		return {
+			summary,
+			finalLabel,
+			finalWorkspaceDir: this.runWorkspaceDir(task, finalLabel),
+			refLabel,
+			refMeta: this.readRunMeta(task, refLabel),
+			finalMeta: this.readRunMeta(task, finalLabel),
+			adopted: summary.adopted,
+			keepBase: !summary.adoptedChanged,
+			totalTokens: this.totalTokens - tokBefore,
+		};
+	}
+
+	/**
+	 * Fast zero-probe task-conditioned harness adaptation (Harness² Figure 7):
+	 * runs 1 bounded editor call reading THIS task + Experience Library (excluding `task.id`),
+	 * adapts matching skills/scripts/rules, then executes the task once.
+	 */
+	async adaptTask(
+		task: Task,
+		opts: { library?: Library | null; arm?: string } = {},
+	): Promise<AdaptResult> {
+		const tokBefore = this.totalTokens;
+		const H = this.d.owned;
+		const arm = opts.arm ?? "adapt_";
+		const lib = opts.library === undefined ? this.lib : opts.library;
+		const visible = (lib?.entries() ?? []).filter((x) => x !== task.id);
+		let adapted: Tree = H;
+		let notes = "KEEP_BASE -> library is empty";
+		if (visible.length > 0 && lib) {
+			const scope = join("tasks", task.id, `${arm}adapt`);
+			const edit = await this.editor(
+				scope,
+				"adapt",
+				prompt("adapt_task"),
+				async (ctx) => {
+					mkdirp(ctx);
+					writeText(join(ctx, "task.md"), task.prompt);
+					await task.sourceForEditors(join(ctx, "source"));
+					lib.exportTo(join(ctx, "library"), [task.id]);
+				},
+				H,
+				task.hiddenMarkers,
+				undefined,
+				{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: true, commonPrompt: "none" },
+			);
+			adapted = edit.tree;
+			notes = edit.notes;
+		}
+		const finalLabel = `${arm}run1`;
+		const finalMeta = await this.execute(task, adapted, finalLabel, { keepWorkspace: true });
+		return {
+			adapted,
+			notes,
+			finalLabel,
+			finalWorkspaceDir: this.runWorkspaceDir(task, finalLabel),
+			finalMeta,
+			keepBase: treesEqual(adapted, H),
+			totalTokens: this.totalTokens - tokBefore,
+		};
+	}
+
 	private async reflect(
 		task: Task,
 		cands: Array<{ id: string; r: EditResult; probe: string; probeLabels?: string[] }>,
@@ -855,6 +1177,7 @@ export class Job {
 		finalLabel: string,
 		lib: Library | null,
 		used: UsedEntry[],
+		primaryRefLabel = "ref1",
 	): Promise<{ experience: string | null; revisions: Record<string, string> }> {
 		const od = join(this.dir, "tasks", task.id, "edits", "reflect");
 		const resPath = join(od, "result.json");
@@ -871,9 +1194,9 @@ export class Job {
 			const rec = join(ws, "context", "record");
 			writeText(join(rec, "task.md"), task.prompt);
 			if (task.original) writeText(join(rec, "reference", "original-session.md"), task.original);
-			const ref = this.view(task, "ref1");
-			writeText(join(rec, "reference", "ref1.rollout.md"), ref.trajectory);
-			writeText(join(rec, "reference", "ref1.deliverable.diff"), ref.deliverable);
+			const ref = this.view(task, primaryRefLabel);
+			writeText(join(rec, "reference", `${primaryRefLabel}.rollout.md`), ref.trajectory);
+			writeText(join(rec, "reference", `${primaryRefLabel}.deliverable.diff`), ref.deliverable);
 			for (const c of cands) {
 				const labels = c.probeLabels?.length ? c.probeLabels : [c.probe];
 				const cd = join(rec, "candidates", c.id);

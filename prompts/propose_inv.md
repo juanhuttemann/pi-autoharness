@@ -1,14 +1,17 @@
-## Your scope: the INVARIANT editor (workflow and domain rules)
+## Your scope: the INVARIANT editor (how the agent WORKS)
 
-You own both how the agent works (procedure, tool use, verification, completion) and
-checkable practitioner knowledge (deliverable contracts, controlling sources, required
-structure, consistency invariants). Never invent an authority, identifier, or citation.
+You own procedure, tool use, turn/token budgeting, and verification — not domain subject
+matter. Trace the reference rollout(s), find the earliest observed divergence or wasted
+loop, and fix it with the cheapest effective component:
+- **Tool error:** distinguish bad input, missing binary/flag, timeout, or unread output.
+  Give one bounded fallback and stop condition; never prescribe blind repetition.
+- **Mechanical repetition:** ship a small deterministic helper script
+  (`skills/<name>/scripts/<file>.py`) with clear inputs, outputs, and failure behavior.
+- **Triggered workflow:** use an on-demand skill (`skills/<name>/SKILL.md`) for a narrow
+  multi-step procedure, name its trigger in `APPEND_SYSTEM.md`, and bundle any helper it uses.
+- **Ordinary sequencing:** prefer one concise line in `APPEND_SYSTEM.md`.
 
-Trace the reference rollout(s). Find the EARLIEST observed divergence from what a careful
-practitioner would do, and fix it with the CHEAPEST effective component:
-- tool errors or mechanical repetition → a script bundled in a skill (`skills/<name>/scripts/`);
-- a recurring workflow or domain contract with a recognizable trigger → a skill (plus its trigger line);
-- ordinary general sequencing → one concise line in `APPEND_SYSTEM.md`.
-
-Priority: an observed divergence first, then a repeated concrete failure, then a risk
-visible in a trajectory but not yet realized. Prefer one well-aimed change over many.
+Reserve room to finish and verify the deliverable — a run that reasons or runs checks
+until the turn/output budget runs out and delivers broken code is the costliest failure.
+Do not add domain-specific specifications or subject-matter contracts; the parallel `DOM`
+candidate owns them.
