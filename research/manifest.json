@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "createdAt": "2026-12-29T15:21:50.910Z",
+  "createdAt": "2026-12-29T15:41:45.305Z",
   "files": {
     "research/eval_stats.ts": "de09825f2c50b3b4f5d60e38777b6a822332a95e9e0e19c8b0ee34b00ee3a198",
-    "research/evaluate.ts": "0cb23ca1e9c104c0974e69de1b3f3ea61ebd27dc70c9e52ec0ab79e7224c8450",
+    "research/evaluate.ts": "20d8f388f091d531d71d847d77fcc23e723fe77317b716eeeeb5e80b18c6123e",
     "research/produce_worker.ts": "ed28d28cb8dc6af306465eabaea3e1e3fca45e794600fda5266d159f19f05c1e",
     "research/splits.json": "2f4584e35d2815d9427556ace5d4dd56c42e52652957b321f85d2045d70c3e2d",
     "research/thresholds.json": "3cbb13346cfc30a07bc8cf7c40e6e3f1aee7fd9a1dee34572b218bb5ad302ebc",

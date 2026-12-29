@@ -440,6 +440,14 @@ function isTransientOutage(reason: string): boolean {
 	return /\b(502|503|504|520|522|524|530|1033)\b|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|tunnel_error|bad_gateway/i.test(reason);
 }
 
+function isProduceOutage(rep: ProduceOut): boolean {
+	if (!rep.ok) return isTransientOutage(rep.error ?? "");
+	if (rep.funnel.tasksRun > 0 && rep.funnel.tasksSkipped >= rep.funnel.tasksRun && rep.learnTokens === 0) {
+		return rep.logs.some((l) => /model error|ZERO-SETTLE|unusable|502|503|504|530|1033/i.test(l));
+	}
+	return false;
+}
+
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 	if (ms <= 0 || signal.aborted) return Promise.resolve();
 	return new Promise((resolveSleep) => {
@@ -512,7 +520,7 @@ try {
 		const p = join(checkpointProduceDir, `${arm}_rep_${r}.json`);
 		if (!existsSync(p)) return null;
 		const rep = readJson<ProduceOut | null>(p, null);
-		return rep && rep.ok ? rep : null;
+		return rep && rep.ok && !isProduceOutage(rep) ? rep : null;
 	};
 	for (let r = 1; r <= replicates; r++) {
 		const resumedCand = loadCheckpointedRep("candidate", r);
@@ -556,7 +564,22 @@ try {
 			const jobSpec = produceQueue[idx];
 			const t0 = Date.now();
 			console.log(`[produce] ${jobSpec.arm} replicate ${jobSpec.r}/${replicates}`);
-			const rep = await produceReplicate(jobSpec.repo, jobSpec.arm, jobSpec.r, subConcurrency);
+			let rep!: ProduceOut;
+			for (let attempt = 0; attempt <= thresholds.maxRetries; attempt++) {
+				if (stopCtrl.signal.aborted) break;
+				rep = await produceReplicate(jobSpec.repo, jobSpec.arm, jobSpec.r, subConcurrency);
+				if (stopCtrl.signal.aborted) break;
+				if (!isProduceOutage(rep)) break;
+				if (attempt < thresholds.maxRetries) {
+					const waitSec = outageBackoffSec * (attempt + 1);
+					console.log(
+						`[produce] transient outage on ${jobSpec.arm} replicate ${jobSpec.r}/${replicates} (skipped=${rep.funnel.tasksSkipped}/${rep.funnel.tasksRun}, learn=${(rep.learnTokens / 1e6).toFixed(2)}M); backing off ${waitSec}s before retry ${attempt + 1}/${thresholds.maxRetries}`,
+					);
+					await sleepAbortable(waitSec * 1000, stopCtrl.signal);
+				} else if (rep.ok) {
+					rep = { ...rep, ok: false, error: `all ${rep.funnel.tasksRun} train tasks unusable due to transient provider/model outage` };
+				}
+			}
 			if (stopCtrl.signal.aborted) break;
 			if (jobSpec.arm === "candidate") candReps[jobSpec.r - 1] = rep;
 			else champReps[jobSpec.r - 1] = rep;
