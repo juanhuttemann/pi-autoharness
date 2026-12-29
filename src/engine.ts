@@ -1042,10 +1042,32 @@ export class Job {
 			})
 			.filter((u) => u.cited || u.containment >= REUSE_MIN);
 		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
-		const finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
+		let finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
 		if (finalLabel === `${arm}final1` && (opts.write || keepWorkspace)) {
 			st("check", "running the merged fix once, to see it work as a whole");
-			await this.execute(task, adopted, finalLabel, { keepWorkspace });
+			const finMeta = await this.execute(task, adopted, finalLabel, { keepWorkspace });
+			// F10 mechanical safeguard (zero grader access): if the newly merged final run crashed,
+			// was unusable, or hit a turn/output budget cap while a clean non-capped probe (or ref)
+			// already exists, fall back to the cleanest non-capped verified run.
+			if (!isUsableRun(finMeta) || finMeta.budgetExceeded) {
+				const cleanProbes = allCands
+					.flatMap((c) =>
+						c.probeLabels.map((lab) => ({ lab, tree: c.r.tree, meta: this.readRunMeta(task, lab) })),
+					)
+					.filter((x) => isUsableRun(x.meta) && !x.meta.budgetExceeded)
+					.sort((a, b) => a.meta.toolErrors - b.meta.toolErrors || (a.meta.turns ?? 999) - (b.meta.turns ?? 999));
+				const refMeta0 = this.readRunMeta(task, usableRefLabels[0]);
+				const cleanRef = isUsableRun(refMeta0) && !refMeta0.budgetExceeded ? { lab: usableRefLabels[0], tree: H, meta: refMeta0 } : null;
+				const fallback = cleanProbes[0] ?? cleanRef;
+				if (fallback) {
+					this.d.log(
+						`[${task.id}] F10 fallback: ${finalLabel} degraded (${finMeta.budgetExceeded ?? `rc=${finMeta.rc}`}); using clean ${fallback.lab} (${fallback.meta.turns ?? "?"}t, err=${fallback.meta.toolErrors})`,
+					);
+					adopted = fallback.tree;
+					finalLabel = fallback.lab;
+					writeJson(join(this.dir, scope, "adopted.json"), adopted);
+				}
+			}
 		}
 		const summary: TaskSummary = {
 			...base,

@@ -178,7 +178,9 @@ if (!existsSync(join(agentDir, "settings.json"))) {
 
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_AGENT_DIR = agentDir;
-process.env.XDG_CACHE_HOME = join(outDir, "cache");
+// Keep XDG_CACHE_HOME under /tmp so sandboxed graders (e.g. Go's GOCACHE under safeGrade)
+// inherit a writable cache path instead of a read-only outDir path.
+process.env.XDG_CACHE_HOME = "/tmp/pi-autotune-h2-cache";
 mkdirp(process.env.XDG_CACHE_HOME);
 
 const workerProv = worker.split("/")[0];

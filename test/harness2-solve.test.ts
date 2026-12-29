@@ -209,3 +209,130 @@ if (!isRpc) {
 		rmrf(root);
 	}
 });
+
+test("F10 mechanical safeguard falls back from a degraded merged final1 to the clean winning probe", async () => {
+	const root = join(tmpdir(), `pi-h2-f10-${Date.now()}`);
+	const agentDir = join(root, "agent");
+	const stateDir = join(agentDir, "pi-autotune");
+	const workDir = join(root, "work");
+	const fakePi = join(root, "fake-pi.mjs");
+	mkdirSync(stateDir, { recursive: true });
+	mkdirSync(workDir, { recursive: true });
+	writeFileSync(join(agentDir, "settings.json"), '{"packages":[]}\n');
+	writeFileSync(join(agentDir, "models.json"), '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","models":[{"id":"m"}]}}}\n');
+
+	writeFileSync(
+		fakePi,
+		`import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const isRpc = process.argv.includes("rpc");
+const cwd = process.cwd();
+const agent = process.env.PI_CODING_AGENT_DIR ?? "";
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const msgEnd = (text, calls = [], usage = { input: 100, output: 50, totalTokens: 150, cost: { total: 0 } }) => {
+  const content = calls.map((c, i) => ({ type: "toolCall", id: "c" + i, name: c.name, arguments: c.args }));
+  if (text) content.push({ type: "text", text });
+  emit({ type: "message_end", message: { role: "assistant", content, usage } });
+};
+
+function handle(prompt) {
+  if (prompt.includes("Your scope: the INVARIANT editor")) {
+    writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "# Clean Probe\\nUse clean script.\\n");
+    msgEnd("<notes>added clean probe</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (prompt.includes("Your scope: the DOMAIN editor")) {
+    msgEnd("<notes>KEEP_BASE -> nothing</notes>", []);
+  } else if (prompt.includes("Your role: COMPOSER")) {
+    // Emit a merged/modified harness that differs from inv1 so final1 runs
+    writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "# Merged Broken\\nUse clean script + extra bloat.\\n");
+    msgEnd("<notes>revised -> APPEND_SYSTEM.md -> merged</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (prompt.includes("EXPERIENCE REFLECTOR")) {
+    msgEnd("NO_EXPERIENCE", []);
+  } else {
+    const app = existsSync(join(agent, "APPEND_SYSTEM.md")) ? readFileSync(join(agent, "APPEND_SYSTEM.md"), "utf8") : "";
+    if (app.includes("Merged Broken")) {
+      // Simulate final1 hitting maxOutputTokens (budgetExceeded) with broken code
+      writeFileSync(join(cwd, "out.txt"), "BROKEN_FINAL\\n");
+      msgEnd("capped", [{ name: "write", args: { path: "out.txt" } }], { input: 100, output: 50000, totalTokens: 50100, cost: { total: 0 } });
+    } else if (app.includes("Clean Probe")) {
+      writeFileSync(join(cwd, "out.txt"), "CLEAN_PROBE\\n");
+      msgEnd("clean", [{ name: "write", args: { path: "out.txt" } }]);
+    } else {
+      writeFileSync(join(cwd, "out.txt"), "BASE_REF\\n");
+      msgEnd("base", [{ name: "write", args: { path: "out.txt" } }]);
+    }
+  }
+}
+
+if (!isRpc) {
+  handle(process.argv[process.argv.length - 1] ?? "");
+} else {
+  let buf = "";
+  process.stdin.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const cmd = JSON.parse(line);
+      if (cmd.type === "prompt") {
+        emit({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        handle(String(cmd.message ?? ""));
+        emit({ type: "agent_settled" });
+      }
+    }
+  });
+}
+`,
+	);
+
+	const limiter = new Limiter(() => 4);
+	await limiter.start();
+	try {
+		const job = new Job("h2-f10-test", {
+			paths: { agentDir, state: stateDir, work: workDir },
+			config: {
+				...DEFAULTS,
+				worker: "fake/m",
+				improver: "fake/m",
+				sandbox: false,
+				piCommand: [process.execPath, fakePi],
+				workerMaxOutputTokens: 1000,
+				workerTimeoutSec: 30,
+				editorTimeoutSec: 30,
+			},
+			worker: "fake/m",
+			improver: "fake/m",
+			limiter,
+			routes: [],
+			owned: {},
+			log: () => {},
+			signal: new AbortController().signal,
+		});
+		await job.init();
+		const task = {
+			id: "t-f10",
+			kind: "folder" as const,
+			fingerprint: () => "t-f10",
+			title: "f10 test",
+			prompt: "Write out.txt",
+			hiddenMarkers: [],
+			hiddenPaths: [],
+			prepareWorkspace: async (wsRoot: string) => {
+				mkdirSync(wsRoot, { recursive: true });
+				return wsRoot;
+			},
+			sourceForEditors: async (dst: string) => {
+				mkdirSync(dst, { recursive: true });
+			},
+			deliverable: async (wsRoot: string) => readFileSync(join(wsRoot, "out.txt"), "utf8"),
+			names: async () => [],
+		};
+		const solved = await job.solveTask(task, { library: null, write: false });
+		assert.equal(solved.finalLabel, "probe_inv1");
+		assert.equal(readFileSync(join(solved.finalWorkspaceDir, "out.txt"), "utf8"), "CLEAN_PROBE\n");
+	} finally {
+		await limiter.stop();
+		rmrf(root);
+	}
+});

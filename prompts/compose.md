@@ -29,6 +29,10 @@ Judge downside as heavily as upside:
 - Be selective: merge supported changes across `inv` and `dom` candidates, revise
   conflicting ones, adopt one candidate wholesale, or `KEEP_BASE`. Every decision must
   cite a concrete observation in the rollouts or deliverables, not a presumed gain.
+- If ONE candidate probe completed cleanly (no `budgetExceeded`, low errors) while another
+  hit `budgetExceeded`, copy the clean candidate's `harness/` files unchanged instead of
+  merging the budget-hitting candidate into it — adopting a verified clean probe directly
+  reuses its proven rollout without risking a broken merge.
 
 An extension is kept or dropped on whether it FIRED in its rollout: a call to its tool, a
 blocked or corrected call, a changed result, the agent sent back. If nothing in the rollout
