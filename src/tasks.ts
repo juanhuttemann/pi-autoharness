@@ -407,3 +407,103 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 		},
 	};
 }
+
+/** An ad-hoc prompt task over a captured workspace snapshot (used by /solve and /adapt). */
+export function promptTask(id: string, prompt: string, snap: SnapMeta, work: string): Task {
+	const sd = snapDir(work, snap.sessionId);
+	const git = async (args: string[]) => {
+		const r = await runProc("git", args, { timeoutMs: 120_000 });
+		if (r.code !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.trim()}`);
+		return r;
+	};
+	const prepare = async (dst: string): Promise<string> => {
+		rmrf(dst);
+		if (snap.kind === "git") {
+			await git(["clone", "--quiet", "--shared", "--no-checkout", snap.root!, dst]);
+			await git(["-C", dst, "checkout", "--quiet", "--detach", snap.head!]);
+			await git(["-C", dst, "remote", "remove", "origin"]);
+			const patch = join(sd, "uncommitted.patch");
+			if (existsSync(patch) && statSync(patch).size) await git(["-C", dst, "apply", "--binary", "--whitespace=nowarn", patch]);
+			if (existsSync(join(sd, "untracked"))) cpSync(join(sd, "untracked"), dst, { recursive: true });
+			return snap.sub ? join(dst, snap.sub) : dst;
+		}
+		cpSync(join(sd, "files"), dst, { recursive: true });
+		return dst;
+	};
+	return {
+		id,
+		kind: "session",
+		title: `${snap.cwd}: ${prompt.replace(/\s+/g, " ").slice(0, 80)}`,
+		prompt: prompt.trim(),
+		hiddenMarkers: [],
+		prepareWorkspace: prepare,
+		async sourceForEditors(dst) {
+			await prepare(dst);
+			rmrf(join(dst, ".git"));
+		},
+		async deliverable(root) {
+			if (snap.kind === "git") {
+				await runProc("git", ["-C", root, "add", "-A", "-N", "."], { timeoutMs: 60_000 });
+				const d = await runProc("git", ["-C", root, "diff", "--no-color", "--no-ext-diff", "--", ".", ...HEAVY_SPECS], { timeoutMs: 60_000 });
+				return d.stdout.trim() ? d.stdout : "(no changes)";
+			}
+			return treeDiff(textTree(join(sd, "files")), textTree(root)) || "(no changes)";
+		},
+		async names(touched) {
+			const names: string[] = [];
+			const base = snap.kind === "git" ? null : join(sd, "files");
+			for (const rel of touched) {
+				names.push(basename(rel));
+				const p = base ? join(base, rel) : join(snap.root!, rel);
+				if (!rel.startsWith("..") && existsSync(p) && statSync(p).isFile() && statSync(p).size < 1_000_000)
+					names.push(...definedNames(readFileSync(p, "utf8")));
+			}
+			return [...distinctiveNames(names)];
+		},
+		fingerprint() {
+			return sha256(`${snap.sessionId}\0${prompt}`);
+		},
+	};
+}
+
+/**
+ * Apply only non-heavy file additions, edits, and deletions between `baseDir` and `finalDir`
+ * onto `targetRoot` (never touching `.git/`, `node_modules/`, `.venv/`, etc.).
+ */
+export function applyWorkspaceChanges(
+	baseDir: string,
+	finalDir: string,
+	targetRoot: string,
+): { added: string[]; modified: string[]; removed: string[] } {
+	const skip = (rel: string) => HEAVY.test(rel);
+	const baseFiles = new Set(listFiles(baseDir, skip));
+	const finalFiles = new Set(listFiles(finalDir, skip));
+	const added: string[] = [];
+	const modified: string[] = [];
+	const removed: string[] = [];
+
+	for (const rel of [...finalFiles].sort()) {
+		const src = join(finalDir, rel);
+		const dst = join(targetRoot, rel);
+		if (!baseFiles.has(rel)) {
+			mkdirp(dirname(dst));
+			cpSync(src, dst);
+			added.push(rel);
+		} else {
+			const bBuf = readFileSync(join(baseDir, rel));
+			const fBuf = readFileSync(src);
+			if (!bBuf.equals(fBuf)) {
+				mkdirp(dirname(dst));
+				cpSync(src, dst);
+				modified.push(rel);
+			}
+		}
+	}
+	for (const rel of [...baseFiles].sort()) {
+		if (!finalFiles.has(rel)) {
+			rmrf(join(targetRoot, rel));
+			removed.push(rel);
+		}
+	}
+	return { added, modified, removed };
+}

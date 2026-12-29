@@ -1,9 +1,9 @@
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, getDocsPath, getExamplesPath } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { configHash } from "./agentdir.ts";
-import { type Args, parseArgs, USAGE } from "./args.ts";
+import { ADAPT_USAGE, type Args, parseArgs, parseSolveArgs, SOLVE_USAGE, USAGE } from "./args.ts";
 import { type Config, loadConfig, paths, saveConfig } from "./config.ts";
-import { Job, STAGES, type TaskSummary } from "./engine.ts";
+import { type AdaptResult, Job, type SolveResult, STAGES, type TaskSummary } from "./engine.ts";
 import { activeOverlay, install, undo } from "./install.ts";
 import { familiarModels, resolveModelId, searchModels, validateModelChoice } from "./pick.ts";
 import { type PickerState, rankModels, renderPicker, stepPickerInput } from "./picker.ts";
@@ -11,7 +11,7 @@ import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
 import { Limiter, looksLocal } from "./proxy.ts";
 import { captureStart, loadSnap, reconstructStart } from "./snapshot.ts";
-import { learnTask, loadFolderTasks, readSession, type Task } from "./tasks.ts";
+import { applyWorkspaceChanges, learnTask, loadFolderTasks, promptTask, readSession, type Task } from "./tasks.ts";
 import { type Tree, treeDiff, treesEqual } from "./tree.ts";
 import { rmrf, stamp, writeText } from "./util.ts";
 import { clock, type Progress, renderProgress } from "./widget.ts";
@@ -286,6 +286,288 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	async function resolveModels(ctx: ExtensionContext, p: ReturnType<typeof paths>, sessionModel?: string | null) {
+		const config = loadConfig(p);
+		const resolveRole = (m: string | undefined): string | undefined => {
+			if (!m) return undefined;
+			const model = resolveModelId(ctx.modelRegistry, m);
+			return model ? `${model.provider}/${model.id}` : m;
+		};
+		const worker0 = resolveRole(config.worker);
+		const improver0 = resolveRole(config.improver);
+		if (worker0) config.worker = worker0;
+		if (improver0) config.improver = improver0;
+		const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+		const worker = config.worker ?? sessionModel ?? current;
+		if (!worker) {
+			ctx.ui.notify("No model selected. Pick one with /model or /learn model first.", "error");
+			return null;
+		}
+		if (!config.improver) {
+			const pick = await pickModel(ctx, p.agentDir, `Improver model (studies the runs of ${worker})`);
+			if (!pick) return null;
+			config.improver = pick;
+		}
+		const cfgPath = join(p.state, "config.json");
+		const workerCheck = validateModelChoice(ctx.modelRegistry, worker, cfgPath);
+		if (!workerCheck.ok) {
+			ctx.ui.notify(workerCheck.message, "error");
+			return null;
+		}
+		const improverCheck = validateModelChoice(ctx.modelRegistry, config.improver, cfgPath);
+		if (!improverCheck.ok) {
+			ctx.ui.notify(improverCheck.message, "error");
+			return null;
+		}
+		if (config.worker) config.worker = workerCheck.qualified;
+		config.improver = improverCheck.qualified;
+
+		const routes: Array<{ provider: string; baseUrl: string }> = [];
+		for (const model of [workerCheck.model, improverCheck.model]) {
+			if (model.baseUrl && !routes.some((r) => r.provider === model.provider)) routes.push({ provider: model.provider, baseUrl: model.baseUrl });
+			if (config.concurrency[model.provider] === undefined) config.concurrency[model.provider] = !model.baseUrl || looksLocal(model.baseUrl) ? 1 : 4;
+		}
+		saveConfig(p, config);
+		return { config, workerModel: workerCheck.qualified, improver: improverCheck.qualified, routes };
+	}
+
+	pi.registerCommand("solve", {
+		description: "Run True Harness² test-time solver (propose -> probe -> compose + F10 safeguard) on this folder",
+		getArgumentCompletions: (prefix) => {
+			const items = ["--k", "--mode", "--probes", "--no-library", "--yes", "--help"].filter((x) => x.startsWith(prefix));
+			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
+		},
+		handler: async (raw, ctx) => {
+			ui = ctx;
+			if (!ctx.hasUI) {
+				console.error("/solve needs the interactive UI");
+				return;
+			}
+			let args;
+			try {
+				args = parseSolveArgs(raw, SOLVE_USAGE);
+			} catch (e) {
+				ctx.ui.notify(String((e as Error).message), "error");
+				return;
+			}
+			if (args.help || !args.prompt) return void ctx.ui.notify(SOLVE_USAGE, "info");
+			if (running) return void ctx.ui.notify('Another pi-autotune job is running. Cancel it first with "/learn stop".', "info");
+
+			const p = paths(getAgentDir());
+			const resolved = await resolveModels(ctx, p);
+			if (!resolved) return;
+			const { config, workerModel, improver, routes } = resolved;
+			const effectiveConfig: Config = {
+				...config,
+				...(args.k !== undefined ? { recursionK: args.k } : {}),
+				...(args.mode !== undefined ? { recursionMode: args.mode } : {}),
+				...(args.probes !== undefined ? { probes: args.probes } : {}),
+			};
+			const k = effectiveConfig.recursionK ?? 1;
+			const probes = effectiveConfig.probes ?? 1;
+			const jobId = `solve-${stamp()}`;
+			const abort = new AbortController();
+			const snap = await captureStart(p.work, jobId, ctx.cwd, { timeoutMs: 15_000 });
+			if (!snap) return void ctx.ui.notify("Could not snapshot this folder within the time limit.", "error");
+			const task = promptTask(jobId, args.prompt, snap, p.work);
+			const targetRoot = snap.kind === "git" ? snap.root! : snap.cwd;
+
+			running = { job: jobId, abort };
+			ctx.ui.notify(
+				[
+					`Solving in the background with True Harness² (k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes}, library=${args.noLibrary ? "off" : "on"}).`,
+					`Worker: ${workerModel} · Improver: ${improver}`,
+					'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
+				].join("\n"),
+				"info",
+			);
+			void runSolveOrAdapt({
+				mode: "solve",
+				jobId,
+				p,
+				config: effectiveConfig,
+				worker: workerModel,
+				improver,
+				routes,
+				task,
+				targetRoot,
+				noLibrary: !!args.noLibrary,
+				abort,
+			}).finally(() => {
+				running = undefined;
+				unmountWidget();
+			});
+		},
+	});
+
+	pi.registerCommand("adapt", {
+		description: "Fast Figure 7 task-conditioned adaptation: pick matching library skills/scripts and run once",
+		getArgumentCompletions: (prefix) => {
+			const items = ["--yes", "--help"].filter((x) => x.startsWith(prefix));
+			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
+		},
+		handler: async (raw, ctx) => {
+			ui = ctx;
+			if (!ctx.hasUI) {
+				console.error("/adapt needs the interactive UI");
+				return;
+			}
+			let args;
+			try {
+				args = parseSolveArgs(raw, ADAPT_USAGE);
+			} catch (e) {
+				ctx.ui.notify(String((e as Error).message), "error");
+				return;
+			}
+			if (args.help || !args.prompt) return void ctx.ui.notify(ADAPT_USAGE, "info");
+			if (running) return void ctx.ui.notify('Another pi-autotune job is running. Cancel it first with "/learn stop".', "info");
+
+			const p = paths(getAgentDir());
+			const libCount = new Library(join(p.state, "library")).entries().length;
+			if (!libCount) {
+				return void ctx.ui.notify(
+					'Your Experience Library is empty. Run "/learn" after a session or "/solve <prompt>" first to populate it.',
+					"info",
+				);
+			}
+			const resolved = await resolveModels(ctx, p);
+			if (!resolved) return;
+			const { config, workerModel, improver, routes } = resolved;
+			const jobId = `adapt-${stamp()}`;
+			const abort = new AbortController();
+			const snap = await captureStart(p.work, jobId, ctx.cwd, { timeoutMs: 15_000 });
+			if (!snap) return void ctx.ui.notify("Could not snapshot this folder within the time limit.", "error");
+			const task = promptTask(jobId, args.prompt, snap, p.work);
+			const targetRoot = snap.kind === "git" ? snap.root! : snap.cwd;
+
+			running = { job: jobId, abort };
+			ctx.ui.notify(
+				[
+					`Adapting from ${libCount} Experience Library entr${libCount === 1 ? "y" : "ies"} (1 fast editor call + 1 worker run).`,
+					`Worker: ${workerModel} · Improver: ${improver}`,
+					'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
+				].join("\n"),
+				"info",
+			);
+			void runSolveOrAdapt({
+				mode: "adapt",
+				jobId,
+				p,
+				config,
+				worker: workerModel,
+				improver,
+				routes,
+				task,
+				targetRoot,
+				noLibrary: false,
+				abort,
+			}).finally(() => {
+				running = undefined;
+				unmountWidget();
+			});
+		},
+	});
+
+	async function runSolveOrAdapt(o: {
+		mode: "solve" | "adapt";
+		jobId: string;
+		p: ReturnType<typeof paths>;
+		config: Config;
+		worker: string;
+		improver: string;
+		routes: Array<{ provider: string; baseUrl: string }>;
+		task: Task;
+		targetRoot: string;
+		noLibrary: boolean;
+		abort: AbortController;
+	}): Promise<void> {
+		const limiter = new Limiter((prov) => o.config.concurrency[prov] ?? 1);
+		const owned: Tree = activeOverlay(o.p);
+		const job = new Job(o.jobId, {
+			paths: o.p,
+			config: o.config,
+			worker: o.worker,
+			improver: o.improver,
+			limiter,
+			routes: o.routes,
+			owned,
+			piReference: { docs: getDocsPath(), examples: getExamplesPath() },
+			signal: o.abort.signal,
+			log: () => show(),
+			stage: (s, detail) => {
+				if (s !== prog.stage) prog.stageStarted = Date.now();
+				prog.stage = s;
+				prog.detail = detail;
+				show();
+			},
+		});
+		Object.assign(prog, {
+			task: o.mode === "solve" ? "solve" : "adapt",
+			taskNo: 1,
+			tasks: 1,
+			steps: o.mode === "solve" ? STAGES.filter((st) => st !== "merge" && st !== "verify") : ["propose", "check"],
+			stage: o.mode === "solve" ? "reference" : "propose",
+			detail: o.mode === "solve" ? "running base execution" : "selecting matching library skills/scripts",
+			started: Date.now(),
+			stageStarted: Date.now(),
+			state: "running",
+		});
+		mountWidget();
+		ticker = setInterval(() => show(), 1000);
+		ticker.unref?.();
+		try {
+			await limiter.start();
+			show();
+			await job.init();
+			const baseSnapshotDir = join(job.dir, "base_workspace");
+			await o.task.prepareWorkspace(baseSnapshotDir);
+
+			let finalWs = "";
+			let report = "";
+			if (o.mode === "solve") {
+				const res: SolveResult = await job.solveTask(o.task, {
+					library: o.noLibrary ? null : undefined,
+					write: !o.noLibrary,
+				});
+				finalWs = res.finalWorkspaceDir;
+				const diff = await o.task.deliverable(finalWs);
+				report = buildSolveReport(o, job, res, diff);
+			} else {
+				const res: AdaptResult = await job.adaptTask(o.task);
+				finalWs = res.finalWorkspaceDir;
+				const diff = await o.task.deliverable(finalWs);
+				report = buildAdaptReport(o, job, res, diff);
+			}
+
+			const reportPath = join(o.p.state, "reports", `${o.jobId}.md`);
+			writeText(reportPath, report);
+			pi.sendMessage({ customType: "pi-autotune-report", content: report, display: true, details: { reportPath } });
+
+			prog.state = "waiting";
+			prog.detail = "ready: review the diff above and answer below";
+			show();
+			const yes = await ui?.ui.confirm(
+				`Apply /${o.mode} changes to ${o.targetRoot}?`,
+				"Review the unified diff in the report above before applying.",
+			);
+			if (yes) {
+				const ch = applyWorkspaceChanges(baseSnapshotDir, finalWs, o.targetRoot);
+				const summary = `${ch.added.length} added, ${ch.modified.length} modified, ${ch.removed.length} removed`;
+				say(`Applied /${o.mode} changes (${summary}).`);
+			} else {
+				say(`Not applied. Winning workspace remains at ${finalWs}.`);
+			}
+		} catch (e) {
+			say(o.abort.signal.aborted ? `/${o.mode} stopped. Your folder was not modified.` : `/${o.mode} failed: ${(e as Error).message}`, o.abort.signal.aborted ? "info" : "error");
+			job.ledger({ stage: `${o.mode}-error`, error: String(e) });
+		} finally {
+			if (ticker) clearInterval(ticker);
+			ticker = undefined;
+			await limiter.stop();
+			rmrf(join(job.dir, "scratch"));
+		}
+	}
+
 	async function runJob(o: {
 		jobId: string;
 		p: ReturnType<typeof paths>;
@@ -448,6 +730,70 @@ function summarize(a: Tree, b: Tree): string {
 		lines.push(`${a[rel] === undefined ? "+ add   " : b[rel] === undefined ? "- remove" : "~ change"} ${rel}`);
 	}
 	return lines.join("\n");
+}
+
+function buildSolveReport(
+	o: { jobId: string; worker: string; improver: string; targetRoot: string },
+	job: Job,
+	res: SolveResult,
+	diff: string,
+): string {
+	const files = Object.keys(res.adopted).sort();
+	const out = [
+		`# /solve report (${o.jobId})`,
+		"",
+		`Worker: \`${o.worker}\` · Improver: \`${o.improver}\` · Target: \`${o.targetRoot}\``,
+		"",
+		"## Harness² execution summary",
+		"",
+		`- **Base run (\`${res.refLabel}\`):** rc=${res.refMeta.rc}, ${res.refMeta.turns ?? "?"} turns, ${res.refMeta.toolCalls} tool calls, ${res.refMeta.toolErrors} tool errors${res.refMeta.budgetExceeded ? `, budgetExceeded=${res.refMeta.budgetExceeded}` : ""}`,
+		`- **Winning run (\`${res.finalLabel}\`):** rc=${res.finalMeta.rc}, ${res.finalMeta.turns ?? "?"} turns, ${res.finalMeta.toolCalls} tool calls, ${res.finalMeta.toolErrors} tool errors${res.finalMeta.budgetExceeded ? `, budgetExceeded=${res.finalMeta.budgetExceeded}` : ""}`,
+		`- **Adopted task harness:** ${res.keepBase ? "kept base harness (`KEEP_BASE`)" : files.map((f) => `\`${f}\``).join(", ")}`,
+		`- **Experience Library:** ${res.summary.library ? "added new entry" : "no new entry"} (${job.lib.entries().length} active total)`,
+		`- **Total tokens:** ${(res.totalTokens / 1e6).toFixed(2)}M · Cost: $${(job.workerCost + job.editorCost).toFixed(4)}`,
+		"",
+		"## Deliverable diff",
+		"",
+		"```diff",
+		diff.slice(0, 12_000),
+		"```",
+		"",
+		`- Winning workspace: \`${res.finalWorkspaceDir}\``,
+	];
+	return `${out.join("\n")}\n`;
+}
+
+function buildAdaptReport(
+	o: { jobId: string; worker: string; improver: string; targetRoot: string },
+	job: Job,
+	res: AdaptResult,
+	diff: string,
+): string {
+	const files = Object.keys(res.adapted).sort();
+	const out = [
+		`# /adapt report (${o.jobId})`,
+		"",
+		`Worker: \`${o.worker}\` · Improver: \`${o.improver}\` · Target: \`${o.targetRoot}\``,
+		"",
+		"## Fast library adaptation summary",
+		"",
+		`- **Adapted task harness:** ${res.keepBase ? "kept base harness (`KEEP_BASE`)" : files.map((f) => `\`${f}\``).join(", ")}`,
+		`- **Run (\`${res.finalLabel}\`):** rc=${res.finalMeta.rc}, ${res.finalMeta.turns ?? "?"} turns, ${res.finalMeta.toolCalls} tool calls, ${res.finalMeta.toolErrors} tool errors${res.finalMeta.budgetExceeded ? `, budgetExceeded=${res.finalMeta.budgetExceeded}` : ""}`,
+		`- **Total tokens:** ${(res.totalTokens / 1e6).toFixed(2)}M · Cost: $${(job.workerCost + job.editorCost).toFixed(4)}`,
+		"",
+		"## Adapter notes",
+		"",
+		res.notes || "_none_",
+		"",
+		"## Deliverable diff",
+		"",
+		"```diff",
+		diff.slice(0, 12_000),
+		"```",
+		"",
+		`- Winning workspace: \`${res.finalWorkspaceDir}\``,
+	];
+	return `${out.join("\n")}\n`;
 }
 
 function buildReport(
