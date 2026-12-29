@@ -216,7 +216,7 @@ const job = new Job("h2-poc", {
 	limiter,
 	routes: [],
 	owned: {},
-	hiddenPaths: [join(REPO_ROOT, "review"), join(REPO_ROOT, "research"), cpDir],
+	hiddenPaths: [REPO_ROOT, cpDir],
 	roBindPaths: [join(REPO_ROOT, "node_modules"), piCmd[0]],
 	log: (line) => console.log(`[h2] ${line}`),
 	signal: stopCtrl.signal,

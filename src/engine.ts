@@ -128,7 +128,7 @@ export interface AdaptResult {
 }
 
 export function isUsableRun(r: RunMeta): boolean {
-	return r.rc !== "timeout" && r.rc !== null && !r.modelErrors.length && r.toolCalls > 0 && !r.zeroSettle;
+	return r.rc !== "timeout" && r.rc !== null && !r.modelErrors.length && !r.leaks.length && r.toolCalls > 0 && !r.zeroSettle;
 }
 
 export interface RunSummaryEntry {
