@@ -1,6 +1,6 @@
 {
   "name": "pi-autotune",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "/learn for Pi: replays a finished session in the background and proposes a better Pi harness (prompt additions, skills, scripts, templates, settings, extensions) using the Harness² method.",
   "type": "module",
   "keywords": [

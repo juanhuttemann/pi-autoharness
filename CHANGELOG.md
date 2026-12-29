@@ -6,17 +6,20 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-29
+
 ### Added
 - Added `--checkpoint-dir` resume support and `--outage-backoff-sec` transient `502`/`530` retry backoff to `research/evaluate.ts` so interrupted evaluations resume from completed training replicates and valid scoring cells instead of restarting from scratch.
+
+### Changed
+- Simplified `/learn`'s proposal stage from three editors (`inv`, `dom`, `mech`) to a single unified, bounded editor (`SCOPES = ["inv"]`, `EDITOR_MAX_TURNS = 15`, `EDITOR_MAX_TOKENS = 1_000_000`, `commitNudge.afterCalls = 8`), trimmed dead extension instructions from `prompts/editor_common.md`, and skipped copying `context/pi/` extension docs when no extensions are present — cutting `/learn` token usage by ~60% and eliminating training budget burnouts across `study-v1` and `study-v2`.
+- Improved the `/learn model` interactive picker to decode Kitty CSI-u keys and bracketed pastes, check typed filter text before keybindings, display the user's active Pi keybindings, and check provider sign-in (`hasConfiguredAuth`) for both worker (including session-model mode) and improver before starting a job.
+- Fixed active-model resolution when a model ID itself contains a slash (e.g. OpenRouter or custom gateways) so the provider prefix is preserved.
+- Removed hardcoded personal inference-provider defaults from benchmark and driver scripts (`review/bench.ts`, `review/drive-learn.mjs`, `review/unattended.ts`), reading `--model`, `PI_AUTOTUNE_MODEL`, or the user's configured Pi model instead.
 
 ### Fixed
 - Added `--unshare-pid` to the Linux `bubblewrap` sandbox (`src/sandbox.ts`) so detached/new-process-group grandchildren (such as runaway scripts spawned by shell commands) are automatically reaped by the kernel when a sandboxed run exits or aborts.
 - Resolved symlinked default `pi` binary paths via `realpathSync` in `research/evaluate.ts` so symlinked frozen worktrees do not break inside `bwrap`.
-
-### Changed
-- Improved the `/learn model` interactive picker to decode Kitty CSI-u keys and bracketed pastes, check typed filter text before keybindings, display the user's active Pi keybindings, and check provider sign-in (`hasConfiguredAuth`) for both worker (including session-model mode) and improver before starting a job.
-- Fixed active-model resolution when a model ID itself contains a slash (e.g. OpenRouter or custom gateways) so the provider prefix is preserved.
-- Removed hardcoded personal inference-provider defaults from benchmark and driver scripts (`review/bench.ts`, `review/drive-learn.mjs`, `review/unattended.ts`), reading `--model`, `PI_AUTOTUNE_MODEL`, or the user's configured Pi model instead.
 
 ## [0.1.1] - 2026-12-26
 
