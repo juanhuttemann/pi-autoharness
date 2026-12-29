@@ -217,3 +217,69 @@ test("read-only frozen task workspace (chmod a-w): copied scratch workspace stay
 		rmrf(root);
 	}
 });
+
+test("evaluator checkpoint resume: skips completed produce replicates and valid cells, rejects mismatched runs", async () => {
+	const { readdirSync, rmSync } = await import("node:fs");
+	const ledger = mkdtempSync(join(tmpdir(), "pi-autotune-cp-ledger-"));
+	const fakeAgent = mkdtempSync(join(tmpdir(), "pi-autotune-cp-agent-"));
+	const ckpt = mkdtempSync(join(tmpdir(), "pi-autotune-cp-dir-"));
+	try {
+		writeFileSync(join(fakeAgent, "settings.json"), '{"packages":[]}\n');
+		const baseArgs = [
+			"--import",
+			"jiti/register",
+			join(REPO, "research", "evaluate.ts"),
+			"--candidate",
+			REPO,
+			"--champion",
+			REPO,
+			"--worker",
+			"mock/worker",
+			"--improver",
+			"mock/improver",
+			"--pi",
+			`${process.execPath} ${FAKE_PI}`,
+			"--tier",
+			"core",
+			"--replicates",
+			"1",
+			"--runs-per-task",
+			"1",
+			"--empty-champion",
+			"--skip-hash-check",
+			"--outage-backoff-sec",
+			"0",
+			"--checkpoint-dir",
+			ckpt,
+			"--source-agent-dir",
+			fakeAgent,
+			"--ledger",
+			ledger,
+		];
+		// 1. First run populates produce + cell checkpoints.
+		const r1 = await runProc(process.execPath, baseArgs, { cwd: REPO, timeoutMs: 120_000 });
+		assert.equal(r1.code, 0, `first checkpointed run failed:\n${r1.stdout}\n${r1.stderr}`);
+		assert.ok(existsSync(join(ckpt, "produce", "candidate_rep_1.json")), "candidate produce checkpoint saved");
+		const cellFiles = readdirSync(join(ckpt, "cells")).filter((f) => f.endsWith(".json"));
+		assert.ok(cellFiles.length >= 2, `expected saved cell checkpoints, got ${cellFiles.length}`);
+
+		// 2. Delete one cell to simulate interruption near the end, then resume.
+		rmSync(join(ckpt, "cells", cellFiles[0]));
+		const r2 = await runProc(process.execPath, baseArgs, { cwd: REPO, timeoutMs: 120_000 });
+		assert.equal(r2.code, 0, `resumed run failed:\n${r2.stdout}\n${r2.stderr}`);
+		assert.match(r2.stdout, /\[produce\] resumed candidate replicate 1\/1 from checkpoint/);
+		assert.match(r2.stdout, new RegExp(`\\[score\\] resumed ${cellFiles.length - 1}/${cellFiles.length} valid cells from checkpoint`));
+		assert.match(r2.stdout, /\[score\] starting 1 cells/);
+		assert.match(r2.stdout, /status:\s+ok/);
+
+		// 3. Mismatched tier against an existing checkpoint dir must fail fast.
+		const badArgs = baseArgs.map((a) => (a === "core" ? "screen" : a));
+		const r3 = await runProc(process.execPath, badArgs, { cwd: REPO, timeoutMs: 30_000 });
+		assert.notEqual(r3.code, 0, "mismatched checkpoint metadata must be rejected");
+		assert.match(r3.stderr, /checkpoint mismatch/);
+	} finally {
+		rmrf(ledger);
+		rmrf(fakeAgent);
+		rmrf(ckpt);
+	}
+});

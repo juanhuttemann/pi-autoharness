@@ -6,8 +6,12 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 
 ## [Unreleased]
 
+### Added
+- Added `--checkpoint-dir` resume support and `--outage-backoff-sec` transient `502`/`530` retry backoff to `research/evaluate.ts` so interrupted evaluations resume from completed training replicates and valid scoring cells instead of restarting from scratch.
+
 ### Fixed
 - Added `--unshare-pid` to the Linux `bubblewrap` sandbox (`src/sandbox.ts`) so detached/new-process-group grandchildren (such as runaway scripts spawned by shell commands) are automatically reaped by the kernel when a sandboxed run exits or aborts.
+- Resolved symlinked default `pi` binary paths via `realpathSync` in `research/evaluate.ts` so symlinked frozen worktrees do not break inside `bwrap`.
 
 ### Changed
 - Improved the `/learn model` interactive picker to decode Kitty CSI-u keys and bracketed pastes, check typed filter text before keybindings, display the user's active Pi keybindings, and check provider sign-in (`hasConfiguredAuth`) for both worker (including session-model mode) and improver before starting a job.

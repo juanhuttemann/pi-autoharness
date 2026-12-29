@@ -11,7 +11,7 @@
 //     --worker <provider/model> --improver <provider/model> \
 //     --tier screen|confirm|core|sealed [options]
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -127,7 +127,12 @@ const candidateDir = resolve(opt("--candidate") ?? EVAL_ROOT);
 const championDir = resolve(opt("--champion") ?? EVAL_ROOT);
 const worker = opt("--worker") ?? process.env.PI_AUTOTUNE_WORKER ?? "";
 const improver = opt("--improver") ?? process.env.PI_AUTOTUNE_IMPROVER ?? worker;
-const piCmdStr = opt("--pi") ?? process.env.PI_CMD ?? (existsSync(join(EVAL_ROOT, "node_modules", ".bin", "pi")) ? join(EVAL_ROOT, "node_modules", ".bin", "pi") : "pi");
+const piCmdStr =
+	opt("--pi") ??
+	process.env.PI_CMD ??
+	(existsSync(join(EVAL_ROOT, "node_modules", ".bin", "pi"))
+		? realpathSync(join(EVAL_ROOT, "node_modules", ".bin", "pi"))
+		: "pi");
 const piCmd = piCmdStr.split(" ").filter(Boolean);
 const concurrency = Math.max(1, Number(opt("--concurrency", "4")));
 const ledgerDir = resolve(opt("--ledger") ?? join(tmpdir(), "pi-autotune-ledger"));
@@ -136,6 +141,8 @@ const description = opt("--description", "") ?? "";
 const emptyChampion = flag("--empty-champion");
 const championOverlaysDir = opt("--champion-overlays");
 const saveOverlaysDir = opt("--save-overlays");
+const checkpointDir = opt("--checkpoint-dir") ? resolve(opt("--checkpoint-dir")!) : undefined;
+const outageBackoffSec = Math.max(0, Number(opt("--outage-backoff-sec", "60")));
 const dumpJsonPath = opt("--dump-json");
 const sealedPath = opt("--sealed");
 const skipHashCheck = flag("--skip-hash-check");
@@ -230,6 +237,7 @@ const hiddenAll = [
 	candidateDir,
 	championDir,
 	ledgerDir,
+	...(checkpointDir ? [checkpointDir] : []),
 	...(sealedPath ? [resolve(sealedPath)] : []),
 ];
 const piCmdPaths = piCmd.filter((tok) => existsSync(tok));
@@ -421,6 +429,73 @@ const candCommit = gitShort(candidateDir);
 const champCommit = emptyChampion ? "empty" : gitShort(championDir);
 const netLoc = computeNetLoc(championDir, candidateDir);
 
+function atomicWriteJson(filePath: string, data: unknown): void {
+	mkdirp(dirname(filePath));
+	const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+	renameSync(tmp, filePath);
+}
+
+function isTransientOutage(reason: string): boolean {
+	return /\b(502|503|504|520|522|524|530|1033)\b|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|tunnel_error|bad_gateway/i.test(reason);
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+	if (ms <= 0 || signal.aborted) return Promise.resolve();
+	return new Promise((resolveSleep) => {
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolveSleep();
+		}, ms);
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolveSleep();
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+// Validate or initialize checkpoint metadata so resume never mixes mismatched runs.
+interface CheckpointMeta {
+	tier: string;
+	candCommit: string;
+	champCommit: string;
+	worker: string;
+	improver: string;
+	replicates: number;
+	runsPerTask: number;
+	emptyChampion: boolean;
+}
+const checkpointProduceDir = checkpointDir ? join(checkpointDir, "produce") : undefined;
+const checkpointCellsDir = checkpointDir ? join(checkpointDir, "cells") : undefined;
+if (checkpointDir) {
+	mkdirp(checkpointProduceDir!);
+	mkdirp(checkpointCellsDir!);
+	const metaPath = join(checkpointDir, "meta.json");
+	const expected: CheckpointMeta = {
+		tier,
+		candCommit,
+		champCommit,
+		worker,
+		improver,
+		replicates,
+		runsPerTask,
+		emptyChampion,
+	};
+	if (existsSync(metaPath)) {
+		const prev = readJson<Partial<CheckpointMeta>>(metaPath, {});
+		const diffs = (Object.keys(expected) as Array<keyof CheckpointMeta>).filter((k) => prev[k] !== expected[k]);
+		if (diffs.length) {
+			console.error(
+				`evaluate: checkpoint mismatch in ${checkpointDir} (${diffs.map((k) => `${k}: ${String(prev[k])} != ${String(expected[k])}`).join(", ")}); use a fresh --checkpoint-dir`,
+			);
+			process.exit(2);
+		}
+	} else {
+		atomicWriteJson(metaPath, expected);
+	}
+}
+
 try {
 	// -------------------------------------------------- Stage 1: Produce overlays
 	if (saveOverlaysDir) mkdirp(saveOverlaysDir);
@@ -432,8 +507,22 @@ try {
 		repo: string;
 	}
 	const produceQueue: ProduceJob[] = [];
+	const loadCheckpointedRep = (arm: "candidate" | "champion", r: number): ProduceOut | null => {
+		if (!checkpointProduceDir) return null;
+		const p = join(checkpointProduceDir, `${arm}_rep_${r}.json`);
+		if (!existsSync(p)) return null;
+		const rep = readJson<ProduceOut | null>(p, null);
+		return rep && rep.ok ? rep : null;
+	};
 	for (let r = 1; r <= replicates; r++) {
-		produceQueue.push({ arm: "candidate", r, repo: candidateDir });
+		const resumedCand = loadCheckpointedRep("candidate", r);
+		if (resumedCand) {
+			candReps[r - 1] = resumedCand;
+			console.log(`[produce] resumed candidate replicate ${r}/${replicates} from checkpoint`);
+			if (saveOverlaysDir) writeFileSync(join(saveOverlaysDir, `cand_rep_${r}.json`), `${JSON.stringify(resumedCand, null, 2)}\n`);
+		} else {
+			produceQueue.push({ arm: "candidate", r, repo: candidateDir });
+		}
 		if (emptyChampion) {
 			champReps[r - 1] = emptyProduce();
 			if (saveOverlaysDir) {
@@ -445,7 +534,14 @@ try {
 				writeFileSync(join(saveOverlaysDir, `champ_rep_${r}.json`), `${JSON.stringify(champReps[r - 1], null, 2)}\n`);
 			}
 		} else {
-			produceQueue.push({ arm: "champion", r, repo: championDir });
+			const resumedChamp = loadCheckpointedRep("champion", r);
+			if (resumedChamp) {
+				champReps[r - 1] = resumedChamp;
+				console.log(`[produce] resumed champion replicate ${r}/${replicates} from checkpoint`);
+				if (saveOverlaysDir) writeFileSync(join(saveOverlaysDir, `champ_rep_${r}.json`), `${JSON.stringify(resumedChamp, null, 2)}\n`);
+			} else {
+				produceQueue.push({ arm: "champion", r, repo: championDir });
+			}
 		}
 	}
 	// Run up to 2 independent produce replicates in parallel when concurrency >= 2,
@@ -467,6 +563,9 @@ try {
 			console.log(
 				`[produce] ${jobSpec.arm} replicate ${jobSpec.r}/${replicates} done in ${((Date.now() - t0) / 1000).toFixed(1)}s (ok=${rep.ok}, keepBase=${rep.keepBase}, learn=${(rep.learnTokens / 1e6).toFixed(2)}M, tasks=${rep.funnel.tasksRun}, lib=${rep.funnel.libraryAdded}, budgetHit=${rep.funnel.budgetHit})`,
 			);
+			if (rep.ok && checkpointProduceDir) {
+				atomicWriteJson(join(checkpointProduceDir, `${jobSpec.arm}_rep_${jobSpec.r}.json`), rep);
+			}
 			if (saveOverlaysDir) {
 				const prefix = jobSpec.arm === "candidate" ? "cand" : "champ";
 				writeFileSync(join(saveOverlaysDir, `${prefix}_rep_${jobSpec.r}.json`), `${JSON.stringify(rep, null, 2)}\n`);
@@ -664,12 +763,32 @@ try {
 
 	const cells: ScoredCell[] = [];
 	const tScore = Date.now();
-	console.log(`[score] starting ${queue.length} cells across ${evalTasks.length} tasks (replicates=${replicates}, runsPerTask=${runsPerTask})`);
+	const cellCheckpointPath = (item: { arm: "candidate" | "champion"; rep: number; taskIdx: number; run: number }) =>
+		checkpointCellsDir ? join(checkpointCellsDir, `${item.arm}_r${item.rep + 1}_t${item.taskIdx}_run${item.run}.json`) : null;
+	const pendingQueue: typeof queue = [];
+	let resumedCells = 0;
+	for (const item of queue) {
+		const cp = cellCheckpointPath(item);
+		if (cp && existsSync(cp)) {
+			const cached = readJson<ScoredCell | null>(cp, null);
+			if (cached && cached.valid && cached.taskId === item.task.id && cached.arm === item.arm && cached.rep === item.rep && cached.run === item.run) {
+				cells.push(cached);
+				resumedCells++;
+				continue;
+			}
+		}
+		pendingQueue.push(item);
+	}
+	if (resumedCells > 0) {
+		console.log(`[score] resumed ${resumedCells}/${queue.length} valid cells from checkpoint`);
+	}
+	console.log(`[score] starting ${pendingQueue.length} cells (${queue.length} total) across ${evalTasks.length} tasks (replicates=${replicates}, runsPerTask=${runsPerTask})`);
 	try {
 		await Promise.all(
-			queue.map(async (item) => {
+			pendingQueue.map(async (item) => {
+				if (stopCtrl.signal.aborted) return;
 				if (brokenOverlay.has(`${item.arm}:${item.rep}`)) {
-					cells.push({
+					const brokenCell: ScoredCell = {
 						arm: item.arm,
 						rep: item.rep,
 						taskIdx: item.taskIdx,
@@ -686,13 +805,18 @@ try {
 						budgetExceeded: null,
 						invalidReason: null,
 						cost: 0,
-					});
+					};
+					cells.push(brokenCell);
+					const cp = cellCheckpointPath(item);
+					if (cp) atomicWriteJson(cp, brokenCell);
 					return;
 				}
 				let bestCell: ScoredCell | null = null;
 				for (let attempt = 0; attempt <= thresholds.maxRetries; attempt++) {
+					if (stopCtrl.signal.aborted) return;
 					const label = `${item.arm}_r${item.rep + 1}_run${item.run}_a${attempt}`;
 					const meta: RunMeta = await scoreJob.execute(item.task, item.overlay, label);
+					if (stopCtrl.signal.aborted) return;
 					const g = scoreJob.grade(item.task, label);
 					const nonAbortModelErrors = meta.budgetExceeded
 						? meta.modelErrors.filter((e) => !/abort/i.test(e))
@@ -732,8 +856,18 @@ try {
 					};
 					if (!invalid) break;
 					console.log(`[score] retrying invalid run ${item.task.id} ${label} (attempt ${attempt + 1}/${thresholds.maxRetries}; ${invalidReason})`);
+					if (attempt < thresholds.maxRetries && outageBackoffSec > 0 && invalidReason && isTransientOutage(invalidReason)) {
+						const waitSec = outageBackoffSec * (attempt + 1);
+						console.log(`[score] transient outage on ${item.task.id} ${label}; backing off ${waitSec}s before retry ${attempt + 1}/${thresholds.maxRetries}`);
+						await sleepAbortable(waitSec * 1000, stopCtrl.signal);
+					}
 				}
-				cells.push(bestCell!);
+				if (stopCtrl.signal.aborted || !bestCell) return;
+				cells.push(bestCell);
+				if (bestCell.valid) {
+					const cp = cellCheckpointPath(item);
+					if (cp) atomicWriteJson(cp, bestCell);
+				}
 				if (cells.length % 10 === 0 || cells.length === queue.length) {
 					console.log(`[score] completed ${cells.length}/${queue.length} cells in ${((Date.now() - tScore) / 1000).toFixed(1)}s`);
 				}
@@ -741,6 +875,10 @@ try {
 		);
 	} finally {
 		await limiter.stop();
+	}
+	if (stopCtrl.signal.aborted) {
+		process.exitCode = 130;
+		throw new Error("aborted by signal");
 	}
 
 	const totalRuns = cells.length;
