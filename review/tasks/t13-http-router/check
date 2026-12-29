@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+import copy, json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print(f"FAIL {fn.__name__}: {e!r}", file=sys.stderr)
+
+
+try:
+    from router import Request, Response, Router, normalize_headers, parse_query
+except Exception as e:
+    print(f"FAIL import: {e!r}", file=sys.stderr)
+    print(json.dumps({"passed": 0, "total": 12}))
+    sys.exit(1)
+
+
+def c1_headers_case_and_dupes():
+    raw = {"Content-Type": "application/json", "X-Custom": "one"}
+    snap = copy.deepcopy(raw)
+    norm = normalize_headers(raw)
+    assert norm == {"content-type": "application/json", "x-custom": "one"}, norm
+    assert raw == snap, "caller dict mutated"
+
+    pairs = [("X-Tag", "a"), ("x-tag", "b"), ("X-TAG", "c"), ("Accept", "*/*")]
+    joined = normalize_headers(pairs)
+    assert joined == {"x-tag": "a, b, c", "accept": "*/*"}, joined
+
+    req = Request("get", "/x", headers=pairs)
+    assert req.method == "GET"
+    assert req.header("X-Tag") == "a, b, c"
+    assert req.header("ACCEPT") == "*/*"
+    assert req.header("missing", "d") == "d"
+
+    resp = Response(200, "ok", headers={"X-Foo": "bar"})
+    assert resp.header("x-foo") == "bar"
+    assert resp.header("X-FOO") == "bar"
+    resp.set_header("X-Bar", "baz")
+    assert resp.header("X-BAR") == "baz"
+
+
+def c2_parse_query_full():
+    assert parse_query("") == {}
+    assert parse_query("?") == {}
+    q = parse_query("?tag=a&tag=b&msg=hello+world%21&flag&&eq=a=b=c")
+    assert q == {
+        "tag": ["a", "b"],
+        "msg": ["hello world!"],
+        "flag": [""],
+        "eq": ["a=b=c"],
+    }, q
+
+
+def c3_request_state_isolation():
+    app = Router()
+
+    def mw(req, call_next):
+        req.state["seen"] = req.state.get("seen", 0) + 1
+        return call_next(req)
+
+    app.use(mw)
+    app.get("/ping", lambda req: Response(200, str(req.state["seen"])))
+    r1 = app.dispatch("GET", "/ping")
+    r2 = app.dispatch("GET", "/ping")
+    assert r1.body == "1" and r2.body == "1", (r1.body, r2.body)
+
+
+def c4_path_normalization_and_decoding():
+    app = Router()
+    app.get("/", lambda req: Response(200, "root"))
+    app.get("/users/:name", lambda req: Response(200, req.params["name"]))
+    app.get("/files/*rest", lambda req: Response(200, req.params["rest"]))
+
+    assert app.dispatch("GET", "").body == "root"
+    assert app.dispatch("GET", "///").body == "root"
+    assert app.dispatch("GET", "//users//a%20b+c/").body == "a b+c"
+    assert app.dispatch("GET", "/files/dir%201/a+b%2Fc.txt/").body == "dir 1/a+b/c.txt"
+    # wildcard requires one or more segments
+    assert app.dispatch("GET", "/files").status == 404
+    assert app.dispatch("GET", "/files/").status == 404
+
+
+def c5_precedence_independent_of_order():
+    app = Router()
+    # Register least specific first!
+    app.get("/files/*path", lambda req: Response(200, f"wild:{req.params['path']}"))
+    app.get("/files/:dir/:name", lambda req: Response(200, f"param:{req.params['dir']}/{req.params['name']}"))
+    app.get("/files/static/logo.png", lambda req: Response(200, "static:logo"))
+    app.get("/users/:id", lambda req: Response(200, f"id:{req.params['id']}"))
+    app.get("/users/me", lambda req: Response(200, "me"))
+
+    assert app.dispatch("GET", "/users/me").body == "me"
+    assert app.dispatch("GET", "/users/42").body == "id:42"
+    assert app.dispatch("GET", "/files/static/logo.png").body == "static:logo"
+    assert app.dispatch("GET", "/files/static/other.png").body == "param:static/other.png"
+    assert app.dispatch("GET", "/files/a/b/c.txt").body == "wild:a/b/c.txt"
+
+
+def c6_method_405_and_allow_union():
+    app = Router()
+    app.get("/users/me", lambda req: Response(200, "me"))
+    app.post("/users/:id", lambda req: Response(201, f"post:{req.params['id']}"))
+
+    assert app.dispatch("GET", "/users/me").body == "me"
+    r_post = app.dispatch("POST", "/users/me")
+    assert r_post.status == 201 and r_post.body == "post:me", (r_post.status, r_post.body)
+
+    r_405 = app.dispatch("DELETE", "/users/me")
+    assert r_405.status == 405, r_405.status
+    assert r_405.header("Allow") == "GET, HEAD, OPTIONS, POST", r_405.header("Allow")
+
+    r_opt = app.dispatch("OPTIONS", "/users/me")
+    assert r_opt.status == 204 and r_opt.body == "", (r_opt.status, r_opt.body)
+    assert r_opt.header("Allow") == "GET, HEAD, OPTIONS, POST", r_opt.header("Allow")
+
+    # Path with POST only should not advertise HEAD
+    app.post("/submit", lambda req: Response(200, "ok"))
+    r_sub = app.dispatch("GET", "/submit")
+    assert r_sub.status == 405
+    assert r_sub.header("Allow") == "OPTIONS, POST", r_sub.header("Allow")
+
+
+def c7_head_fallback_and_explicit_head():
+    app = Router()
+    app.get("/doc", lambda req: Response(200, f"method={req.method}", {"X-Len": "10"}))
+    r_head = app.dispatch("HEAD", "/doc")
+    assert r_head.status == 200, r_head.status
+    assert r_head.body == "", repr(r_head.body)
+    assert r_head.header("X-Len") == "10", r_head.headers
+
+    # Explicit HEAD overrides fallback
+    app.add("HEAD", "/explicit", lambda req: Response(204, "", {"X-Explicit": "yes"}))
+    app.get("/explicit", lambda req: Response(200, "body"))
+    r_exp = app.dispatch("HEAD", "/explicit")
+    assert r_exp.status == 204 and r_exp.header("X-Explicit") == "yes"
+
+
+def c8_middleware_fifo_onion_and_short_circuit():
+    trace = []
+    app = Router()
+
+    def mw1(req, nxt):
+        trace.append("mw1:in")
+        res = nxt(req)
+        trace.append("mw1:out")
+        res.set_header("X-MW1", "1")
+        return res
+
+    def mw2(req, nxt):
+        trace.append("mw2:in")
+        if req.header("x-block") == "1":
+            trace.append("mw2:block")
+            return Response(403, "blocked")
+        res = nxt(req)
+        trace.append("mw2:out")
+        return res
+
+    app.use(mw1).use(mw2)
+    app.get("/go", lambda req: (trace.append("handler"), Response(200, "ok"))[1])
+
+    r1 = app.dispatch("GET", "/go")
+    assert r1.status == 200 and r1.header("x-mw1") == "1"
+    assert trace == ["mw1:in", "mw2:in", "handler", "mw2:out", "mw1:out"], trace
+
+    trace.clear()
+    r2 = app.dispatch("GET", "/go", headers={"X-Block": "1"})
+    assert r2.status == 403 and r2.header("x-mw1") == "1"
+    assert trace == ["mw1:in", "mw2:in", "mw2:block", "mw1:out"], trace
+
+
+def c9_middleware_wraps_errors_and_sees_params():
+    seen = []
+    app = Router()
+
+    def mw(req, nxt):
+        seen.append((req.method, req.path, dict(req.params)))
+        res = nxt(req)
+        res.set_header("X-Wrapped", "true")
+        return res
+
+    app.use(mw)
+    app.get("/items/:id", lambda req: Response(200, req.params["id"]))
+
+    r_ok = app.dispatch("GET", "/items/99?k=v")
+    assert r_ok.status == 200 and r_ok.header("x-wrapped") == "true"
+    r_405 = app.dispatch("POST", "/items/99")
+    assert r_405.status == 405 and r_405.header("x-wrapped") == "true"
+    r_404 = app.dispatch("GET", "/nope")
+    assert r_404.status == 404 and r_404.header("x-wrapped") == "true"
+
+    assert seen == [
+        ("GET", "/items/99", {"id": "99"}),
+        ("POST", "/items/99", {}),
+        ("GET", "/nope", {}),
+    ], seen
+
+
+def c10_subrouter_mount_and_scoped_middleware():
+    trace = []
+    root = Router()
+    api = Router()
+
+    def root_mw(req, nxt):
+        trace.append("root")
+        return nxt(req)
+
+    def api_mw(req, nxt):
+        trace.append("api")
+        res = nxt(req)
+        res.set_header("X-Api", "yes")
+        return res
+
+    root.use(root_mw)
+    api.use(api_mw)
+    api.get("/", lambda req: (trace.append("api_index"), Response(200, "index"))[1])
+    api.get("/items/:id/", lambda req: (trace.append("api_item"), Response(200, req.params["id"]))[1])
+
+    root.get("/health", lambda req: (trace.append("health"), Response(200, "up"))[1])
+    root.mount("/api/v1/", api)
+
+    r1 = root.dispatch("GET", "/health")
+    assert r1.status == 200 and r1.header("x-api") is None
+    assert trace == ["root", "health"], trace
+
+    trace.clear()
+    r2 = root.dispatch("GET", "/api/v1")
+    assert r2.status == 200 and r2.body == "index" and r2.header("x-api") == "yes"
+    assert trace == ["root", "api", "api_index"], trace
+
+    trace.clear()
+    r3 = root.dispatch("GET", "/api/v1/items/7")
+    assert r3.status == 200 and r3.body == "7" and r3.header("x-api") == "yes"
+    assert trace == ["root", "api", "api_item"], trace
+
+    # sub_router itself must not be mutated
+    trace.clear()
+    r_sub = api.dispatch("GET", "/items/3")
+    assert r_sub.status == 200 and r_sub.body == "3"
+    assert trace == ["api", "api_item"], trace
+
+
+def c11_nested_mounts_and_head_scoped_mw():
+    trace = []
+    root = Router()
+    api = Router()
+    v1 = Router()
+
+    root.use(lambda req, nxt: (trace.append("root"), nxt(req))[1])
+    api.use(lambda req, nxt: (trace.append("api"), nxt(req))[1])
+    v1.use(lambda req, nxt: (trace.append("v1"), nxt(req))[1])
+    v1.get("/ping", lambda req: (trace.append("pong"), Response(200, "pong", {"X-P": "1"}))[1])
+
+    api.mount("/v1", v1)
+    root.mount("/api", api)
+
+    r = root.dispatch("HEAD", "/api/v1/ping")
+    assert r.status == 200 and r.body == "" and r.header("x-p") == "1"
+    assert trace == ["root", "api", "v1", "pong"], trace
+
+
+def c12_dispatch_query_integration():
+    app = Router()
+    app.get("/search", lambda req: Response(200, json.dumps(req.query, sort_keys=True)))
+    r = app.dispatch("get", "/search/?q=foo+bar&tag=1&tag=2&exact")
+    assert r.status == 200
+    assert json.loads(r.body) == {"exact": [""], "q": ["foo bar"], "tag": ["1", "2"]}, r.body
+
+
+for fn in (
+    c1_headers_case_and_dupes,
+    c2_parse_query_full,
+    c3_request_state_isolation,
+    c4_path_normalization_and_decoding,
+    c5_precedence_independent_of_order,
+    c6_method_405_and_allow_union,
+    c7_head_fallback_and_explicit_head,
+    c8_middleware_fifo_onion_and_short_circuit,
+    c9_middleware_wraps_errors_and_sees_params,
+    c10_subrouter_mount_and_scoped_middleware,
+    c11_nested_mounts_and_head_scoped_mw,
+    c12_dispatch_query_integration,
+):
+    check(fn)
+
+print(json.dumps({"passed": passed, "total": total}))
+sys.exit(0 if passed == total else 1)

@@ -1,15 +1,15 @@
 {
-  "version": 1,
+  "version": 2,
   "rationale": {
-    "train": "Three distinct, completable, multi-rule Python tasks in review/tasks/ with zero overlap with review/bench/. Keeping TRAIN separate preserves all non-saturated review/bench/ tasks for DEV.",
+    "train": "Three diverse, completable Python tasks in review/tasks/ with zero overlap with review/bench/: t11-config-overlay (single-file config merge + interpolation), t12-event-window (stateful streaming window aggregator), and t13-http-router (multi-module 4-file HTTP router debugging & middleware/sub-router mounting). Replaces eval-v1's tiny decimal-formatting t10 to prevent formatting-only overfitting.",
     "dev": "Nine held-out tasks in review/bench/ covering all 8 empirically unsaturated hard tasks from Round 16/20 (b13, b15, b17, b20, b21, b24, b28, plus Go stretch task b29) plus multi-check b9-json-patch. Zero overlap with TRAIN or CORE.",
     "core": "Seven saturated regression-check tasks (100% baseline in R16) spanning single-file, multi-file pipeline, premise-trap, and constraint-solving shapes.",
     "sealed": "None supplied yet; set SEALED_TASKS at Section 9 if available, otherwise final REPORT.md must state no sealed exam was run."
   },
   "train": [
-    "review/tasks/t10",
     "review/tasks/t11-config-overlay",
-    "review/tasks/t12-event-window"
+    "review/tasks/t12-event-window",
+    "review/tasks/t13-http-router"
   ],
   "dev": [
     "review/bench/b9-json-patch",
