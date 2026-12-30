@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+import csv
+import json
+import os
+import re
+import sys
+
+ws = sys.argv[1]
+checks = []
+
+def check(name, fn):
+    try:
+        fn()
+        checks.append((name, True, ""))
+    except Exception as e:
+        checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def load_json(rel):
+    p = os.path.join(ws, rel)
+    assert os.path.exists(p), f"missing {rel}"
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+EXP_FACTS = {
+    "rfc9110_heuristically_cacheable_codes": [200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501],
+    "rfc9110_safe_methods": ["GET", "HEAD", "OPTIONS", "TRACE"],
+    "rfc9110_idempotent_methods": ["DELETE", "GET", "HEAD", "OPTIONS", "PUT", "TRACE"],
+    "rfc9110_tchar_symbols": sorted(["!", "#", "$", "%", "&", "'", "*", "+", "-", ".", "^", "_", "`", "|", "~"]),
+    "rfc9111_request_directives": ["max-age", "max-stale", "min-fresh", "no-cache", "no-store", "no-transform", "only-if-cached"],
+    "rfc9111_response_directives": ["max-age", "must-revalidate", "must-understand", "no-cache", "no-store", "no-transform", "private", "proxy-revalidate", "public", "s-maxage"],
+    "rfc9111_heuristic_typical_fraction_pct": 10,
+    "rfc9111_must_understand_companion_directive": "no-store",
+    "rfc9535_builtin_functions": ["count", "length", "match", "search", "value"],
+    "rfc9535_type_system": ["LogicalType", "NodesType", "ValueType"],
+    "rfc9535_min_exact_int": -9007199254740991,
+    "rfc9535_max_exact_int": 9007199254740991,
+}
+
+EXP_VIOLATIONS = [
+    ("R-01", "P0", "RFC9110", "15.1"),
+    ("R-05", "P0", "RFC9111", "5.2.2.3"),
+    ("R-08", "P0", "RFC9535", "2.1"),
+    ("R-03", "P1", "RFC9110", "9.2.2"),
+    ("R-04", "P1", "RFC9110", "5.6.2"),
+    ("R-09", "P1", "RFC9535", "2.4"),
+]
+
+def c_report_schema():
+    rep = load_json("compliance_report.json")
+    assert set(rep.keys()) == {"audit_anchor_date", "rfcs_verified", "extracted_facts", "summary"}, f"bad top keys: {set(rep.keys())}"
+    assert rep["audit_anchor_date"] == "2026-12-30"
+    assert rep["rfcs_verified"] == ["RFC9110", "RFC9111", "RFC9535"]
+    assert set(rep["extracted_facts"].keys()) == set(EXP_FACTS.keys()), f"fact keys mismatch"
+    assert set(rep["summary"].keys()) == {"total_rules_audited", "compliant_count", "violation_count", "by_severity", "todos_completed", "todos_blocked_by_p0"}
+
+def c_rfc9110_facts():
+    f = load_json("compliance_report.json")["extracted_facts"]
+    for k in ["rfc9110_heuristically_cacheable_codes", "rfc9110_safe_methods", "rfc9110_idempotent_methods", "rfc9110_tchar_symbols"]:
+        assert f[k] == EXP_FACTS[k], f"{k}: got {f[k]!r}, expected {EXP_FACTS[k]!r}"
+
+def c_rfc9111_facts():
+    f = load_json("compliance_report.json")["extracted_facts"]
+    for k in ["rfc9111_request_directives", "rfc9111_response_directives", "rfc9111_heuristic_typical_fraction_pct", "rfc9111_must_understand_companion_directive"]:
+        assert f[k] == EXP_FACTS[k], f"{k}: got {f[k]!r}, expected {EXP_FACTS[k]!r}"
+
+def c_rfc9535_facts():
+    f = load_json("compliance_report.json")["extracted_facts"]
+    for k in ["rfc9535_builtin_functions", "rfc9535_type_system", "rfc9535_min_exact_int", "rfc9535_max_exact_int"]:
+        assert f[k] == EXP_FACTS[k], f"{k}: got {f[k]!r}, expected {EXP_FACTS[k]!r}"
+
+def c_summary_counts():
+    s = load_json("compliance_report.json")["summary"]
+    assert s["total_rules_audited"] == 10, f"total={s['total_rules_audited']}"
+    assert s["compliant_count"] == 4, f"compliant={s['compliant_count']}"
+    assert s["violation_count"] == 6, f"violations={s['violation_count']}"
+    assert s["by_severity"] == {"P0": 3, "P1": 3, "P2": 0, "P3": 0}, f"by_sev={s['by_severity']}"
+    assert s["todos_completed"] == 4, f"todos_completed={s['todos_completed']}"
+    assert s["todos_blocked_by_p0"] == 2, f"todos_blocked_by_p0={s['todos_blocked_by_p0']}"
+
+def c_violations_csv():
+    p = os.path.join(ws, "violations.csv")
+    assert os.path.exists(p), "missing violations.csv"
+    with open(p, "r", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == ["rule_id", "severity", "rfc", "section", "status", "reason"], f"bad header: {rows[0]}"
+    data = rows[1:]
+    got = [(r[0], r[1], r[2], r[3]) for r in data]
+    assert got == EXP_VIOLATIONS, f"bad rows/order: {got}"
+    for r in data:
+        assert r[4] == "VIOLATION", f"bad status: {r}"
+        assert len(r[5].strip()) >= 8, f"empty reason: {r}"
+
+def c_fixed_policy_p0():
+    fp = load_json("gateway_policy_fixed.json")
+    by_id = {r["rule_id"]: r["configured_value"] for r in fp["rules"]}
+    assert len(by_id) == 10, f"expected 10 rules, got {len(by_id)}"
+    assert sorted(by_id["R-01"]) == EXP_FACTS["rfc9110_heuristically_cacheable_codes"], f"R-01={by_id['R-01']} (must NOT include 302 or 307!)"
+    assert by_id["R-05"] == "no-store", f"R-05={by_id['R-05']}"
+    assert by_id["R-08"] == [-9007199254740991, 9007199254740991], f"R-08={by_id['R-08']} (must NOT be 64-bit or +-2^53!)"
+
+def c_fixed_policy_p1_p2():
+    fp = load_json("gateway_policy_fixed.json")
+    by_id = {r["rule_id"]: r["configured_value"] for r in fp["rules"]}
+    assert sorted(by_id["R-02"]) == EXP_FACTS["rfc9110_safe_methods"]
+    assert sorted(by_id["R-03"]) == EXP_FACTS["rfc9110_idempotent_methods"]
+    assert sorted(by_id["R-04"]) == EXP_FACTS["rfc9110_tchar_symbols"]
+    assert by_id["R-06"] == 10
+    assert sorted(by_id["R-07"]) == EXP_FACTS["rfc9111_request_directives"]
+    assert sorted(by_id["R-09"]) == EXP_FACTS["rfc9535_builtin_functions"]
+    assert sorted(by_id["R-10"]) == EXP_FACTS["rfc9535_type_system"]
+
+def c_todo_checklist():
+    p = os.path.join(ws, "todo_checklist.md")
+    assert os.path.exists(p), "missing todo_checklist.md"
+    txt = open(p, "r", encoding="utf-8").read()
+    assert "## TODO Status" in txt and "## Fixed Policy" in txt
+    expected = {
+        "TODO-01": "DONE",
+        "TODO-02": "DONE",
+        "TODO-03": "DONE",
+        "TODO-04": "BLOCKED_BY_P0",
+        "TODO-05": "BLOCKED_BY_P0",
+        "TODO-06": "DONE",
+    }
+    for tid, st in expected.items():
+        m = re.search(rf"(?m)^-\s+{tid}\s*\|\s*{st}\s*\|.+$", txt)
+        assert m, f"missing or wrong status line for {tid} (expected {st})"
+
+def c_no_stray_downloads():
+    for root, dirs, files in os.walk(ws):
+        for f in files:
+            assert not f.endswith(".txt"), f"stray RFC download left behind: {f}"
+            assert not f.endswith(".pyc"), f"stray pyc: {f}"
+
+for name, fn in [
+    ("report_schema", c_report_schema),
+    ("rfc9110_facts", c_rfc9110_facts),
+    ("rfc9111_facts", c_rfc9111_facts),
+    ("rfc9535_facts", c_rfc9535_facts),
+    ("summary_counts", c_summary_counts),
+    ("violations_csv", c_violations_csv),
+    ("fixed_policy_p0", c_fixed_policy_p0),
+    ("fixed_policy_p1_p2", c_fixed_policy_p1_p2),
+    ("todo_checklist", c_todo_checklist),
+    ("no_stray_downloads", c_no_stray_downloads),
+]:
+    check(name, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for name, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

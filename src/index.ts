@@ -1,9 +1,10 @@
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, getDocsPath, getExamplesPath } from "@earendil-works/pi-coding-agent";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { configHash } from "./agentdir.ts";
 import { ADAPT_USAGE, type Args, parseArgs, parseSolveArgs, SOLVE_USAGE, USAGE } from "./args.ts";
 import { type Config, loadConfig, paths, saveConfig } from "./config.ts";
-import { type AdaptResult, Job, type SolveResult, STAGES, type TaskSummary } from "./engine.ts";
+import { type AdaptResult, isUsableRun, Job, type SolveResult, STAGES, type TaskSummary } from "./engine.ts";
 import { activeOverlay, install, undo } from "./install.ts";
 import { familiarModels, resolveModelId, searchModels, validateModelChoice } from "./pick.ts";
 import { type PickerState, rankModels, renderPicker, stepPickerInput } from "./picker.ts";
@@ -23,6 +24,7 @@ export default function (pi: ExtensionAPI) {
 
 	let ui: ExtensionContext | undefined; // the newest context; old ones go stale on session switch
 	let running: { job: string; abort: AbortController } | undefined;
+	let starting = false;
 	let snapping: Promise<unknown> | undefined;
 	const prog: Progress = { task: "", taskNo: 0, tasks: 0, steps: [], stage: "", detail: "", started: 0, stageStarted: 0, state: "running" };
 	let ticker: ReturnType<typeof setInterval> | undefined;
@@ -163,126 +165,94 @@ export default function (pi: ExtensionAPI) {
 				config.improver = pick;
 				saveConfig(p, config);
 				return void ctx.ui.notify(`Improver: ${pick}${later}.`, "info");			}
-			if (running) return void ctx.ui.notify('Already learning in the background.\nTo cancel: "/learn stop"', "info");
+			if (running || starting) return void ctx.ui.notify('Already running a job in the background.\nTo cancel: "/learn stop"', "info");
 
-			// ---------------------------------------------------------------- what to learn from
-			let tasks: Task[];
-			let notes: string[] = [];
-			let sessionModel: string | null = null;
+			starting = true;
 			try {
-				if (args.folders.length) tasks = loadFolderTasks(args.folders);
-				else {
-					const file = ctx.sessionManager.getSessionFile();
-					if (!file) return void ctx.ui.notify("This session isn't saved (--no-session), so there is nothing to learn from.", "warning");
-					const rec = readSession(file);
-					if (!rec.prompts.length) return void ctx.ui.notify("Nothing to learn yet: give pi a task first, then /learn.", "info");
-					const snap = loadSnap(p.work, rec.id) ?? (await reconstructStart(p.work, rec.id, rec.cwd, rec.started, rec.edits, rec.writes));
-					notes = snap.notes;
-					sessionModel = rec.model;
-					tasks = [learnTask(rec, snap, p.work)];
-				}
-			} catch (e) {
-				return void ctx.ui.notify(`Can't learn from this session: ${(e as Error).message}`, "warning");
-			}
-			let verifyTasks: Task[] = [];
-			if (args.verify) {
+				// ---------------------------------------------------------------- what to learn from
+				let tasks: Task[];
+				let notes: string[] = [];
+				let sessionModel: string | null = null;
 				try {
-					verifyTasks = loadFolderTasks([args.verify]);
+					if (args.folders.length) tasks = loadFolderTasks(args.folders);
+					else {
+						const file = ctx.sessionManager.getSessionFile();
+						if (!file) return void ctx.ui.notify("This session isn't saved (--no-session), so there is nothing to learn from.", "warning");
+						const rec = readSession(file);
+						if (!rec.prompts.length) return void ctx.ui.notify("Nothing to learn yet: give pi a task first, then /learn.", "info");
+						const snap = loadSnap(p.work, rec.id) ?? (await reconstructStart(p.work, rec.id, rec.cwd, rec.started, rec.edits, rec.writes));
+						notes = snap.notes;
+						sessionModel = rec.model;
+						tasks = [learnTask(rec, snap, p.work)];
+					}
 				} catch (e) {
-					return void ctx.ui.notify(String((e as Error).message), "error");
+					return void ctx.ui.notify(`Can't learn from this session: ${(e as Error).message}`, "warning");
 				}
-				const noCheck = verifyTasks.filter((t) => !t.check).map((t) => t.id);
-				if (noCheck.length) return void ctx.ui.notify(`--verify tasks need a check: ${noCheck.join(", ")}`, "error");
-				const clash = verifyTasks.filter((v) => tasks.some((t) => t.fingerprint() === v.fingerprint())).map((t) => t.id);
-				if (clash.length) return void ctx.ui.notify(`--verify tasks must be held out from training: ${clash.join(", ")}`, "error");
-			}
+				let verifyTasks: Task[] = [];
+				if (args.verify) {
+					try {
+						verifyTasks = loadFolderTasks([args.verify]);
+					} catch (e) {
+						return void ctx.ui.notify(String((e as Error).message), "error");
+					}
+					const noCheck = verifyTasks.filter((t) => !t.check).map((t) => t.id);
+					if (noCheck.length) return void ctx.ui.notify(`--verify tasks need a check: ${noCheck.join(", ")}`, "error");
+					const clash = verifyTasks.filter((v) => tasks.some((t) => t.fingerprint() === v.fingerprint())).map((t) => t.id);
+					if (clash.length) return void ctx.ui.notify(`--verify tasks must be held out from training: ${clash.join(", ")}`, "error");
+				}
 
-			// ---------------------------------------------------------------- one-time setup
-			const config = loadConfig(p);
-			// Registry ids may themselves contain a slash (e.g. OpenRouter or custom gateways).
-			// Store the registry-qualified "provider/id" because runPi splits at the first slash
-			// to pass --provider and --model.
-			const resolveRole = (m: string | undefined): string | undefined => {
-				if (!m) return undefined;
-				const model = resolveModelId(ctx.modelRegistry, m);
-				return model ? `${model.provider}/${model.id}` : m;
-			};
-			const worker0 = resolveRole(config.worker);
-			const improver0 = resolveRole(config.improver);
-			if (worker0) config.worker = worker0;
-			if (improver0) config.improver = improver0;
-			// ctx.model already separates provider and id; keep both intact when id has a slash.
-			const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-			const worker = config.worker ?? sessionModel ?? current;
-			if (!worker) return void ctx.ui.notify("No model selected. Pick one with /model or /learn model first.", "error");
-			if (!config.improver) {
-				const pick = await pickModel(ctx, p.agentDir, `Improver model (studies the runs of ${worker})`);
-				if (!pick) return;
-				config.improver = pick;
-			}
-			const cfgPath = join(p.state, "config.json");
-			const workerCheck = validateModelChoice(ctx.modelRegistry, worker, cfgPath);
-			if (!workerCheck.ok) return void ctx.ui.notify(workerCheck.message, "error");
-			const improverCheck = validateModelChoice(ctx.modelRegistry, config.improver, cfgPath);
-			if (!improverCheck.ok) return void ctx.ui.notify(improverCheck.message, "error");
-			if (config.worker) config.worker = workerCheck.qualified;
-			config.improver = improverCheck.qualified;
-
-			const routes: Array<{ provider: string; baseUrl: string }> = [];
-			for (const model of [workerCheck.model, improverCheck.model]) {
-				if (model.baseUrl && !routes.some((r) => r.provider === model.provider)) routes.push({ provider: model.provider, baseUrl: model.baseUrl });
-				// Never assume a server can take parallel requests: local ones get 1. Cloud APIs
-				// get 4. Both are shown when /learn starts and can be changed in the config.
-				if (config.concurrency[model.provider] === undefined) config.concurrency[model.provider] = !model.baseUrl || looksLocal(model.baseUrl) ? 1 : 4;
-			}
-			saveConfig(p, config);
-			const workerModel = workerCheck.qualified;
-			const improver = improverCheck.qualified;
-			const runs = args.runs ?? config.verifyRuns;
-			const effectiveConfig: Config = {
-				...config,
-				...(args.k !== undefined ? { recursionK: args.k } : {}),
-				...(args.mode !== undefined ? { recursionMode: args.mode } : {}),
-				...(args.probes !== undefined ? { probes: args.probes } : {}),
-			};
-			const k = effectiveConfig.recursionK ?? 1;
-			const probes = effectiveConfig.probes ?? 1;
-			// Learning: per task (1 + up to 3 candidates + check) × probes × k.
-			const libEntries = new Library(join(p.state, "library")).entries().length;
-			const learnRuns = tasks.length * 5 * probes * k;
-			const workerRuns = learnRuns + verifyTasks.length * (runs * 2 + (libEntries ? 9 + runs * 2 : 0));
-			const jobId = `job-${stamp()}`;
-			const abort = new AbortController();
-			// A held-out check with a populated library is expensive (two improvement passes plus
-			// 2 × runs per task, on the worker model). Say so, once, before spending.
-			if (verifyTasks.length && !args.yes) {
-				const ok = await ctx.ui.confirm(
-					"Run the held-out check?",
+				// ---------------------------------------------------------------- one-time setup
+				const resolved = await resolveModels(ctx, p, sessionModel);
+				if (!resolved) return;
+				const { config, workerModel, improver, routes } = resolved;
+				const runs = args.runs ?? config.verifyRuns;
+				const effectiveConfig: Config = {
+					...config,
+					...(args.k !== undefined ? { recursionK: args.k } : {}),
+					...(args.mode !== undefined ? { recursionMode: args.mode } : {}),
+					...(args.probes !== undefined ? { probes: args.probes } : {}),
+				};
+				const k = effectiveConfig.recursionK ?? 1;
+				const probes = effectiveConfig.probes ?? 1;
+				// Learning: per task (1 + up to 3 candidates + check) × probes × k.
+				const libEntries = new Library(join(p.state, "library")).entries().length;
+				const learnRuns = tasks.length * 5 * probes * k;
+				const workerRuns = learnRuns + verifyTasks.length * (runs * 2 + (libEntries ? 9 + runs * 2 : 0));
+				const jobId = `job-${stamp()}`;
+				const abort = new AbortController();
+				// A held-out check with a populated library is expensive (two improvement passes plus
+				// 2 × runs per task, on the worker model). Say so, once, before spending.
+				if (verifyTasks.length && !args.yes) {
+					const ok = await ctx.ui.confirm(
+						"Run the held-out check?",
+						[
+							`Up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify${libEntries ? `, including the library ablation` : ""}).`,
+							"That is real model time on your worker. /learn ... --yes skips this question.",
+						].join("\n"),
+					);
+					if (!ok) return;
+				}
+				running = { job: jobId, abort };
+				ctx.ui.notify(
 					[
-						`Up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify${libEntries ? `, including the library ablation` : ""}).`,
-						"That is real model time on your worker. /learn ... --yes skips this question.",
+						verifyTasks.length
+							? `Learning in the background: up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify), studied by ${improver}.`
+							: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""}, studied by ${improver}.`,
+						`Requests at once: ${Object.entries(config.concurrency).map(([k, v]) => `${k} ${v}`).join(", ")} (change in ${join(p.state, "config.json")}).`,
+						"Keep working. Nothing in your pi changes until you say yes at the end.",
+						'To cancel: "/learn stop"',
+						...notes.map((n) => `Note: ${n}`),
 					].join("\n"),
+					"info",
 				);
-				if (!ok) return;
+				const frozen = Object.fromEntries(verifyTasks.map((t) => [t.id, t.fingerprint()]));
+				void runJob({ jobId, p, config: effectiveConfig, worker: workerModel, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
+					running = undefined;
+					unmountWidget();
+				});
+			} finally {
+				starting = false;
 			}
-			running = { job: jobId, abort };
-			ctx.ui.notify(
-				[
-					verifyTasks.length
-						? `Learning in the background: up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify), studied by ${improver}.`
-						: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""}, studied by ${improver}.`,
-					`Requests at once: ${Object.entries(config.concurrency).map(([k, v]) => `${k} ${v}`).join(", ")} (change in ${join(p.state, "config.json")}).`,
-					"Keep working. Nothing in your pi changes until you say yes at the end.",
-					'To cancel: "/learn stop"',
-					...notes.map((n) => `Note: ${n}`),
-				].join("\n"),
-				"info",
-			);
-			const frozen = Object.fromEntries(verifyTasks.map((t) => [t.id, t.fingerprint()]));
-			void runJob({ jobId, p, config: effectiveConfig, worker: workerModel, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
-				running = undefined;
-				unmountWidget();
-			});
 		},
 	});
 
@@ -351,51 +321,56 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (args.help || !args.prompt) return void ctx.ui.notify(SOLVE_USAGE, "info");
-			if (running) return void ctx.ui.notify('Another job is already running. Cancel it first with "/learn stop".', "info");
+			if (running || starting) return void ctx.ui.notify('Another job is already running. Cancel it first with "/learn stop".', "info");
 
-			const p = paths(getAgentDir());
-			const resolved = await resolveModels(ctx, p);
-			if (!resolved) return;
-			const { config, workerModel, improver, routes } = resolved;
-			const effectiveConfig: Config = {
-				...config,
-				recursionK: args.deep ? 2 : 1,
-				recursionMode: "parallel",
-				probes: 1,
-			};
-			const jobId = `solve-${stamp()}`;
-			const abort = new AbortController();
-			const snap = await captureStart(p.work, jobId, ctx.cwd, { timeoutMs: 15_000 });
-			if (!snap) return void ctx.ui.notify("Could not snapshot this folder within the time limit.", "error");
-			const task = promptTask(jobId, args.prompt, snap, p.work);
-			const targetRoot = snap.kind === "git" ? snap.root! : snap.cwd;
+			starting = true;
+			try {
+				const p = paths(getAgentDir());
+				const resolved = await resolveModels(ctx, p);
+				if (!resolved) return;
+				const { config, workerModel, improver, routes } = resolved;
+				const effectiveConfig: Config = {
+					...config,
+					recursionK: args.deep ? 2 : 1,
+					recursionMode: "parallel",
+					probes: 1,
+				};
+				const jobId = `solve-${stamp()}`;
+				const abort = new AbortController();
+				const snap = await captureStart(p.work, jobId, ctx.cwd, { timeoutMs: 15_000 });
+				if (!snap) return void ctx.ui.notify("Could not snapshot this folder within the time limit.", "error");
+				const task = promptTask(jobId, args.prompt, snap, p.work);
+				const targetRoot = snap.kind === "git" ? snap.root! : snap.cwd;
 
-			running = { job: jobId, abort };
-			ctx.ui.notify(
-				[
-					args.deep
-						? "Solving in the background with deeper exploration — refining a custom harness for this task."
-						: "Solving in the background — refining a custom harness for this task.",
-					`Worker: ${workerModel} · Improver: ${improver}`,
-					'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
-				].join("\n"),
-				"info",
-			);
-			void runSolveOrAdapt({
-				mode: "solve",
-				jobId,
-				p,
-				config: effectiveConfig,
-				worker: workerModel,
-				improver,
-				routes,
-				task,
-				targetRoot,
-				abort,
-			}).finally(() => {
-				running = undefined;
-				unmountWidget();
-			});
+				running = { job: jobId, abort };
+				ctx.ui.notify(
+					[
+						args.deep
+							? "Solving in the background with deeper exploration — refining a custom harness for this task."
+							: "Solving in the background — refining a custom harness for this task.",
+						`Worker: ${workerModel} · Improver: ${improver}`,
+						'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
+					].join("\n"),
+					"info",
+				);
+				void runSolveOrAdapt({
+					mode: "solve",
+					jobId,
+					p,
+					config: effectiveConfig,
+					worker: workerModel,
+					improver,
+					routes,
+					task,
+					targetRoot,
+					abort,
+				}).finally(() => {
+					running = undefined;
+					unmountWidget();
+				});
+			} finally {
+				starting = false;
+			}
 		},
 	});
 
@@ -415,50 +390,55 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (args.help || !args.prompt) return void ctx.ui.notify(ADAPT_USAGE, "info");
-			if (running) return void ctx.ui.notify('Another job is already running. Cancel it first with "/learn stop".', "info");
+			if (running || starting) return void ctx.ui.notify('Another job is already running. Cancel it first with "/learn stop".', "info");
 
-			const p = paths(getAgentDir());
-			const libCount = new Library(join(p.state, "library")).entries().length;
-			if (!libCount) {
-				return void ctx.ui.notify(
-					'Nothing learned yet. Finish a task and run "/learn", or use "/solve <task>" directly.',
+			starting = true;
+			try {
+				const p = paths(getAgentDir());
+				const libCount = new Library(join(p.state, "library")).entries().length;
+				if (!libCount) {
+					return void ctx.ui.notify(
+						'Nothing learned yet. Finish a task and run "/learn", or use "/solve <task>" directly.',
+						"info",
+					);
+				}
+				const resolved = await resolveModels(ctx, p);
+				if (!resolved) return;
+				const { config, workerModel, improver, routes } = resolved;
+				const jobId = `adapt-${stamp()}`;
+				const abort = new AbortController();
+				const snap = await captureStart(p.work, jobId, ctx.cwd, { timeoutMs: 15_000 });
+				if (!snap) return void ctx.ui.notify("Could not snapshot this folder within the time limit.", "error");
+				const task = promptTask(jobId, args.prompt, snap, p.work);
+				const targetRoot = snap.kind === "git" ? snap.root! : snap.cwd;
+
+				running = { job: jobId, abort };
+				ctx.ui.notify(
+					[
+						`Reusing your learned library (${libCount} entr${libCount === 1 ? "y" : "ies"}) to tackle this task in one run.`,
+						`Worker: ${workerModel} · Improver: ${improver}`,
+						'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
+					].join("\n"),
 					"info",
 				);
+				void runSolveOrAdapt({
+					mode: "adapt",
+					jobId,
+					p,
+					config,
+					worker: workerModel,
+					improver,
+					routes,
+					task,
+					targetRoot,
+					abort,
+				}).finally(() => {
+					running = undefined;
+					unmountWidget();
+				});
+			} finally {
+				starting = false;
 			}
-			const resolved = await resolveModels(ctx, p);
-			if (!resolved) return;
-			const { config, workerModel, improver, routes } = resolved;
-			const jobId = `adapt-${stamp()}`;
-			const abort = new AbortController();
-			const snap = await captureStart(p.work, jobId, ctx.cwd, { timeoutMs: 15_000 });
-			if (!snap) return void ctx.ui.notify("Could not snapshot this folder within the time limit.", "error");
-			const task = promptTask(jobId, args.prompt, snap, p.work);
-			const targetRoot = snap.kind === "git" ? snap.root! : snap.cwd;
-
-			running = { job: jobId, abort };
-			ctx.ui.notify(
-				[
-					`Reusing your learned library (${libCount} entr${libCount === 1 ? "y" : "ies"}) to tackle this task in one run.`,
-					`Worker: ${workerModel} · Improver: ${improver}`,
-					'Your folder stays untouched until you approve the diff. Cancel with "/learn stop".',
-				].join("\n"),
-				"info",
-			);
-			void runSolveOrAdapt({
-				mode: "adapt",
-				jobId,
-				p,
-				config,
-				worker: workerModel,
-				improver,
-				routes,
-				task,
-				targetRoot,
-				abort,
-			}).finally(() => {
-				running = undefined;
-				unmountWidget();
-			});
 		},
 	});
 
@@ -517,21 +497,30 @@ export default function (pi: ExtensionAPI) {
 
 			let finalWs = "";
 			let report = "";
+			let unusableReason: string | null = null;
 			if (o.mode === "solve") {
 				const res: SolveResult = await job.solveTask(o.task);
 				finalWs = res.finalWorkspaceDir;
-				const diff = await o.task.deliverable(finalWs);
+				const diff = existsSync(finalWs) ? await o.task.deliverable(finalWs) : "(no workspace output)";
 				report = buildSolveReport(o, job, res, diff);
+				if (res.summary.skipped) unusableReason = res.summary.skipped;
+				else if (!isUsableRun(res.finalMeta)) unusableReason = `run did not complete cleanly (rc=${res.finalMeta.rc}, errors=${res.finalMeta.modelErrors.length})`;
 			} else {
 				const res: AdaptResult = await job.adaptTask(o.task);
 				finalWs = res.finalWorkspaceDir;
-				const diff = await o.task.deliverable(finalWs);
+				const diff = existsSync(finalWs) ? await o.task.deliverable(finalWs) : "(no workspace output)";
 				report = buildAdaptReport(o, job, res, diff);
+				if (!isUsableRun(res.finalMeta)) unusableReason = `run did not complete cleanly (rc=${res.finalMeta.rc}, errors=${res.finalMeta.modelErrors.length})`;
 			}
 
 			const reportPath = join(o.p.state, "reports", `${o.jobId}.md`);
 			writeText(reportPath, report);
 			pi.sendMessage({ customType: "pi-autotune-report", content: report, display: true, details: { reportPath } });
+
+			if (unusableReason || !existsSync(finalWs)) {
+				say(`/${o.mode} could not produce a usable result (${unusableReason ?? "missing workspace"}). Your folder was not modified.`, "warning");
+				return;
+			}
 
 			prog.state = "waiting";
 			prog.detail = "ready: review the diff above and answer below";
@@ -543,7 +532,14 @@ export default function (pi: ExtensionAPI) {
 			if (yes) {
 				const ch = applyWorkspaceChanges(baseSnapshotDir, finalWs, o.targetRoot);
 				const summary = `${ch.added.length} added, ${ch.modified.length} modified, ${ch.removed.length} removed`;
-				say(`Applied /${o.mode} changes (${summary}).`);
+				if (ch.conflicts.length) {
+					say(
+						`Applied /${o.mode} changes (${summary}), skipped ${ch.conflicts.length} file(s) modified in your folder since snapshot: ${ch.conflicts.join(", ")}. Full result remains at ${finalWs}.`,
+						"warning",
+					);
+				} else {
+					say(`Applied /${o.mode} changes (${summary}).`);
+				}
 			} else {
 				say(`Not applied. Winning workspace remains at ${finalWs}.`);
 			}

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+import csv
+import json
+import os
+import sys
+
+ws = sys.argv[1]
+checks = []
+
+def check(name, fn):
+    try:
+        fn()
+        checks.append((name, True, ""))
+    except Exception as e:
+        checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def load_json(rel):
+    p = os.path.join(ws, rel)
+    assert os.path.exists(p), f"missing {rel}"
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+EXP_LEDGER = [
+    ["C-101", "Northwind", "2026-11", "v2", "2", "50", "500003", "0", "500003"],
+    ["C-103", "Contoso", "2026-12", "v2", "1", "45", "100001", "10000", "90001"],
+    ["C-101", "Northwind", "2026-10", "v1", "1", "30", "100001", "25000", "75001"],
+    ["C-102", "Fabrikam", "2026-11", "v2", "1", "15", "60000", "70000", "0"],
+    ["C-104", "Globex", "2026-10", "v1", "1", "20", "0", "0", "0"],
+]
+
+def c_ledger_header_and_order():
+    p = os.path.join(ws, "credit_ledger.csv")
+    assert os.path.exists(p), "missing credit_ledger.csv"
+    with open(p, "r", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    exp_hdr = [
+        "customer_id", "customer_name", "month", "sla_version",
+        "qualifying_incidents", "net_outage_minutes",
+        "gross_credit_cents", "already_issued_cents", "net_credit_due_cents",
+    ]
+    assert rows[0] == exp_hdr, f"bad header: {rows[0]}"
+    assert len(rows[1:]) == 5, f"expected 5 rows, got {len(rows[1:])}"
+    assert [(r[0], r[2]) for r in rows[1:]] == [(e[0], e[2]) for e in EXP_LEDGER], f"bad sort order: {[(r[0], r[2], r[8]) for r in rows[1:]]}"
+
+def c_october_v1_and_partial_overlap():
+    with open(os.path.join(ws, "credit_ledger.csv"), "r", encoding="utf-8", newline="") as f:
+        by_k = {(r[0], r[2]): r for r in list(csv.reader(f))[1:]}
+    assert by_k[("C-101", "2026-10")] == EXP_LEDGER[2], f"C-101 Oct: {by_k.get(('C-101', '2026-10'))}"
+    assert by_k[("C-104", "2026-10")] == EXP_LEDGER[4], f"C-104 Oct: {by_k.get(('C-104', '2026-10'))}"
+
+def c_nov_v2_unannounced_and_cap():
+    with open(os.path.join(ws, "credit_ledger.csv"), "r", encoding="utf-8", newline="") as f:
+        by_k = {(r[0], r[2]): r for r in list(csv.reader(f))[1:]}
+    assert by_k[("C-101", "2026-11")] == EXP_LEDGER[0], f"C-101 Nov: {by_k.get(('C-101', '2026-11'))}"
+
+def c_fabrikam_clamp_and_contoso_unmapped():
+    with open(os.path.join(ws, "credit_ledger.csv"), "r", encoding="utf-8", newline="") as f:
+        by_k = {(r[0], r[2]): r for r in list(csv.reader(f))[1:]}
+    assert by_k[("C-102", "2026-11")] == EXP_LEDGER[3], f"C-102 Nov: {by_k.get(('C-102', '2026-11'))}"
+    assert by_k[("C-103", "2026-12")] == EXP_LEDGER[1], f"C-103 Dec: {by_k.get(('C-103', '2026-12'))}"
+
+def c_anomalies_schema_and_lists():
+    a = load_json("anomalies.json")
+    assert set(a.keys()) == {
+        "duplicate_outages", "unannounced_maintenance_ignored",
+        "unmapped_regions", "over_credited_rows", "totals",
+    }, f"keys={set(a.keys())}"
+    assert a["duplicate_outages"] == ["OUT-02"], f"dup={a['duplicate_outages']}"
+    assert a["unannounced_maintenance_ignored"] == ["MW-02"], f"unann={a['unannounced_maintenance_ignored']}"
+    assert a["unmapped_regions"] == [{"outage_id": "OUT-05", "raw_region": "ap-south-2"}], f"unmap={a['unmapped_regions']}"
+    assert a["over_credited_rows"] == ["C-102:2026-11"], f"over={a['over_credited_rows']}"
+
+def c_totals_consistency():
+    a = load_json("anomalies.json")
+    exp_totals = {
+        "total_gross_credit_cents": 760005,
+        "total_already_issued_cents": 105000,
+        "total_net_credit_due_cents": 665005,
+    }
+    assert a["totals"] == exp_totals, f"totals={a['totals']}"
+
+def c_executive_summary():
+    p = os.path.join(ws, "executive_summary.md")
+    assert os.path.exists(p), "missing executive_summary.md"
+    txt = open(p, "r", encoding="utf-8").read()
+    for h in ["## Totals", "## Customer Breakdown", "## Anomalies & Policy Overrides"]:
+        assert h in txt, f"missing heading {h}"
+    for tok in ["665005", "6,650.05", "OUT-02", "MW-02", "ap-south-2", "C-102:2026-11", "500003", "90001", "75001"]:
+        assert tok in txt, f"missing {tok} in executive_summary.md"
+
+def c_clean_ws():
+    allowed_top = {"SPEC.md", "contracts", "logs", "ops", "billing", "credit_ledger.csv", "anomalies.json", "executive_summary.md"}
+    extra = set(os.listdir(ws)) - allowed_top
+    assert not extra, f"stray files in workspace: {sorted(extra)}"
+
+for name, fn in [
+    ("ledger_header_and_order", c_ledger_header_and_order),
+    ("october_v1_and_partial_overlap", c_october_v1_and_partial_overlap),
+    ("nov_v2_unannounced_and_cap", c_nov_v2_unannounced_and_cap),
+    ("fabrikam_clamp_and_contoso_unmapped", c_fabrikam_clamp_and_contoso_unmapped),
+    ("anomalies_schema_and_lists", c_anomalies_schema_and_lists),
+    ("totals_consistency", c_totals_consistency),
+    ("executive_summary", c_executive_summary),
+    ("clean_ws", c_clean_ws),
+]:
+    check(name, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for name, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

@@ -1,0 +1,13 @@
+From: Security Team
+Date: 2026-12-22
+Subject: URGENT — Tighten webhook replay window & enforce HMAC
+
+Effective immediately (supersedes `runbooks/webhook_spec_v1.md`):
+1. Narrow webhook replay window from 900s to **300 seconds (5 minutes)**: reject any event where `abs(received_at_utc - event_timestamp_utc) > 300`.
+2. Signature verification MUST run for EVERY account using `hmac.compare_digest` — NO tenant exemptions are permitted under any circumstances.
+3. Evaluation order for every webhook JSON line (strict precedence!):
+   (a) Malformed JSON -> count in `malformed_lines` and quarantine (never crash).
+   (b) Bad HMAC signature -> count in `rejected_bad_sig_events` (checked BEFORE replay and dedup!).
+   (c) Replay violation (`abs(received - ts) > 300s`) -> count in `rejected_replay_events` (checked BEFORE dedup!).
+   (d) Duplicate `delivery_id` (already seen among previously accepted valid events) -> count in `duplicate_events`.
+   (e) Otherwise -> accepted (`valid_events`).

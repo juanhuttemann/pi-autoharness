@@ -17,6 +17,10 @@ export interface Config {
 	workerMaxTurns?: number;
 	/** Optional deterministic output-token cap per worker run (enforced live over RPC). */
 	workerMaxOutputTokens?: number;
+	/** Optional turn cap per editor session (defaults to EDITOR_MAX_TURNS, scaled up for k > 1). */
+	editorMaxTurns?: number;
+	/** Optional total token cap per editor session (defaults to EDITOR_MAX_TOKENS). */
+	editorMaxTokens?: number;
 	/** Optional total token budget across all worker+editor runs in one /learn job. */
 	learnMaxTokens?: number;
 	/** Hard cap on the always-on text (sent with every request). */
@@ -37,6 +41,8 @@ export interface Config {
 	editorLoopGuard?: boolean;
 	/** Thinking level for editor/reflector sessions (default: "low" to prevent thinking starvation). */
 	editorThinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	/** Opt-in: allow editors to author Pi extensions (`extensions/*.ts` + `.check.json`) and mount Pi docs/patterns. */
+	enableExtensions?: boolean;
 }
 
 export const DEFAULTS: Config = {
@@ -50,6 +56,7 @@ export const DEFAULTS: Config = {
 	probes: 1,
 	editorLoopGuard: true,
 	editorThinkingLevel: "low",
+	enableExtensions: false,
 };
 
 export interface Paths {

@@ -1,0 +1,52 @@
+{
+  "methods": {
+    "DELETE": {
+      "safe": false,
+      "idempotent": true
+    },
+    "GET": {
+      "safe": true,
+      "idempotent": true
+    },
+    "HEAD": {
+      "safe": true,
+      "idempotent": true
+    },
+    "MKCOL": {
+      "safe": false,
+      "idempotent": false
+    },
+    "OPTIONS": {
+      "safe": true,
+      "idempotent": true
+    },
+    "PATCH": {
+      "safe": false,
+      "idempotent": true
+    },
+    "POST": {
+      "safe": false,
+      "idempotent": false
+    },
+    "PROPFIND": {
+      "safe": false,
+      "idempotent": true
+    },
+    "PUT": {
+      "safe": false,
+      "idempotent": true
+    },
+    "REPORT": {
+      "safe": true,
+      "idempotent": true
+    },
+    "SEARCH": {
+      "safe": false,
+      "idempotent": true
+    },
+    "TRACE": {
+      "safe": true,
+      "idempotent": true
+    }
+  }
+}

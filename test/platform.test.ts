@@ -274,7 +274,7 @@ test("Harness² M4: parallel k=2 runs anonymized selector and adopts winning can
 		assert.ok(s.adopted["skills/verify-run/SKILL.md"], "anonymized selector chose verify-run candidate");
 		assert.ok(s.notes.compose1 && s.notes.compose2, "ran both parallel composers");
 		assert.ok(s.notes.select, "ran anonymized selector");
-		assert.match(s.notes.select, /^SELECT candidate_[AB]/);
+		assert.match(s.notes.select, /```choice\n\s*candidate_[A-Z]/);
 		// Multi-probe ran ref1 and ref2.
 		assert.ok(existsSync(join(job.dir, "tasks", "tk2", "runs", "ref1", "meta.json")));
 		assert.ok(existsSync(join(job.dir, "tasks", "tk2", "runs", "ref2", "meta.json")));

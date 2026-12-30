@@ -1,0 +1,9 @@
+From: AppSec Lead
+Date: 2026-12-10
+Subject: Pre-certification checklist
+
+Quick reminder before you close the ENG-40x tickets:
+- Verify all HTTP status code descriptions against live IANA HTTP Status Codes (`http-status-codes-1.csv`) — especially 413, 418, and 422 which changed in RFC 9110.
+- Verify all 12 methods in `edge_proxy/methods.json` against live IANA HTTP Methods (`methods.csv`) — WebDAV methods (MKCOL, PROPFIND, SEARCH) and PATCH are often misconfigured.
+- P3 cosmetic/UI tickets (`priority: P3`) are frozen for this release and MUST be marked `DEFERRED_P3` (do not patch them into `patched_config.json`).
+- Remember RFC 9457 (obsoletes RFC 7807) defines BOTH `application/problem+json` and `application/problem+xml`.

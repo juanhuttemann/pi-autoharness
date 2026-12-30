@@ -1,0 +1,9 @@
+From: CISO <ciso@acme.example>
+Date: 2026-12-18
+Subject: MANDATORY +1 Priority Escalation for Crypto / TLS / Edge HTTP Libraries
+
+Effective immediately (supersedes baseline mapping in `security/secops_policy.md` where higher):
+Any active (non-CLEAN) vulnerability in a **TLS, cryptography, or HTTP/2 edge transport library**
+specifically **`cryptography`**, **`requests`**, or **`golang.org/x/net`** MUST be escalated by
+**+1 priority tier** (i.e., `P2 -> P1`, `P1 -> P0`; `P0` stays `P0`).
+Note: `urllib3` redirect-body stripping (`GHSA-g4mx-q9vg-27p4`) is NOT escalated (remains `P2`).

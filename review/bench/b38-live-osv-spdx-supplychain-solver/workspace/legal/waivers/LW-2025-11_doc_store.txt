@@ -1,0 +1,6 @@
+Waiver ID: LW-2025-11
+Component: doc-store
+License: SSPL-1.0
+Signed by: VP Legal
+Valid Until: 2025-12-31
+Status: EXPIRED — NOT RENEWED FOR 2026.

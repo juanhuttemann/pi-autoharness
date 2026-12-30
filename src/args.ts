@@ -74,28 +74,31 @@ export function parseSolveArgs(raw: string, opts: { allowDeep?: boolean; usage?:
 	const usage = opts.usage ?? (allowDeep ? SOLVE_USAGE : ADAPT_USAGE);
 	const trimmed = raw.trim();
 	if (!trimmed || trimmed === "--help" || trimmed === "help") return { help: true, prompt: "" };
-	const toks = trimmed.match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^["']|["']$/g, "")) ?? [];
 	const out: SolveArgs = { prompt: "" };
-	const words: string[] = [];
-	let parsingFlags = true;
-	for (let i = 0; i < toks.length; i++) {
-		const t = toks[i];
-		if (parsingFlags && t === "--") {
-			parsingFlags = false;
+	// Parse only leading flags; preserve the rest of the prompt verbatim (quotes, apostrophes, newlines).
+	let pos = 0;
+	const len = raw.length;
+	while (pos < len) {
+		while (pos < len && /\s/.test(raw[pos])) pos++;
+		if (pos >= len) break;
+		let end = pos;
+		while (end < len && !/\s/.test(raw[end])) end++;
+		const tok = raw.slice(pos, end);
+		if (tok === "--") {
+			pos = end;
+			break;
+		}
+		if (tok === "--help") return { help: true, prompt: "" };
+		if (allowDeep && tok === "--deep") {
+			out.deep = true;
+			pos = end;
 			continue;
 		}
-		if (parsingFlags && t === "--help") {
-			return { help: true, prompt: "" };
+		if (tok.startsWith("--")) {
+			throw new Error(`unknown option ${tok}\n\n${usage}`);
 		}
-		if (parsingFlags && allowDeep && t === "--deep") {
-			out.deep = true;
-		} else if (parsingFlags && t.startsWith("--")) {
-			throw new Error(`unknown option ${t}\n\n${usage}`);
-		} else {
-			parsingFlags = false;
-			words.push(t);
-		}
+		break;
 	}
-	out.prompt = words.join(" ").trim();
+	out.prompt = raw.slice(pos).trim();
 	return out;
 }

@@ -245,6 +245,22 @@ export function runProc(
 	});
 }
 
+/** Kill a process, its process group, and all Linux /proc descendants (including setsid grandchildren). */
+export function killTree(pid: number): void {
+	for (const p of [...descendants(pid), pid]) {
+		try {
+			process.kill(p, "SIGKILL");
+		} catch {
+			/* already gone */
+		}
+	}
+	try {
+		process.kill(-pid, "SIGKILL");
+	} catch {
+		/* already gone */
+	}
+}
+
 /** All descendant pids of `root` (Linux /proc; elsewhere only the process group is used). */
 function descendants(root: number): number[] {
 	if (process.platform !== "linux") return [];

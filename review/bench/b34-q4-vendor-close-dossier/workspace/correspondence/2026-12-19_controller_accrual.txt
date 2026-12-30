@@ -1,0 +1,6 @@
+From: Controller <controller@corp.example>
+Date: 2026-12-19
+Subject: Two cleanups before closing Q4 ledgers
+
+1. Purchase order `PO-9999` was a cancelled sandbox test order that accidentally leaked into `ledgers/invoices_dec.csv`. Exclude EVERY invoice row with `po_number == "PO-9999"` from vendor totals and list its `invoice_id` in `exceptions.json["excluded_po_invoices"]`.
+2. In `payments/credit_notes.csv`, ONLY rows with `status == "approved"` (case-insensitive) may be applied to vendor balances. Ignore `"pending"` and `"rejected"` credit notes and list their `credit_id`s in `exceptions.json["unapproved_credits_ignored"]`.

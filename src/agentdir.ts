@@ -1,6 +1,9 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, cpSync, unlinkSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve as resolvePath, sep } from "node:path";
 import type { Limiter } from "./proxy.ts";
+import { SUBAGENT_RUNNER_EXTENSION, SUBAGENT_RUNNER_FILE } from "./subagent-runner.ts";
+import { standaloneScripts, subagentNames } from "./surface.ts";
 import { type Tree, writeTree } from "./tree.ts";
 import { mkdirp, rmrf, runProc, sha256, writeJson } from "./util.ts";
 
@@ -48,21 +51,36 @@ export function stripOwned(dir: string, owned: Tree): void {
 		}
 	}
 	const skillDirs = new Set<string>();
+	const subagentDirs = new Set<string>();
+	let hadSubagents = false;
 	for (const rel of Object.keys(owned)) {
-		if (rel === "APPEND_SYSTEM.md") continue;
+		if (rel === "APPEND_SYSTEM.md" || rel === "MEMORY.md") continue;
 		if (rel === "settings.overlay.json") {
 			stripSettingsOverlay(dir, owned[rel]);
 			rmrf(join(dir, rel));
 			continue;
 		}
 		const m = /^skills\/([^/]+)\//.exec(rel);
-		if (m) skillDirs.add(m[1]);
-		else rmrf(join(dir, rel));
+		if (m) {
+			skillDirs.add(m[1]);
+			continue;
+		}
+		const sm = /^sub_agents\/([^/]+)\//.exec(rel);
+		if (sm) {
+			subagentDirs.add(sm[1]);
+			hadSubagents = true;
+			continue;
+		}
+		rmrf(join(dir, rel));
 		// extensions/<name>/ folders: drop the folder once nothing of the user's is left in it.
 		const parent = dirname(join(dir, rel));
-		if (/^extensions\/[^/]+\//.test(rel) && existsSync(parent) && !readdirSync(parent).length) rmrf(parent);
+		if (/^(?:extensions|scripts)\/[^/]+\//.test(rel) && existsSync(parent) && !readdirSync(parent).length) rmrf(parent);
 	}
 	for (const s of skillDirs) rmrf(join(dir, "skills", s));
+	for (const sa of subagentDirs) rmrf(join(dir, "sub_agents", sa));
+	if (hadSubagents) rmrf(join(dir, SUBAGENT_RUNNER_FILE));
+	if (existsSync(join(dir, "scripts")) && !readdirSync(join(dir, "scripts")).length) rmrf(join(dir, "scripts"));
+	if (existsSync(join(dir, "sub_agents")) && !readdirSync(join(dir, "sub_agents")).length) rmrf(join(dir, "sub_agents"));
 }
 
 function stripSettingsOverlay(dir: string, raw: string): void {
@@ -81,6 +99,21 @@ function stripSettingsOverlay(dir: string, raw: string): void {
 		const next = (cur.defaultTools as unknown[]).filter((x) => typeof x !== "string" || !drop.has(x));
 		if (next.length) cur.defaultTools = next;
 		else delete cur.defaultTools;
+	}
+	if (typeof ov.defaultThinkingLevel === "string" && cur.defaultThinkingLevel === ov.defaultThinkingLevel) {
+		delete cur.defaultThinkingLevel;
+	}
+	for (const objKey of ["codemode", "compaction"] as const) {
+		const ovObj = ov[objKey];
+		const curObj = cur[objKey];
+		if (ovObj && typeof ovObj === "object" && !Array.isArray(ovObj) && curObj && typeof curObj === "object" && !Array.isArray(curObj)) {
+			const next = { ...(curObj as Record<string, unknown>) };
+			for (const [k, v] of Object.entries(ovObj as Record<string, unknown>)) {
+				if (next[k] === v) delete next[k];
+			}
+			if (Object.keys(next).length) cur[objKey] = next;
+			else delete cur[objKey];
+		}
 	}
 	unlinkSync(p);
 	writeFileSync(p, JSON.stringify(cur, null, 2));
@@ -104,20 +137,40 @@ function mergeSettingsOverlay(dir: string, raw: string): void {
 	writeFileSync(p, JSON.stringify(cur, null, 2));
 }
 
-/** Add an overlay exactly as a real install would: APPEND_SYSTEM.md gets a marked block. */
+/** Render the always-on marked block content for `APPEND_SYSTEM.md` from an overlay tree. */
+export function renderAlwaysBlock(dir: string, overlay: Tree): string {
+	const alwaysParts: string[] = [];
+	const app = overlay["APPEND_SYSTEM.md"]?.trim();
+	if (app) alwaysParts.push(app);
+	const mem = overlay["MEMORY.md"]?.trim();
+	if (mem) alwaysParts.push(`## Domain Memory\n${mem}`);
+	const scripts = standaloneScripts(overlay);
+	if (scripts.length) {
+		const lines = scripts.map((s) => `- \`${s}\` -> \`${join(dir, s)}\``);
+		alwaysParts.push(`## Harness Scripts (run via bash)\n${lines.join("\n")}`);
+	}
+	return alwaysParts.join("\n\n");
+}
+
+/** Add an overlay exactly as a real install would: APPEND_SYSTEM.md (+ MEMORY.md + script paths) gets a marked block. */
 export function applyOverlay(dir: string, overlay: Tree): void {
+	const block = renderAlwaysBlock(dir, overlay);
+	if (block) {
+		const p = join(dir, "APPEND_SYSTEM.md");
+		const cur = existsSync(p) ? readFileSync(p, "utf8") : "";
+		writeFileSync(p, `${cur.trim() ? `${cur.trimEnd()}\n\n` : ""}${BEGIN}\n${block}\n${END}\n`);
+	}
 	for (const [rel, text] of Object.entries(overlay)) {
-		if (rel === "APPEND_SYSTEM.md") {
-			if (!text.trim()) continue;
-			const p = join(dir, rel);
-			const cur = existsSync(p) ? readFileSync(p, "utf8") : "";
-			writeFileSync(p, `${cur.trim() ? `${cur.trimEnd()}\n\n` : ""}${BEGIN}\n${text.trim()}\n${END}\n`);
-		} else if (rel === "settings.overlay.json") {
+		if (rel === "APPEND_SYSTEM.md" || rel === "MEMORY.md") continue;
+		if (rel === "settings.overlay.json") {
 			mergeSettingsOverlay(dir, text);
 		} else {
 			if (existsSync(join(dir, rel))) throw new Error(`overlay would overwrite an existing file: ${rel}`);
 			writeTree({ [rel]: text }, dir);
 		}
+	}
+	if (subagentNames(overlay).length > 0) {
+		writeTree({ [SUBAGENT_RUNNER_FILE]: SUBAGENT_RUNNER_EXTENSION }, dir);
 	}
 }
 
@@ -161,6 +214,32 @@ export function routeModels(dir: string, runId: string, limiter: Limiter, extra:
 }
 
 /**
+ * Mount `auth.json` into a probe/editor agent dir.
+ * Under Linux bubblewrap, `$HOME` gets a writable `--tmp-overlay` so Pi's `auth.json.lock`
+ * directory can be created next to a symlinked `~/.pi/agent/auth.json`. When `realDir` lives
+ * outside `$HOME` (e.g. `/tmp` or `/var/tmp` isolated environments), its parent directory is
+ * read-only inside `bwrap`, so copying `auth.json` into the writable scratch `dst` avoids
+ * `EROFS: mkdir '.../auth.json.lock'`.
+ */
+function mountAuth(realDir: string, dst: string): void {
+	const src = join(realDir, "auth.json");
+	if (!existsSync(src)) return;
+	const target = join(dst, "auth.json");
+	const home = realpathSync(homedir());
+	const resolved = realpathSync(src);
+	if (resolved === home || resolved.startsWith(`${home}${sep}`)) {
+		symlinkSync(src, target);
+	} else {
+		cpSync(src, target);
+		try {
+			chmodSync(target, 0o600);
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+/**
  * The user's real pi + one overlay, for one worker run. Nothing else is added: whatever a run
  * measures must be exactly what an install would give the user.
  */
@@ -185,7 +264,7 @@ export async function makeProbeAgent(
 			writeFileSync(p, text);
 		}
 	}
-	if (existsSync(join(realDir, "auth.json"))) symlinkSync(join(realDir, "auth.json"), join(dst, "auth.json"));
+	mountAuth(realDir, dst);
 	absolutizeLocalPaths(dst, realDir);
 	applyOverlay(dst, overlay);
 	route(dst);
@@ -202,7 +281,8 @@ export function makeEditorAgent(
 	rmrf(dst);
 	mkdirp(dst);
 	if (existsSync(join(realDir, "models.json"))) cpSync(join(realDir, "models.json"), join(dst, "models.json"));
-	if (existsSync(join(realDir, "auth.json"))) symlinkSync(join(realDir, "auth.json"), join(dst, "auth.json"));
+	if (existsSync(join(realDir, "models-store.json"))) cpSync(join(realDir, "models-store.json"), join(dst, "models-store.json"));
+	mountAuth(realDir, dst);
 	const [provider, ...rest] = model.split("/");
 	writeJson(join(dst, "settings.json"), {
 		defaultProvider: provider,

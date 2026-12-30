@@ -1,0 +1,4 @@
+customer_id,month,already_issued_cents
+C-101,2026-10,25000
+C-102,2026-11,70000
+C-103,2026-12,10000

@@ -5,7 +5,7 @@ import { writeText } from "./util.ts";
 /** A harness overlay: path relative to the pi agent dir -> file content. */
 export type Tree = Record<string, string>;
 
-const IGNORE = /(^|\/)(__pycache__|\.pytest_cache|node_modules|\.git)(\/|$)|\.pyc$|(^|\/)\.DS_Store$/;
+const IGNORE = /(^|\/)(__pycache__|\.pytest_cache|node_modules|\.git)(\/|$)|\.pyc$|(^|\/)\.DS_Store$|(^|\/)\.placeholder$/;
 
 export function readTree(dir: string): Tree {
 	const out: Tree = {};
@@ -28,7 +28,7 @@ export function writeTree(tree: Tree, dir: string): void {
 	for (const [rel, text] of Object.entries(tree)) {
 		const p = join(dir, rel);
 		writeText(p, text);
-		if (rel.includes("/scripts/") || text.startsWith("#!")) chmodSync(p, 0o755);
+		if (rel.startsWith("scripts/") || rel.includes("/scripts/") || text.startsWith("#!")) chmodSync(p, 0o755);
 	}
 }
 

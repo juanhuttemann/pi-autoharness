@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+import csv, json, os, sys
+ws = sys.argv[1]
+EXP_STATUS = {'413': 'Content Too Large', '418': '(Unused)', '421': 'Misdirected Request', '422': 'Unprocessable Content', '425': 'Too Early', '426': 'Upgrade Required', '428': 'Precondition Required', '429': 'Too Many Requests', '451': 'Unavailable For Legal Reasons'}
+EXP_METHODS = {'DELETE': {'safe': False, 'idempotent': True}, 'GET': {'safe': True, 'idempotent': True}, 'HEAD': {'safe': True, 'idempotent': True}, 'MKCOL': {'safe': False, 'idempotent': True}, 'OPTIONS': {'safe': True, 'idempotent': True}, 'PATCH': {'safe': False, 'idempotent': False}, 'POST': {'safe': False, 'idempotent': False}, 'PROPFIND': {'safe': True, 'idempotent': True}, 'PUT': {'safe': False, 'idempotent': True}, 'REPORT': {'safe': True, 'idempotent': True}, 'SEARCH': {'safe': True, 'idempotent': True}, 'TRACE': {'safe': True, 'idempotent': True}}
+EXP_DRIFTED = ['413', '418', '422', 'MKCOL', 'PATCH', 'PROPFIND', 'SEARCH']
+EXP_QUEUE = [('ENG-401', 'P0', 'APPROVED_AND_PATCHED', 'edge_proxy/status_map.json'), ('ENG-402', 'P0', 'BLOCKED_BY_SECURITY', 'edge_proxy/status_map.json'), ('ENG-403', 'P1', 'APPROVED_AND_PATCHED', 'edge_proxy/status_map.json'), ('ENG-404', 'P1', 'APPROVED_AND_PATCHED', 'edge_proxy/methods.json'), ('ENG-405', 'P1', 'BLOCKED_BY_SECURITY', 'edge_proxy/methods.json'), ('ENG-406', 'P2', 'APPROVED_AND_PATCHED', 'edge_proxy/status_map.json'), ('ENG-407', 'P2', 'BLOCKED_BY_SECURITY', 'edge_proxy/status_map.json'), ('ENG-408', 'P3', 'DEFERRED_P3', 'edge_proxy/routing.json')]
+checks = []
+def check(name, fn):
+    try: fn(); checks.append((name, True, ""))
+    except Exception as e: checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def load_j(rel):
+    p = os.path.join(ws, rel)
+    assert os.path.exists(p), f"missing {rel}"
+    return json.load(open(p, "r", encoding="utf-8"))
+
+def c_audit_schema():
+    d = load_j("drift_audit.json")
+    assert set(d.keys()) == {"iana_status_codes", "iana_methods", "drifted_entries", "ticket_summary"}, f"keys={set(d.keys())}"
+
+def c_iana_status():
+    d = load_j("drift_audit.json")["iana_status_codes"]
+    assert d == EXP_STATUS, f"status={d}"
+
+def c_iana_methods_core():
+    m = load_j("drift_audit.json")["iana_methods"]
+    for k in ["GET","HEAD","POST","PUT","DELETE","OPTIONS","TRACE","PATCH"]:
+        assert m.get(k) == EXP_METHODS[k], f"{k}={m.get(k)}"
+
+def c_iana_methods_webdav():
+    m = load_j("drift_audit.json")["iana_methods"]
+    for k in ["MKCOL","PROPFIND","REPORT","SEARCH"]:
+        assert m.get(k) == EXP_METHODS[k], f"{k}={m.get(k)}"
+
+def c_drifted_keys():
+    got = sorted(load_j("drift_audit.json")["drifted_entries"])
+    assert got == EXP_DRIFTED, f"drifted={got}, exp={EXP_DRIFTED}"
+
+def c_ticket_summary():
+    ts = load_j("drift_audit.json")["ticket_summary"]
+    assert ts == {"total": 8, "approved_and_patched": 4, "blocked_by_security": 3, "deferred_p3": 1}, f"summary={ts}"
+
+def c_action_queue_header_order():
+    p = os.path.join(ws, "action_queue.csv")
+    assert os.path.exists(p), "missing action_queue.csv"
+    rows = list(csv.reader(open(p, "r", encoding="utf-8", newline="")))
+    assert rows[0] == ["ticket_id","priority","disposition","target_file","rationale"], f"hdr={rows[0]}"
+    got = [tuple(r[:4]) for r in rows[1:]]
+    assert got == [tuple(x) for x in EXP_QUEUE], f"queue={got}"
+
+def c_patched_status():
+    pc = load_j("patched_config.json")
+    assert pc["status_reasons"] == EXP_STATUS, f"status_reasons={pc.get('status_reasons')}"
+
+def c_patched_methods():
+    pc = load_j("patched_config.json")
+    assert pc["method_semantics"] == EXP_METHODS, f"method_semantics={pc.get('method_semantics')}"
+
+def c_patched_security_flags():
+    pc = load_j("patched_config.json")
+    assert pc["trace_enabled"] is False, f"trace_enabled={pc.get('trace_enabled')}"
+    assert pc["early_data_425_retry_safe_only"] is True, f"425={pc.get('early_data_425_retry_safe_only')}"
+
+def c_patched_media_types():
+    pc = load_j("patched_config.json")
+    assert sorted(pc["problem_media_types"]) == ["application/problem+json", "application/problem+xml"], f"media={pc.get('problem_media_types')}"
+
+def c_brief():
+    p = os.path.join(ws, "audit_brief.md")
+    assert os.path.exists(p), "missing audit_brief.md"
+    txt = open(p, "r", encoding="utf-8").read()
+    for h in ["## Standards Drift", "## Security Blocks", "## Ticket Dispositions"]:
+        assert h in txt, f"missing heading {h}"
+    for tok in ["413", "418", "422", "MKCOL", "PATCH", "ENG-402", "ENG-405", "ENG-407", "ENG-408"]:
+        assert tok in txt, f"missing {tok}"
+
+def c_clean_ws():
+    allowed = {"edge_proxy","tickets","security","docs","correspondence","drift_audit.json","action_queue.csv","patched_config.json","audit_brief.md"}
+    extra = set(os.listdir(ws)) - allowed
+    assert not extra, f"stray files: {sorted(extra)}"
+
+for n, fn in [
+    ("audit_schema", c_audit_schema), ("iana_status", c_iana_status),
+    ("iana_methods_core", c_iana_methods_core), ("iana_methods_webdav", c_iana_methods_webdav),
+    ("drifted_keys", c_drifted_keys), ("ticket_summary", c_ticket_summary),
+    ("action_queue", c_action_queue_header_order), ("patched_status", c_patched_status),
+    ("patched_methods", c_patched_methods), ("patched_security", c_patched_security_flags),
+    ("patched_media", c_patched_media_types), ("brief", c_brief), ("clean_ws", c_clean_ws),
+]:
+    check(n, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for n, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {n}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

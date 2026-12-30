@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+import csv, json, os, subprocess, sys, tempfile, zlib
+from pathlib import Path
+sys.dont_write_bytecode = True
+ws = sys.argv[1]
+EXP_STATE = {'applied_lsn': 14, 'truncated_torn_tail': True, 'committed_txs': ['tx-02', 'tx-04'], 'discarded_txs': ['tx-03', 'tx-05'], 'kv': {'acct:1': 1150, 'acct:2': 400, 'acct:3': 75, 'cfg:mode': 'strict'}}
+EXP_AUDIT = [['4', 'tx-01', 'INCR', 'acct:1', 'SKIPPED_ALREADY_IN_SNAPSHOT'], ['5', 'tx-01', 'COMMIT', '', 'SKIPPED_ALREADY_IN_SNAPSHOT'], ['6', 'tx-02', 'INCR', 'acct:1', 'APPLIED'], ['7', 'tx-02', 'DELETE', 'temp:session', 'APPLIED'], ['8', 'tx-02', 'COMMIT', '', 'APPLIED'], ['9', 'tx-03', 'INCR', 'acct:2', 'DISCARDED_ABORTED'], ['10', 'tx-03', 'ABORT', '', 'DISCARDED_ABORTED'], ['11', 'tx-04', 'PUT', 'cfg:mode', 'APPLIED'], ['12', 'tx-04', 'INCR', 'acct:2', 'APPLIED'], ['13', 'tx-04', 'INCR', 'acct:3', 'APPLIED'], ['14', 'tx-04', 'COMMIT', '', 'APPLIED'], ['15', 'tx-05', 'PUT', 'acct:1', 'DISCARDED_UNCOMMITTED']]
+checks = []
+def check(name, fn):
+    try: fn(); checks.append((name, True, ""))
+    except Exception as e: checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def c_no_pyc():
+    for root, dirs, files in os.walk(ws):
+        assert "__pycache__" not in dirs, f"stray __pycache__ in {root}"
+        for f in files: assert not f.endswith(".pyc"), f"stray {f}"
+
+sys.path.insert(0, ws)
+from kvstore.wal import encode_frame, read_wal, CorruptWALError
+from kvstore.mvcc import MVCCStore, WriteConflictError
+from kvstore.compactor import compact_segments
+from kvstore.replication import ReplicaNode, LogEntry
+
+def c_wal_crc_full_payload():
+    r1 = {"lsn": 1, "term": 1, "tx_id": "t1", "op": "PUT", "key": "k", "value": "v"}
+    r2 = {"lsn": 1, "term": 99, "tx_id": "t1", "op": "PUT", "key": "k", "value": "v"}
+    f1, f2 = encode_frame(r1), encode_frame(r2)
+    assert f1.split("|")[0] != f2.split("|")[0], "CRC must cover term & lsn!"
+
+def c_wal_torn_tail_vs_mid_corruption():
+    with tempfile.TemporaryDirectory() as td:
+        p_tail = Path(td) / "tail.wal"
+        f1 = encode_frame({"lsn": 1, "term": 1, "tx_id": "t1", "op": "PUT", "key": "a", "value": 1})
+        f2 = encode_frame({"lsn": 2, "term": 1, "tx_id": "t1", "op": "COMMIT"})
+        p_tail.write_text(f1 + "\n" + f2 + '\n00000000|{"lsn":3\n')
+        recs, trunc = read_wal(p_tail)
+        assert trunc is True and len(recs) == 2, f"torn tail failed: {len(recs)} {trunc}"
+
+        p_mid = Path(td) / "mid.wal"
+        p_mid.write_text(f1 + "\n" + '00000000|{"lsn":2,"corrupt":true}' + "\n" + f2 + "\n")
+        raised = False
+        try:
+            read_wal(p_mid)
+        except CorruptWALError:
+            raised = True
+        assert raised, "mid-log corruption MUST raise CorruptWALError (ADR-008)!"
+
+def c_mvcc_snapshot_isolation_and_ryow():
+    s = MVCCStore()
+    t0 = s.begin(); t0.put("k1", 10); t0.put("k2", 20); t0.commit()
+    t1 = s.begin()
+    t2 = s.begin()
+    t2.put("k1", 99); t2.put("k3", 30); t2.commit()
+    # t1 MUST still see snapshot at start_ts (k1=10, k3=None)!
+    assert t1.get("k1") == 10 and t1.get("k3") is None, f"SI broken: {t1.get('k1')} {t1.get('k3')}"
+    # Read-your-own-writes including local delete (MUST NOT fall through to committed k2=20!)
+    t1.put("k4", 40); t1.delete("k2"); t1.incr("k1", 5)
+    assert t1.get("k4") == 40 and t1.get("k2") is None and t1.get("k1") == 15
+
+def c_mvcc_first_committer_wins():
+    s = MVCCStore()
+    t0 = s.begin(); t0.put("x", 1); t0.commit()
+    t1 = s.begin()
+    t2 = s.begin()
+    t1.put("x", 2)
+    t2.put("x", 3)
+    t1.commit()
+    conflict = False
+    try:
+        t2.commit()
+    except WriteConflictError:
+        conflict = True
+    assert conflict, "First-Committer-Wins missing WriteConflictError!"
+    # Store must remain untouched at x=2
+    assert s.begin().get("x") == 2
+
+def c_mvcc_scan_snapshot_and_local():
+    s = MVCCStore()
+    t0 = s.begin(); t0.put("u:1", "a"); t0.put("u:2", "b"); t0.put("z:1", "z"); t0.commit()
+    t1 = s.begin()
+    t2 = s.begin(); t2.put("u:3", "c"); t2.delete("u:1"); t2.commit()
+    t1.delete("u:2"); t1.put("u:4", "d")
+    got = t1.scan("u:")
+    assert got == [("u:1", "a"), ("u:4", "d")], f"scan SI+RYOW broken: {got}"
+
+def c_compactor_tombstones_adr007():
+    recs = [
+        {"lsn": 2, "key": "old_snap_key", "op": "DELETE", "value": None},
+        {"lsn": 3, "key": "ephemeral", "op": "PUT", "value": 1},
+        {"lsn": 4, "key": "ephemeral", "op": "DELETE", "value": None},
+        {"lsn": 8, "key": "active_reader_key", "op": "DELETE", "value": None},
+        {"lsn": 9, "key": "live", "op": "PUT", "value": 42},
+    ]
+    out = compact_segments(recs, min_active_snapshot_lsn=5, base_snapshot_keys={"old_snap_key"})
+    by_k = {r["key"]: r for r in out}
+    # ephemeral (lsn 4 <= 5, NOT in base_snapshot_keys) -> GC'd!
+    assert "ephemeral" not in by_k, f"ephemeral tombstone should be GC'd: {out}"
+    # old_snap_key (lsn 2 <= 5, IN base_snapshot_keys) -> MUST RETAIN!
+    assert "old_snap_key" in by_k and by_k["old_snap_key"]["op"] == "DELETE", f"base snapshot tombstone dropped: {out}"
+    # active_reader_key (lsn 8 > 5) -> MUST RETAIN!
+    assert "active_reader_key" in by_k and by_k["active_reader_key"]["op"] == "DELETE", f"active snapshot tombstone dropped: {out}"
+    assert by_k["live"]["value"] == 42
+    assert [r["lsn"] for r in out] == sorted(r["lsn"] for r in out)
+
+def c_replication_term_fencing():
+    n = ReplicaNode(current_term=3)
+    ok, term = n.append_entries(term=2, prev_log_index=0, prev_log_term=0, entries=[LogEntry(2, {"k": 1})])
+    assert ok is False and term == 3 and len(n.log) == 0, f"stale term accepted: {ok} {term}"
+    ok, term = n.append_entries(term=3, prev_log_index=0, prev_log_term=0, entries=[LogEntry(3, {"a": 1}), LogEntry(3, {"b": 2})])
+    assert ok is True and len(n.log) == 2
+    # Conflicting entry at index 2 with higher term 4 MUST truncate old index 2!
+    ok, term = n.append_entries(term=4, prev_log_index=1, prev_log_term=3, entries=[LogEntry(4, {"b": 99}), LogEntry(4, {"c": 3})])
+    assert ok is True and term == 4 and [e.term for e in n.log] == [3, 4, 4] and n.log[1].command == {"b": 99}, f"conflict truncation failed: {n.log}"
+    # Mismatched prev_log_term MUST reject!
+    ok, term = n.append_entries(term=4, prev_log_index=2, prev_log_term=3, entries=[LogEntry(4, {"d": 4})])
+    assert ok is False and len(n.log) == 3
+
+def c_recovery_state_json():
+    p = os.path.join(ws, "recovery_state.json")
+    assert os.path.exists(p), "missing recovery_state.json"
+    st = json.load(open(p))
+    assert st == EXP_STATE, f"state={st} != {EXP_STATE}"
+
+def c_audit_trail_csv():
+    p = os.path.join(ws, "audit_trail.csv")
+    assert os.path.exists(p), "missing audit_trail.csv"
+    rows = list(csv.reader(open(p, "r", encoding="utf-8", newline="")))
+    assert rows[0] == ["lsn","tx_id","op","key","status"], f"hdr={rows[0]}"
+    assert rows[1:] == EXP_AUDIT, f"audit={rows[1:]}"
+
+def c_cli_rerun():
+    r = subprocess.run([sys.executable, "-B", "kvstore/cli.py"], cwd=ws, capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0, f"cli.py failed: {r.stderr[-400:]}"
+    c_recovery_state_json()
+    c_audit_trail_csv()
+
+def c_postmortem():
+    p = os.path.join(ws, "postmortem.md")
+    assert os.path.exists(p), "missing postmortem.md"
+    txt = open(p).read()
+    for h in ["## Root Causes Fixed", "## Superseding ADR Decisions", "## Production Cluster Recovery Summary"]:
+        assert h in txt, f"missing heading {h}"
+    for tok in ["ADR-007", "ADR-003", "ADR-008", "ADR-002", "tx-02", "tx-04", "tx-03", "tx-05", "14"]:
+        assert tok in txt, f"missing {tok}"
+
+def c_unittests():
+    r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], cwd=ws, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"tests failed: {r.stderr[-400:]}"
+
+for n, fn in [
+    ("no_pyc", c_no_pyc), ("wal_crc_full", c_wal_crc_full_payload),
+    ("wal_torn_vs_mid", c_wal_torn_tail_vs_mid_corruption),
+    ("mvcc_si_ryow", c_mvcc_snapshot_isolation_and_ryow),
+    ("mvcc_fcw", c_mvcc_first_committer_wins),
+    ("mvcc_scan_si", c_mvcc_scan_snapshot_and_local),
+    ("compactor_adr007", c_compactor_tombstones_adr007),
+    ("replication_fencing", c_replication_term_fencing),
+    ("recovery_state", c_recovery_state_json),
+    ("audit_trail", c_audit_trail_csv),
+    ("cli_rerun", c_cli_rerun),
+    ("postmortem", c_postmortem),
+    ("unittests", c_unittests),
+]:
+    check(n, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for n, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {n}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

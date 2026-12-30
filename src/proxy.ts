@@ -84,6 +84,11 @@ export class Limiter {
 		const limited = req.method !== "GET" && req.method !== "HEAD";
 		const t0 = Date.now();
 		const release = limited ? await this.sem(provider).acquire() : () => {};
+		// If the client disconnected while queued, release immediately instead of firing an orphaned upstream call.
+		if (req.destroyed || res.destroyed) {
+			release();
+			return;
+		}
 		const waited = Date.now() - t0;
 		if (limited) {
 			const st = this.runs.get(runId) ?? { requests: 0, queueMs: 0, maxQueueMs: 0 };
@@ -114,7 +119,7 @@ export class Limiter {
 		});
 		res.on("close", () => {
 			finish();
-			up.destroy();
+			if (!res.writableEnded) up.destroy();
 		});
 		req.pipe(up);
 	}

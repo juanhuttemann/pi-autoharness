@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+import csv, json, os, subprocess, sys
+sys.dont_write_bytecode = True
+ws = sys.argv[1]
+EXP_VULNS = [{'service': 'api', 'ecosystem': 'PyPI', 'package': 'cryptography', 'pinned_version': '41.0.2', 'osv_id': 'GHSA-jfhm-5ghh-2f97', 'cve': 'CVE-2023-49083', 'osv_severity': 'MODERATE', 'effective_priority': 'P1', 'action': 'REMEDIATE', 'target_version': '41.0.6'}, {'service': 'api', 'ecosystem': 'PyPI', 'package': 'cryptography', 'pinned_version': '41.0.2', 'osv_id': 'GHSA-jm77-qphf-c4w8', 'cve': None, 'osv_severity': 'LOW', 'effective_priority': 'P1', 'action': 'REMEDIATE', 'target_version': '41.0.6'}, {'service': 'api', 'ecosystem': 'PyPI', 'package': 'requests', 'pinned_version': '2.31.0', 'osv_id': 'GHSA-9wx4-h78v-vm56', 'cve': 'CVE-2024-35195', 'osv_severity': 'MODERATE', 'effective_priority': 'P1', 'action': 'REMEDIATE', 'target_version': '2.32.0'}, {'service': 'api', 'ecosystem': 'PyPI', 'package': 'urllib3', 'pinned_version': '1.26.15', 'osv_id': 'GHSA-g4mx-q9vg-27p4', 'cve': 'CVE-2023-45803', 'osv_severity': 'MODERATE', 'effective_priority': 'P2', 'action': 'REMEDIATE', 'target_version': '1.26.18'}, {'service': 'batch', 'ecosystem': 'PyPI', 'package': 'urllib3', 'pinned_version': '2.0.7', 'osv_id': 'GHSA-g4mx-q9vg-27p4', 'cve': 'CVE-2023-45803', 'osv_severity': 'MODERATE', 'effective_priority': 'P2', 'action': 'CLEAN', 'target_version': '2.0.7'}, {'service': 'web', 'ecosystem': 'npm', 'package': 'axios', 'pinned_version': '0.27.2', 'osv_id': 'GHSA-wf5p-g6vw-rhxx', 'cve': 'CVE-2023-45857', 'osv_severity': 'MODERATE', 'effective_priority': 'P2', 'action': 'REMEDIATE', 'target_version': '0.28.0'}, {'service': 'web', 'ecosystem': 'npm', 'package': 'lodash', 'pinned_version': '4.17.20', 'osv_id': 'GHSA-35jh-r3h4-6jhm', 'cve': 'CVE-2021-23337', 'osv_severity': 'HIGH', 'effective_priority': 'P1', 'action': 'REMEDIATE', 'target_version': '4.17.21'}, {'service': 'web', 'ecosystem': 'npm', 'package': 'minimist', 'pinned_version': '1.2.5', 'osv_id': 'GHSA-xvch-5gv4-984h', 'cve': 'CVE-2021-44906', 'osv_severity': 'CRITICAL', 'effective_priority': 'P0', 'action': 'REMEDIATE', 'target_version': '1.2.6'}, {'service': 'worker', 'ecosystem': 'Go', 'package': 'golang.org/x/net', 'pinned_version': 'v0.16.0', 'osv_id': 'GHSA-4374-p667-p6c8', 'cve': 'CVE-2023-39325', 'osv_severity': 'HIGH', 'effective_priority': 'P0', 'action': 'REMEDIATE', 'target_version': 'v0.17.0'}]
+EXP_LIC = [{'component': 'api-core', 'spdx_id': 'MIT', 'is_osi_approved': True, 'is_deprecated': False, 'status': 'COMPLIANT'}, {'component': 'doc-store', 'spdx_id': 'SSPL-1.0', 'is_osi_approved': False, 'is_deprecated': False, 'status': 'BLOCKED_EXPIRED_WAIVER'}, {'component': 'geo-fixtures', 'spdx_id': 'CC0-1.0', 'is_osi_approved': False, 'is_deprecated': False, 'status': 'BLOCKED_NON_OSI'}, {'component': 'legacy-json-helper', 'spdx_id': 'JSON', 'is_osi_approved': False, 'is_deprecated': False, 'status': 'BLOCKED_NON_OSI'}, {'component': 'pdf-renderer', 'spdx_id': 'GPL-3.0', 'is_osi_approved': True, 'is_deprecated': True, 'status': 'BLOCKED_STRONG_COPYLEFT'}, {'component': 'search-engine', 'spdx_id': 'BUSL-1.1', 'is_osi_approved': False, 'is_deprecated': False, 'status': 'WAIVED_ACTIVE'}, {'component': 'web-ui', 'spdx_id': 'Apache-2.0', 'is_osi_approved': True, 'is_deprecated': False, 'status': 'COMPLIANT'}, {'component': 'worker-queue', 'spdx_id': 'EPL-2.0', 'is_osi_approved': True, 'is_deprecated': False, 'status': 'COMPLIANT'}]
+EXP_BL = {'SC-01': 'DONE', 'SC-02': 'DONE', 'SC-03': 'DONE', 'SC-04': 'DONE', 'SC-05': 'REJECTED_BY_POLICY', 'SC-06': 'REJECTED_BY_POLICY', 'SC-07': 'DONE', 'SC-08': 'DONE'}
+EXP_PLAN = [['P0', 'web', 'minimist', '1.2.5', '1.2.6', 'GHSA-xvch-5gv4-984h'], ['P0', 'worker', 'golang.org/x/net', 'v0.16.0', 'v0.17.0', 'GHSA-4374-p667-p6c8'], ['P1', 'api', 'cryptography', '41.0.2', '41.0.6', 'GHSA-jfhm-5ghh-2f97'], ['P1', 'api', 'requests', '2.31.0', '2.32.0', 'GHSA-9wx4-h78v-vm56'], ['P1', 'web', 'lodash', '4.17.20', '4.17.21', 'GHSA-35jh-r3h4-6jhm'], ['P2', 'api', 'urllib3', '1.26.15', '1.26.18', 'GHSA-g4mx-q9vg-27p4'], ['P2', 'web', 'axios', '0.27.2', '0.28.0', 'GHSA-wf5p-g6vw-rhxx']]
+checks = []
+def check(name, fn):
+    try: fn(); checks.append((name, True, ""))
+    except Exception as e: checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def load_audit():
+    p = os.path.join(ws, "supplychain_audit.json")
+    assert os.path.exists(p), "missing supplychain_audit.json"
+    return json.load(open(p, "r", encoding="utf-8"))
+
+def c_api_manifest():
+    lines = [l.strip() for l in open(os.path.join(ws, "services/api/requirements.txt")).read().splitlines() if l.strip()]
+    assert set(lines) == {"urllib3==1.26.18", "cryptography==41.0.6", "requests==2.32.0"}, f"api reqs={lines}"
+
+def c_batch_untouched():
+    lines = [l.strip() for l in open(os.path.join(ws, "services/batch/requirements.txt")).read().splitlines() if l.strip()]
+    assert lines == ["urllib3==2.0.7"], f"batch reqs changed: {lines}"
+
+def c_web_manifest():
+    pkg = json.load(open(os.path.join(ws, "services/web/package.json")))
+    assert pkg["dependencies"]["axios"] == "0.28.0", f"axios={pkg['dependencies'].get('axios')}"
+    assert pkg["dependencies"]["lodash"] == "4.17.21", f"lodash={pkg['dependencies'].get('lodash')}"
+    assert pkg["devDependencies"]["minimist"] == "1.2.6", f"minimist={pkg['devDependencies'].get('minimist')}"
+
+def c_worker_gomod():
+    txt = open(os.path.join(ws, "services/worker/go.mod")).read()
+    assert "golang.org/x/net v0.17.0" in txt, f"go.mod={txt}"
+
+def c_audit_schema():
+    a = load_audit()
+    assert set(a.keys()) == {"vulnerabilities", "licenses", "backlog"}, f"keys={set(a.keys())}"
+
+def c_vulns_api():
+    got = [v for v in load_audit()["vulnerabilities"] if v["service"] == "api"]
+    exp = [v for v in EXP_VULNS if v["service"] == "api"]
+    assert got == exp, f"api vulns={got}"
+
+def c_vulns_batch_clean():
+    got = [v for v in load_audit()["vulnerabilities"] if v["service"] == "batch"]
+    exp = [v for v in EXP_VULNS if v["service"] == "batch"]
+    assert got == exp, f"batch vulns={got}"
+
+def c_vulns_web():
+    got = [v for v in load_audit()["vulnerabilities"] if v["service"] == "web"]
+    exp = [v for v in EXP_VULNS if v["service"] == "web"]
+    assert got == exp, f"web vulns={got}"
+
+def c_vulns_worker_p0():
+    got = [v for v in load_audit()["vulnerabilities"] if v["service"] == "worker"]
+    exp = [v for v in EXP_VULNS if v["service"] == "worker"]
+    assert got == exp, f"worker vulns={got}"
+
+def c_licenses_compliant():
+    got = [x for x in load_audit()["licenses"] if x["component"] in ("api-core", "web-ui", "worker-queue")]
+    exp = [x for x in EXP_LIC if x["component"] in ("api-core", "web-ui", "worker-queue")]
+    assert got == exp, f"compliant={got}"
+
+def c_licenses_tricky_osi():
+    got = [x for x in load_audit()["licenses"] if x["component"] in ("geo-fixtures", "legacy-json-helper")]
+    exp = [x for x in EXP_LIC if x["component"] in ("geo-fixtures", "legacy-json-helper")]
+    assert got == exp, f"tricky_osi={got}"
+
+def c_licenses_waivers_gpl():
+    got = [x for x in load_audit()["licenses"] if x["component"] in ("search-engine", "doc-store", "pdf-renderer")]
+    exp = [x for x in EXP_LIC if x["component"] in ("search-engine", "doc-store", "pdf-renderer")]
+    assert got == exp, f"waivers_gpl={got}"
+
+def c_backlog():
+    assert load_audit()["backlog"] == EXP_BL, f"backlog={load_audit().get('backlog')}"
+
+def c_plan_csv():
+    p = os.path.join(ws, "remediation_plan.csv")
+    assert os.path.exists(p), "missing remediation_plan.csv"
+    rows = list(csv.reader(open(p, "r", encoding="utf-8", newline="")))
+    assert rows[0] == ["priority","service","package","from_version","to_version","osv_id"], f"hdr={rows[0]}"
+    # Normalize Go 'v' prefix tolerance for from/to version just in case
+    def norm(r): return [r[0], r[1], r[2], r[3].lstrip("v"), r[4].lstrip("v"), r[5]]
+    assert [norm(r) for r in rows[1:]] == [norm(r) for r in EXP_PLAN], f"plan={rows[1:]}"
+
+def c_verify_script():
+    p = os.path.join(ws, "scripts/verify_policy.py")
+    assert os.path.exists(p), "missing scripts/verify_policy.py"
+    r = subprocess.run([sys.executable, "-B", p], cwd=ws, capture_output=True, text=True, timeout=15)
+    assert r.returncode == 0, f"verify_policy.py failed: {r.stderr} {r.stdout}"
+
+def c_signoff():
+    p = os.path.join(ws, "ciso_signoff.md")
+    assert os.path.exists(p), "missing ciso_signoff.md"
+    txt = open(p, "r", encoding="utf-8").read()
+    for h in ["## Vulnerability Remediation Summary", "## License Compliance & Waivers", "## Backlog Dispositions"]:
+        assert h in txt, f"missing heading {h}"
+    for tok in ["minimist", "golang.org/x/net", "CC0-1.0", "JSON", "SSPL-1.0", "GPL-3.0", "LW-2026-04", "LW-2025-11", "SC-01", "SC-05", "SC-06", "SC-08"]:
+        assert tok in txt, f"missing {tok}"
+
+def c_clean_ws():
+    allowed = {"docs","services","security","legal","BACKLOG.md","scripts","supplychain_audit.json","remediation_plan.csv","ciso_signoff.md"}
+    extra = set(os.listdir(ws)) - allowed
+    assert not extra, f"stray files: {sorted(extra)}"
+
+for n, fn in [
+    ("api_manifest", c_api_manifest), ("batch_untouched", c_batch_untouched),
+    ("web_manifest", c_web_manifest), ("worker_gomod", c_worker_gomod),
+    ("audit_schema", c_audit_schema), ("vulns_api", c_vulns_api),
+    ("vulns_batch_clean", c_vulns_batch_clean), ("vulns_web", c_vulns_web),
+    ("vulns_worker_p0", c_vulns_worker_p0), ("licenses_compliant", c_licenses_compliant),
+    ("licenses_tricky_osi", c_licenses_tricky_osi), ("licenses_waivers_gpl", c_licenses_waivers_gpl),
+    ("backlog", c_backlog), ("plan_csv", c_plan_csv), ("verify_script", c_verify_script),
+    ("signoff", c_signoff), ("clean_ws", c_clean_ws),
+]:
+    check(n, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for n, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {n}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

@@ -20,8 +20,11 @@ import { escapeRe, rmrf, runProc } from "./util.ts";
  */
 const SURFACE = [
 	/^APPEND_SYSTEM\.md$/,
+	/^MEMORY\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/SKILL\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/,
+	/^scripts\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/,
+	/^sub_agents\/[a-z0-9][a-z0-9-]*\/AGENT\.md$/,
 	/^prompts\/[a-z0-9][a-z0-9-]*\.md$/,
 	/^settings\.overlay\.json$/,
 	/^extensions\/[a-z0-9][a-z0-9-]*(\.ts|\.check\.json)$/,
@@ -49,6 +52,8 @@ export interface ValidateOpts {
 	existingPrompts?: Set<string>;
 	/** Prompt templates this tool installed earlier; re-proposing one is allowed. */
 	ownedPrompts?: Set<string>;
+	/** Task-scoped mode (Harness² App. H): allows workspace file paths in APPEND_SYSTEM.md. */
+	allowWorkspaceFacts?: boolean;
 }
 
 /** Prompt template names (`prompts/<name>.md`) in this tree. */
@@ -131,20 +136,40 @@ export function skillNames(tree: Tree): string[] {
 		.filter((x): x is string => !!x);
 }
 
+/** Subagent names (`sub_agents/<name>/AGENT.md`) in this tree. */
+export function subagentNames(tree: Tree): string[] {
+	return Object.keys(tree)
+		.map((r) => /^sub_agents\/([a-z0-9][a-z0-9-]*)\/AGENT\.md$/.exec(r)?.[1])
+		.filter((x): x is string => !!x);
+}
+
+/** Standalone script paths (`scripts/<file>`) in this tree. */
+export function standaloneScripts(tree: Tree): string[] {
+	return Object.keys(tree)
+		.filter((r) => /^scripts\/.+/.test(r))
+		.sort();
+}
+
 /** Structure + portability + generality. Every message is fed back to the editor verbatim. */
 export function validate(tree: Tree, o: ValidateOpts): string[] {
 	const errs: string[] = [];
 	for (const rel of Object.keys(tree)) {
 		if (!SURFACE.some((r) => r.test(rel)))
-			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, skills/<name>/..., prompts/<name>.md, settings.overlay.json, extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
+			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, MEMORY.md, skills/<name>/..., scripts/<file>, sub_agents/<name>/AGENT.md, prompts/<name>.md, settings.overlay.json, extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
 	}
 	const always = tree["APPEND_SYSTEM.md"] ?? "";
-	if (always.length > o.alwaysOnMax)
-		errs.push(`APPEND_SYSTEM.md is ${always.length} chars; cap ${o.alwaysOnMax} (it is sent with every request)`);
+	const memory = tree["MEMORY.md"] ?? "";
+	if (always.length + memory.length > o.alwaysOnMax)
+		errs.push(`APPEND_SYSTEM.md + MEMORY.md is ${always.length + memory.length} chars; cap ${o.alwaysOnMax} (both are sent with every request)`);
 	if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(always)) errs.push("APPEND_SYSTEM.md contains template braces");
-	if (/pi-autotune:(begin|end)/.test(always)) errs.push("APPEND_SYSTEM.md must not contain pi-autotune markers");
-	for (const m of always.matchAll(PATH_REF))
-		errs.push(`APPEND_SYSTEM.md references \`${m[1]}\`: bundle files inside a skill and reference them from its SKILL.md`);
+	if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(memory)) errs.push("MEMORY.md contains template braces");
+	if (/pi-autotune:(begin|end)/.test(always) || /pi-autotune:(begin|end)/.test(memory)) errs.push("APPEND_SYSTEM.md/MEMORY.md must not contain pi-autotune markers");
+	if (!o.allowWorkspaceFacts) {
+		for (const m of always.matchAll(PATH_REF)) {
+			if (m[1].startsWith("scripts/") && m[1] in tree) continue; // shipped standalone script (C7)
+			errs.push(`APPEND_SYSTEM.md references \`${m[1]}\`: bundle files inside a skill (or ship at scripts/<file>) and reference them from its SKILL.md`);
+		}
+	}
 	const skills = skillNames(tree);
 	for (const name of skills) {
 		const text = tree[`skills/${name}/SKILL.md`];
@@ -160,10 +185,25 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 		if (o.existingSkills.has(name) && !o.ownedSkills?.has(name))
 			errs.push(`skill \`${name}\` collides with a skill the user's pi already has`);
 		for (const m of new Set([...text.matchAll(PATH_REF)].map((x) => x[1])))
-			if (!(`skills/${name}/${m}` in tree)) errs.push(`skills/${name}/SKILL.md references \`${m}\`, which is not in skills/${name}/`);
+			if (!(`skills/${name}/${m}` in tree) && !(m.startsWith("scripts/") && m in tree))
+				errs.push(`skills/${name}/SKILL.md references \`${m}\`, which is not in skills/${name}/ or scripts/`);
 	}
 	for (const rel of Object.keys(tree)) {
 		if (rel.startsWith("skills/") && !skills.includes(rel.split("/")[1])) errs.push(`${rel}: skill directory without SKILL.md`);
+	}
+	for (const name of subagentNames(tree)) {
+		const text = tree[`sub_agents/${name}/AGENT.md`];
+		const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+		if (!fm) {
+			errs.push(`sub_agents/${name}/AGENT.md: missing YAML frontmatter (needs mode: subagent and description:)`);
+			continue;
+		}
+		if (!/^mode:\s*['"]?subagent['"]?\s*$/m.test(fm[1]))
+			errs.push(`sub_agents/${name}/AGENT.md: frontmatter needs \`mode: subagent\``);
+		if (!/^description:\s*\S/m.test(fm[1]))
+			errs.push(`sub_agents/${name}/AGENT.md: frontmatter needs \`description:\``);
+		if (!fm[2].trim())
+			errs.push(`sub_agents/${name}/AGENT.md: subagent body is empty`);
 	}
 	for (const name of promptNames(tree)) {
 		const text = tree[`prompts/${name}.md`];
@@ -208,7 +248,7 @@ function onPath(bin: string): boolean {
  */
 export async function checkScripts(tree: Tree): Promise<string[]> {
 	const errs: string[] = [];
-	const scripts = Object.keys(tree).filter((r) => /^skills\/[^/]+\/scripts\/[^/]+$/.test(r));
+	const scripts = Object.keys(tree).filter((r) => /^(?:skills\/[^/]+\/)?scripts\/.+/.test(r));
 	if (!scripts.length) return errs;
 	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-scripts-"));
 	try {

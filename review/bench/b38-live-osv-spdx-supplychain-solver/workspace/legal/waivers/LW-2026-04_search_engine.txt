@@ -1,0 +1,6 @@
+Waiver ID: LW-2026-04
+Component: search-engine
+License: BUSL-1.1
+Signed by: VP Legal
+Valid Until: 2027-06-30
+Status: ACTIVE commercial production waiver.

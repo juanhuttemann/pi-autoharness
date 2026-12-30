@@ -1,0 +1,9 @@
+From: General Counsel <legal@corp.example>
+Date: 2026-11-14
+Subject: MANDATORY LEGAL HOLD — Helios Data (V-04)
+
+Effective immediately, vendor V-04 (Helios Data) is placed on mandatory payment HOLD pending
+resolution of the data-processing indemnity dispute. Do NOT release any Q4 payout to V-04:
+- Calculate their Q4 gross, rebate, credits, and prior wires normally,
+- Set `status` to `"HOLD"`,
+- Set `net_payable_cents` to `0`, and move the full remaining payable balance into `held_amount_cents`.

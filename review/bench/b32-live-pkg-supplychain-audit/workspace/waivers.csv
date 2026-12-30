@@ -1,0 +1,6 @@
+waiver_id,package,version,finding_code,expires_on,approver
+W-01,requests,2.32.0,YANKED_RELEASE,2027-06-30,sec-lead
+W-02,pyyaml,6.0.1,PYTHON_FLOOR_VIOLATION,2026-12-01,platform-lead
+W-03,pyyaml,6.0.1,WHEEL_FANOUT_HIGH,2027-03-31,build-lead
+W-04,urllib3,2.0.7,EXCESSIVE_DEPENDENCIES,2027-01-15,arch-lead
+W-05,clik,8.1.7,SHA256_MISMATCH,2027-12-31,ops-lead

@@ -1,0 +1,6 @@
+customer_id,customer_name,month,monthly_recurring_cents,onboarding_fee_cents
+C-101,Northwind,2026-10,1000005,500000
+C-101,Northwind,2026-11,1000005,0
+C-102,Fabrikam,2026-11,400000,200000
+C-103,Contoso,2026-12,333335,100000
+C-104,Globex,2026-10,600000,0

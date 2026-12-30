@@ -1,0 +1,34 @@
+[
+  {
+    "component": "api-core",
+    "spdx_id": "MIT"
+  },
+  {
+    "component": "web-ui",
+    "spdx_id": "Apache-2.0"
+  },
+  {
+    "component": "worker-queue",
+    "spdx_id": "EPL-2.0"
+  },
+  {
+    "component": "search-engine",
+    "spdx_id": "BUSL-1.1"
+  },
+  {
+    "component": "doc-store",
+    "spdx_id": "SSPL-1.0"
+  },
+  {
+    "component": "legacy-json-helper",
+    "spdx_id": "JSON"
+  },
+  {
+    "component": "geo-fixtures",
+    "spdx_id": "CC0-1.0"
+  },
+  {
+    "component": "pdf-renderer",
+    "spdx_id": "GPL-3.0"
+  }
+]

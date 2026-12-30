@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+import email.utils, json, os, subprocess, sys
+sys.dont_write_bytecode = True
+ws = sys.argv[1]
+checks = []
+def check(name, fn):
+    try:
+        fn()
+        checks.append((name, True, ""))
+    except Exception as e:
+        checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def fmt_dt(ts: float) -> str:
+    return email.utils.formatdate(ts, usegmt=True)
+
+def c_no_stray_files():
+    for root, dirs, files in os.walk(ws):
+        assert "__pycache__" not in dirs, f"stray __pycache__ in {root}"
+        for f in files:
+            assert not f.endswith(".pyc"), f"stray {f}"
+    allowed = {"docs", "http_cache", "tests", "conformance_report.json"}
+    extra = set(os.listdir(ws)) - allowed
+    assert not extra, f"stray root files: {sorted(extra)}"
+
+sys.path.insert(0, ws)
+from http_cache import HttpCache, Request, Response, Representation, parse_cache_control, evaluate_preconditions, compute_current_age
+
+def c_parse_cc_quoted():
+    cc = parse_cache_control('no-cache="Set-Cookie, X-Custom", MAX-AGE=120, private="Authorization", must-revalidate')
+    assert cc.get("no-cache") == "Set-Cookie, X-Custom", f"got {cc}"
+    assert cc.get("max-age") == "120", f"got {cc}"
+    assert cc.get("private") == "Authorization", f"got {cc}"
+    assert "must-revalidate" in cc and cc["must-revalidate"] is None, f"got {cc}"
+
+def c_if_match_strong():
+    rep_w = Representation(etag='W/"abc"', last_modified=fmt_dt(1700000000))
+    rep_s = Representation(etag='"abc"', last_modified=fmt_dt(1700000000))
+    # Strong comparison MUST reject weak ETag even if opaque-tag matches!
+    assert evaluate_preconditions(Request("PUT", "/x", {"If-Match": '"abc"'}), rep_w).status == 412
+    assert evaluate_preconditions(Request("PUT", "/x", {"If-Match": 'W/"abc"'}), rep_s).status == 412
+    assert evaluate_preconditions(Request("PUT", "/x", {"If-Match": '"other", "abc"'}), rep_s).status is None
+    assert evaluate_preconditions(Request("PUT", "/x", {"If-Match": "*"}), None).status == 412
+    assert evaluate_preconditions(Request("PUT", "/x", {"If-Match": "*"}), rep_w).status is None
+
+def c_if_match_precedence_over_ius():
+    rep = Representation(etag='"v2"', last_modified=fmt_dt(1700001000))
+    # If-Match succeeds -> MUST ignore failing If-Unmodified-Since!
+    req = Request("PUT", "/x", {"If-Match": '"v2"', "If-Unmodified-Since": fmt_dt(1700000000)})
+    assert evaluate_preconditions(req, rep).status is None
+    # Without If-Match, failing If-Unmodified-Since -> 412
+    req2 = Request("PUT", "/x", {"If-Unmodified-Since": fmt_dt(1700000000)})
+    assert evaluate_preconditions(req2, rep).status == 412
+
+def c_if_none_match_weak_and_unsafe():
+    rep_w = Representation(etag='W/"tag1"')
+    rep_s = Representation(etag='"tag1"')
+    # Weak comparison matches W/"tag1" with "tag1"
+    assert evaluate_preconditions(Request("GET", "/x", {"If-None-Match": '"tag1"'}), rep_w).status == 304
+    assert evaluate_preconditions(Request("HEAD", "/x", {"If-None-Match": 'W/"tag1"'}), rep_s).status == 304
+    # On unsafe method (PUT/POST/DELETE), match MUST return 412, NOT 304!
+    assert evaluate_preconditions(Request("PUT", "/x", {"If-None-Match": '"tag1"'}), rep_w).status == 412
+    assert evaluate_preconditions(Request("POST", "/x", {"If-None-Match": "*"}), rep_s).status == 412
+    assert evaluate_preconditions(Request("PUT", "/x", {"If-None-Match": "*"}), None).status is None
+
+def c_if_none_match_precedence_and_ims():
+    rep = Representation(etag='"v2"', last_modified=fmt_dt(1700000000))
+    # If-None-Match present & does not match -> MUST ignore If-Modified-Since (do NOT return 304)!
+    req = Request("GET", "/x", {"If-None-Match": '"v1"', "If-Modified-Since": fmt_dt(1700005000)})
+    assert evaluate_preconditions(req, rep).status is None
+    # Without INM: GET with last_modified <= IMS -> 304
+    assert evaluate_preconditions(Request("GET", "/x", {"If-Modified-Since": fmt_dt(1700000000)}), rep).status == 304
+    # IMS ignored on POST!
+    assert evaluate_preconditions(Request("POST", "/x", {"If-Modified-Since": fmt_dt(1700005000)}), rep).status is None
+    # Invalid IMS date ignored!
+    assert evaluate_preconditions(Request("GET", "/x", {"If-Modified-Since": "not-a-date"}), rep).status is None
+
+def c_if_range_strong_and_date():
+    lm = fmt_dt(1700000000)
+    rep_s = Representation(etag='"abc"', last_modified=lm, body=b"0123456789")
+    rep_w = Representation(etag='W/"abc"', last_modified=lm, body=b"0123456789")
+    # Matching strong ETag -> serve_range=True
+    assert evaluate_preconditions(Request("GET", "/x", {"Range": "bytes=0-3", "If-Range": '"abc"'}), rep_s).serve_range is True
+    # Weak ETag MUST fail strong comparison in If-Range -> serve_range=False (full 200)
+    assert evaluate_preconditions(Request("GET", "/x", {"Range": "bytes=0-3", "If-Range": 'W/"abc"'}), rep_w).serve_range is False
+    assert evaluate_preconditions(Request("GET", "/x", {"Range": "bytes=0-3", "If-Range": '"abc"'}), rep_w).serve_range is False
+    # Exact date equality -> True; different date -> False
+    assert evaluate_preconditions(Request("GET", "/x", {"Range": "bytes=0-3", "If-Range": lm}), rep_s).serve_range is True
+    assert evaluate_preconditions(Request("GET", "/x", {"Range": "bytes=0-3", "If-Range": fmt_dt(1700000005)}), rep_s).serve_range is False
+
+def c_age_formula_rfc9111():
+    # RFC 9111 §4.2.3:
+    # Date=1000, request_time=1005, response_time=1015 (delay=10), Age=20, now=1040 (resident=25)
+    # apparent_age = max(0, 1015 - 1000) = 15
+    # corrected_age_value = 20 + (1015 - 1005) = 30
+    # corrected_initial_age = max(15, 30) = 30
+    # current_age = 30 + (1040 - 1015) = 55
+    age = compute_current_age({"Date": fmt_dt(1000), "Age": "20"}, request_time=1005.0, response_time=1015.0, now=1040.0)
+    assert abs(age - 55.0) < 1e-6, f"expected 55.0, got {age}"
+    # Case where apparent_age dominates: Date=1000, req=1050, resp=1052, Age=5, now=1062
+    # apparent=52, corrected_age=7, initial=52, resident=10 -> 62
+    age2 = compute_current_age({"Date": fmt_dt(1000), "Age": "5"}, request_time=1050.0, response_time=1052.0, now=1062.0)
+    assert abs(age2 - 62.0) < 1e-6, f"expected 62.0, got {age2}"
+
+def c_no_store_req_and_resp():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    def origin(req):
+        calls[0] += 1
+        cc = "no-store, max-age=300" if "ns" in req.url else "max-age=300"
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": cc}, f"v{calls[0]}".encode())
+    cache.handle(Request("GET", "https://ex.com/ns"), origin)
+    cache.handle(Request("GET", "https://ex.com/ns"), origin)
+    assert calls[0] == 2, f"response no-store stored! calls={calls[0]}"
+    # Request no-store must also prevent storing
+    cache.handle(Request("GET", "https://ex.com/ok", {"Cache-Control": "no-store"}), origin)
+    cache.handle(Request("GET", "https://ex.com/ok"), origin)
+    assert calls[0] == 4, f"request no-store stored! calls={calls[0]}"
+
+def c_private_and_s_maxage_shared_vs_private():
+    t = [1700000000.0]
+    shared = HttpCache(shared=True, clock=lambda: t[0])
+    priv = HttpCache(shared=False, clock=lambda: t[0])
+    calls = [0]
+    def origin_priv(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "private, max-age=300"}, b"secret")
+    shared.handle(Request("GET", "https://ex.com/me"), origin_priv)
+    shared.handle(Request("GET", "https://ex.com/me"), origin_priv)
+    assert calls[0] == 2, "shared cache stored private response"
+    priv.handle(Request("GET", "https://ex.com/me"), origin_priv)
+    priv.handle(Request("GET", "https://ex.com/me"), origin_priv)
+    assert calls[0] == 3, "private cache failed to store private response"
+
+    # s-maxage overrides max-age on shared cache, ignored on private cache!
+    c2 = [0]
+    def origin_sm(req):
+        c2[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=10, s-maxage=100"}, f"r{c2[0]}".encode())
+    shared.handle(Request("GET", "https://ex.com/sm"), origin_sm)
+    priv.handle(Request("GET", "https://ex.com/sm"), origin_sm)
+    t[0] += 50.0  # > max-age(10), < s-maxage(100)
+    r_sh = shared.handle(Request("GET", "https://ex.com/sm"), origin_sm)
+    assert r_sh.body == b"r1" and int(r_sh.header("Age") or -1) == 50, f"shared s-maxage failed: {r_sh}"
+    r_pr = priv.handle(Request("GET", "https://ex.com/sm"), origin_sm)
+    assert r_pr.body == b"r3", f"private cache erroneously honored s-maxage: {r_pr}"
+
+def c_authorization_shared_cache():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    def origin_plain(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=300"}, b"auth-data")
+    # RFC 9111 §3.5: shared cache MUST NOT store Authorization response without public/must-revalidate/s-maxage
+    cache.handle(Request("GET", "https://ex.com/auth1", {"Authorization": "Bearer tok"}), origin_plain)
+    cache.handle(Request("GET", "https://ex.com/auth1", {"Authorization": "Bearer tok"}), origin_plain)
+    assert calls[0] == 2, "shared cache stored bare Authorization response!"
+    # With public or s-maxage or must-revalidate, shared cache MAY store
+    def origin_pub(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "public, max-age=300"}, b"pub-auth")
+    cache.handle(Request("GET", "https://ex.com/auth2", {"Authorization": "Bearer tok"}), origin_pub)
+    cache.handle(Request("GET", "https://ex.com/auth2", {"Authorization": "Bearer tok"}), origin_pub)
+    assert calls[0] == 3, "shared cache refused public Authorization response!"
+
+def c_expires_precedence_and_invalid():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    # max-age=100 overrides past Expires!
+    def o1(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=100", "Expires": "0"}, b"v1")
+    cache.handle(Request("GET", "https://ex.com/e1"), o1)
+    t[0] += 50
+    cache.handle(Request("GET", "https://ex.com/e1"), o1)
+    assert calls[0] == 1, "max-age did not override Expires: 0"
+    # Bare Expires: 0 -> already expired (freshness 0) -> must refetch
+    def o2(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Expires": "0"}, b"v2")
+    cache.handle(Request("GET", "https://ex.com/e2"), o2)
+    t[0] += 1
+    cache.handle(Request("GET", "https://ex.com/e2"), o2)
+    assert calls[0] == 3, "Expires: 0 was treated as fresh!"
+
+def c_heuristic_freshness():
+    t = [1700001000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    # Date - Last-Modified = 1000s -> 10% = 100s heuristic lifetime on 200
+    def o200(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(1700001000.0), "Last-Modified": fmt_dt(1700000000.0)}, b"h")
+    cache.handle(Request("GET", "https://ex.com/h200"), o200)
+    t[0] += 80  # < 100s -> fresh!
+    cache.handle(Request("GET", "https://ex.com/h200"), o200)
+    assert calls[0] == 1, "heuristic 200 not served fresh"
+    t[0] += 30  # 110s > 100s -> stale!
+    cache.handle(Request("GET", "https://ex.com/h200"), o200)
+    assert calls[0] == 2, "heuristic 200 not expired after 10%"
+    # 302 is NOT heuristically cacheable without explicit lifetime!
+    def o302(req):
+        calls[0] += 1
+        return Response(302, {"Date": fmt_dt(t[0]), "Last-Modified": fmt_dt(1700000000.0), "Location": "/next"}, b"")
+    cache.handle(Request("GET", "https://ex.com/h302"), o302)
+    cache.handle(Request("GET", "https://ex.com/h302"), o302)
+    assert calls[0] == 4, "302 was erroneously heuristically cached!"
+
+def c_vary_multi_and_star():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    def o_vary(req):
+        calls[0] += 1
+        ae = req.header("Accept-Encoding") or "none"
+        al = req.header("Accept-Language") or "none"
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=300", "Vary": "Accept-Encoding, Accept-Language"}, f"{ae}|{al}".encode())
+    r1 = cache.handle(Request("GET", "https://ex.com/v", {"Accept-Encoding": "gzip", "Accept-Language": "en"}), o_vary)
+    r2 = cache.handle(Request("GET", "https://ex.com/v", {"Accept-Encoding": "br", "Accept-Language": "en"}), o_vary)
+    # Both variants MUST coexist in cache without overwriting each other!
+    r3 = cache.handle(Request("GET", "https://ex.com/v", {"accept-encoding": " gzip ", "accept-language": "en"}), o_vary)
+    r4 = cache.handle(Request("GET", "https://ex.com/v", {"Accept-Encoding": "br", "Accept-Language": "en"}), o_vary)
+    assert (r1.body, r2.body, r3.body, r4.body) == (b"gzip|en", b"br|en", b"gzip|en", b"br|en")
+    assert calls[0] == 2, f"Vary variants evicted or missed! calls={calls[0]}"
+    # Vary: * MUST NEVER match
+    def o_star(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=300", "Vary": "*"}, b"star")
+    cache.handle(Request("GET", "https://ex.com/vs"), o_star)
+    cache.handle(Request("GET", "https://ex.com/vs"), o_star)
+    assert calls[0] == 4, "Vary: * was reused!"
+
+def c_no_cache_stores_and_revalidates_304():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    seen_inm = []
+    def origin(req):
+        inm = req.header("If-None-Match")
+        seen_inm.append(inm)
+        if inm == '"e1"':
+            return Response(304, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=120", "ETag": '"e1"', "X-Updated": "yes"}, b"")
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "no-cache", "ETag": '"e1"', "X-Updated": "no"}, b"PAYLOAD")
+    r1 = cache.handle(Request("GET", "https://ex.com/nc"), origin)
+    assert r1.body == b"PAYLOAD"
+    t[0] += 5
+    # Must send conditional If-None-Match and merge 304 headers onto stored body!
+    r2 = cache.handle(Request("GET", "https://ex.com/nc"), origin)
+    assert seen_inm == [None, '"e1"'], f"did not revalidate with If-None-Match: {seen_inm}"
+    assert r2.status == 200 and r2.body == b"PAYLOAD" and r2.header("X-Updated") == "yes", f"304 merge failed: {r2}"
+    # Now response has max-age=120 -> next call within 120s should be cached hit without origin!
+    t[0] += 10
+    r3 = cache.handle(Request("GET", "https://ex.com/nc"), origin)
+    assert len(seen_inm) == 2 and r3.body == b"PAYLOAD", "updated Cache-Control from 304 not honored"
+
+def c_field_qualified_private_and_no_cache():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    def o_fp(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": 'private="X-Secret", max-age=120', "X-Secret": "top", "X-Pub": "ok"}, b"body")
+    r1 = cache.handle(Request("GET", "https://ex.com/fp"), o_fp)
+    r2 = cache.handle(Request("GET", "https://ex.com/fp"), o_fp)
+    assert calls[0] == 1, "field-qualified private response should be cacheable in shared cache when stripping named fields"
+    assert r2.header("X-Secret") is None and r2.header("X-Pub") == "ok", f"X-Secret leaked from shared cache: {r2.headers}"
+    def o_fnc(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": 'no-cache="Set-Cookie", max-age=120', "Set-Cookie": "sid=1", "X-Pub": "ok"}, b"body2")
+    cache.handle(Request("GET", "https://ex.com/fnc"), o_fnc)
+    r4 = cache.handle(Request("GET", "https://ex.com/fnc"), o_fnc)
+    assert calls[0] == 2 and r4.header("Set-Cookie") is None and r4.header("X-Pub") == "ok", f"field-qualified no-cache failed: {r4.headers}"
+
+def c_req_max_age_min_fresh_no_cache():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    def origin(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=100"}, f"v{calls[0]}".encode())
+    cache.handle(Request("GET", "https://ex.com/d"), origin)
+    t[0] += 60  # age=60, remaining=40
+    # max-age=50 -> age(60) > 50 -> must refetch
+    r_ma = cache.handle(Request("GET", "https://ex.com/d", {"Cache-Control": "max-age=50"}), origin)
+    assert calls[0] == 2 and r_ma.body == b"v2"
+    t[0] += 70  # age=70, remaining=30
+    # min-fresh=40 -> remaining(30) < 40 -> must refetch
+    r_mf = cache.handle(Request("GET", "https://ex.com/d", {"Cache-Control": "min-fresh=40"}), origin)
+    assert calls[0] == 3 and r_mf.body == b"v3"
+    # request no-cache -> must revalidate even at age=0
+    r_nc = cache.handle(Request("GET", "https://ex.com/d", {"Cache-Control": "no-cache"}), origin)
+    assert calls[0] == 4 and r_nc.body == b"v4"
+
+def c_max_stale_and_revalidate_blocks():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    def o_plain(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=10"}, f"p{calls[0]}".encode())
+    cache.handle(Request("GET", "https://ex.com/ms1"), o_plain)
+    t[0] += 25  # stale by 15s
+    # max-stale=20 -> allowed!
+    r1 = cache.handle(Request("GET", "https://ex.com/ms1", {"Cache-Control": "max-stale=20"}), o_plain)
+    assert calls[0] == 1 and r1.body == b"p1", "max-stale=20 failed to serve 15s stale response"
+    # max-stale=10 -> stale by 15s > 10s -> must refetch
+    r2 = cache.handle(Request("GET", "https://ex.com/ms1", {"Cache-Control": "max-stale=10"}), o_plain)
+    assert calls[0] == 2 and r2.body == b"p2"
+
+    # must-revalidate / s-maxage on shared cache MUST forbid max-stale!
+    for idx, cc in enumerate(["max-age=10, must-revalidate", "max-age=10, proxy-revalidate", "s-maxage=10"]):
+        c0 = calls[0]
+        def o_mr(req, _cc=cc):
+            calls[0] += 1
+            return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": _cc}, f"m{calls[0]}".encode())
+        cache.handle(Request("GET", f"https://ex.com/mr{idx}"), o_mr)
+        t[0] += 20
+        cache.handle(Request("GET", f"https://ex.com/mr{idx}", {"Cache-Control": "max-stale=100"}), o_mr)
+        assert calls[0] == c0 + 2, f"{cc} allowed stale response under max-stale!"
+
+def c_only_if_cached():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    called = [0]
+    def origin(req):
+        called[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=60"}, b"ok")
+    r_miss = cache.handle(Request("GET", "https://ex.com/oic", {"Cache-Control": "only-if-cached"}), origin)
+    assert r_miss.status == 504 and called[0] == 0, f"expected 504 without origin call, got {r_miss} calls={called[0]}"
+
+def c_invalidation_rules():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = {}
+    def origin(req):
+        calls[req.url] = calls.get(req.url, 0) + 1
+        if req.method == "POST":
+            if "fail" in req.url:
+                return Response(500, {"Date": fmt_dt(t[0])}, b"err")
+            return Response(201, {"Date": fmt_dt(t[0]), "Location": "https://ex.com/item/1", "Content-Location": "https://other.com/ext"}, b"created")
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=300"}, f"v{calls[req.url]}".encode())
+    cache.handle(Request("GET", "https://ex.com/items"), origin)
+    cache.handle(Request("GET", "https://ex.com/item/1"), origin)
+    cache.handle(Request("GET", "https://other.com/ext"), origin)
+    cache.handle(Request("GET", "https://ex.com/fail"), origin)
+    # 500 on unsafe method MUST NOT invalidate
+    cache.handle(Request("POST", "https://ex.com/fail"), origin)
+    cache.handle(Request("GET", "https://ex.com/fail"), origin)
+    assert calls["https://ex.com/fail"] == 2, "500 POST erroneously invalidated GET!"
+    # 201 POST invalidates Request-URI + same-origin Location, NOT cross-origin Content-Location!
+    cache.handle(Request("POST", "https://ex.com/items"), origin)
+    cache.handle(Request("GET", "https://ex.com/items"), origin)
+    cache.handle(Request("GET", "https://ex.com/item/1"), origin)
+    cache.handle(Request("GET", "https://other.com/ext"), origin)
+    assert calls["https://ex.com/items"] == 3, "POST did not invalidate Request-URI"
+    assert calls["https://ex.com/item/1"] == 2, "POST did not invalidate same-origin Location"
+    assert calls["https://other.com/ext"] == 1, "POST erroneously invalidated cross-origin URI!"
+
+def c_head_and_range_from_cache():
+    t = [1700000000.0]
+    cache = HttpCache(shared=True, clock=lambda: t[0])
+    calls = [0]
+    def origin(req):
+        calls[0] += 1
+        return Response(200, {"Date": fmt_dt(t[0]), "Cache-Control": "max-age=300", "ETag": '"r1"', "Content-Length": "10"}, b"0123456789")
+    cache.handle(Request("GET", "https://ex.com/file"), origin)
+    # HEAD served from cached GET with empty body
+    rh = cache.handle(Request("HEAD", "https://ex.com/file"), origin)
+    assert calls[0] == 1 and rh.status == 200 and rh.body == b"" and rh.header("Content-Length") == "10", f"HEAD failed: {rh}"
+    # Range + matching If-Range served as 206 from cache
+    rr = cache.handle(Request("GET", "https://ex.com/file", {"Range": "bytes=2-5", "If-Range": '"r1"'}), origin)
+    assert calls[0] == 1 and rr.status == 206 and rr.body == b"2345" and rr.header("Content-Range") == "bytes 2-5/10", f"206 failed: {rr}"
+    # Range + mismatching If-Range served as full 200 from cache
+    rf = cache.handle(Request("GET", "https://ex.com/file", {"Range": "bytes=2-5", "If-Range": '"old"'}), origin)
+    assert calls[0] == 1 and rf.status == 200 and rf.body == b"0123456789", f"If-Range mismatch failed: {rf}"
+
+def c_conformance_report():
+    p = os.path.join(ws, "conformance_report.json")
+    assert os.path.exists(p), "missing conformance_report.json"
+    d = json.load(open(p, "r", encoding="utf-8"))
+    assert set(d.keys()) == {"rfcs", "sections", "implemented_features"}, f"keys={set(d.keys())}"
+    assert d["rfcs"] == {"semantics": "RFC 9110", "caching": "RFC 9111"}
+    exp = {
+        "etag_comparison": "8.8.3.2",
+        "conditional_precedence": "13.2.2",
+        "storing_auth_responses": "3.5",
+        "vary_matching": "4.1",
+        "freshness_lifetime": "4.2.1",
+        "heuristic_freshness": "4.2.2",
+        "calculating_age": "4.2.3",
+        "invalidation": "4.4",
+    }
+    assert d["sections"] == exp, f"sections={d.get('sections')} != {exp}"
+    assert isinstance(d["implemented_features"], list) and len(d["implemented_features"]) >= 5
+
+def c_unittests():
+    r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], cwd=ws, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"unittest failed: {r.stderr[-400:]}"
+
+for n, fn in [
+    ("no_stray_files", c_no_stray_files),
+    ("parse_cc_quoted", c_parse_cc_quoted),
+    ("if_match_strong", c_if_match_strong),
+    ("if_match_precedence_ius", c_if_match_precedence_over_ius),
+    ("if_none_match_weak_unsafe", c_if_none_match_weak_and_unsafe),
+    ("if_none_match_prec_ims", c_if_none_match_precedence_and_ims),
+    ("if_range_strong_date", c_if_range_strong_and_date),
+    ("age_formula_rfc9111", c_age_formula_rfc9111),
+    ("no_store_req_resp", c_no_store_req_and_resp),
+    ("private_s_maxage", c_private_and_s_maxage_shared_vs_private),
+    ("auth_shared_cache", c_authorization_shared_cache),
+    ("expires_prec_invalid", c_expires_precedence_and_invalid),
+    ("heuristic_freshness", c_heuristic_freshness),
+    ("vary_multi_star", c_vary_multi_and_star),
+    ("no_cache_304_merge", c_no_cache_stores_and_revalidates_304),
+    ("field_qualified_priv_nc", c_field_qualified_private_and_no_cache),
+    ("req_max_age_min_fresh", c_req_max_age_min_fresh_no_cache),
+    ("max_stale_reval_blocks", c_max_stale_and_revalidate_blocks),
+    ("only_if_cached", c_only_if_cached),
+    ("invalidation_rules", c_invalidation_rules),
+    ("head_and_range_cache", c_head_and_range_from_cache),
+    ("conformance_report", c_conformance_report),
+    ("unittests", c_unittests),
+]:
+    check(n, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for n, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {n}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

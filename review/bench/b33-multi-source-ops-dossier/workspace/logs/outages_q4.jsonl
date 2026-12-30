@@ -1,0 +1,7 @@
+{"outage_id":"OUT-01","customer_id":"C-101","region":"iad","start":"2026-10-10T02:00:00Z","end":"2026-10-10T03:00:00Z"}
+{"outage_id":"OUT-02","customer_id":"C-101","region":"US-East-1","start":"2026-11-05T14:00:00-05:00","end":"2026-11-05T14:30:00-05:00"}
+{"outage_id":"OUT-02","customer_id":"C-101","region":"US-East-1","start":"2026-11-05T14:00:00-05:00","end":"2026-11-05T14:30:00-05:00"}
+{"outage_id":"OUT-03","customer_id":"C-101","region":"us-east","start":"2026-11-20T08:00:00Z","end":"2026-11-20T08:20:00Z"}
+{"outage_id":"OUT-04","customer_id":"C-102","region":"dub","start":"2026-11-12T10:00:00Z","end":"2026-11-12T10:25:00Z"}
+{"outage_id":"OUT-05","customer_id":"C-103","region":"ap-south-2","start":"2026-12-04T06:00:00+02:00","end":"2026-12-04T06:45:00+02:00"}
+{"outage_id":"OUT-06","customer_id":"C-104","region":"eu-west","start":"2026-10-18T01:00:00Z","end":"2026-10-18T01:20:00Z"}

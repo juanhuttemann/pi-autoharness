@@ -1,0 +1,4 @@
+tenant_id,tier,quota_bytes,total_usage_bytes,utilization_pct,over_quota
+acme,enterprise,2000000,1512000,75.60,false
+beta,pro,1048576,1060864,101.17,true
+gamma,starter,500000,512000,102.40,true

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -208,7 +208,7 @@ function folderTask(dir: string): Task {
 		title: `${basename(dir)}: ${prompt.split("\n").find((l) => l.trim())?.slice(0, 80) ?? ""}`,
 		prompt: `${prompt.trim()}\n\nWork in the current directory.`,
 		hiddenMarkers: [...markers],
-		hiddenPaths: [dir, dirname(dir)],
+		hiddenPaths: [dir],
 		async prepareWorkspace(dst) {
 			rmrf(dst);
 			if (hasWs) {
@@ -466,44 +466,112 @@ export function promptTask(id: string, prompt: string, snap: SnapMeta, work: str
 	};
 }
 
+function listEntries(root: string, skip: (rel: string) => boolean): string[] {
+	const out: string[] = [];
+	const walk = (d: string) => {
+		for (const n of readdirSync(d)) {
+			const p = join(d, n);
+			const rel = relative(root, p).split(sep).join("/");
+			if (skip(rel)) continue;
+			const st = lstatSync(p);
+			if (st.isDirectory()) walk(p);
+			else if (st.isFile() || st.isSymbolicLink()) out.push(rel);
+		}
+	};
+	if (existsSync(root)) walk(root);
+	return out.sort();
+}
+
+function entryExists(p: string): boolean {
+	try {
+		lstatSync(p);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function entryEquals(a: string, b: string): boolean {
+	let sa;
+	let sb;
+	try {
+		sa = lstatSync(a);
+		sb = lstatSync(b);
+	} catch {
+		return false;
+	}
+	if (sa.isSymbolicLink() !== sb.isSymbolicLink()) return false;
+	if (sa.isSymbolicLink()) return readlinkSync(a) === readlinkSync(b);
+	if (!sa.isFile() || !sb.isFile()) return false;
+	return readFileSync(a).equals(readFileSync(b));
+}
+
+function copyEntry(src: string, dst: string): void {
+	mkdirp(dirname(dst));
+	const st = lstatSync(src);
+	if (entryExists(dst)) rmrf(dst);
+	if (st.isSymbolicLink()) {
+		symlinkSync(readlinkSync(src), dst);
+	} else {
+		cpSync(src, dst, { verbatimSymlinks: true });
+	}
+}
+
 /**
  * Apply only non-heavy file additions, edits, and deletions between `baseDir` and `finalDir`
  * onto `targetRoot` (never touching `.git/`, `node_modules/`, `.venv/`, etc.).
+ * Skips any path that changed in `targetRoot` since `baseDir` (concurrent user edit) unless
+ * `opts.force` is true, returning those paths in `conflicts`.
  */
 export function applyWorkspaceChanges(
 	baseDir: string,
 	finalDir: string,
 	targetRoot: string,
-): { added: string[]; modified: string[]; removed: string[] } {
+	opts: { force?: boolean } = {},
+): { added: string[]; modified: string[]; removed: string[]; conflicts: string[] } {
 	const skip = (rel: string) => HEAVY.test(rel);
-	const baseFiles = new Set(listFiles(baseDir, skip));
-	const finalFiles = new Set(listFiles(finalDir, skip));
+	const baseFiles = new Set(listEntries(baseDir, skip));
+	const finalFiles = new Set(listEntries(finalDir, skip));
 	const added: string[] = [];
 	const modified: string[] = [];
 	const removed: string[] = [];
+	const conflicts: string[] = [];
 
 	for (const rel of [...finalFiles].sort()) {
 		const src = join(finalDir, rel);
 		const dst = join(targetRoot, rel);
+		const base = join(baseDir, rel);
 		if (!baseFiles.has(rel)) {
-			mkdirp(dirname(dst));
-			cpSync(src, dst);
-			added.push(rel);
-		} else {
-			const bBuf = readFileSync(join(baseDir, rel));
-			const fBuf = readFileSync(src);
-			if (!bBuf.equals(fBuf)) {
-				mkdirp(dirname(dst));
-				cpSync(src, dst);
-				modified.push(rel);
+			if (!opts.force && entryExists(dst) && !entryEquals(src, dst)) {
+				conflicts.push(rel);
+				continue;
 			}
+			copyEntry(src, dst);
+			added.push(rel);
+		} else if (!entryEquals(base, src)) {
+			if (!opts.force && entryExists(dst) && !entryEquals(base, dst) && !entryEquals(src, dst)) {
+				conflicts.push(rel);
+				continue;
+			}
+			copyEntry(src, dst);
+			modified.push(rel);
 		}
 	}
 	for (const rel of [...baseFiles].sort()) {
 		if (!finalFiles.has(rel)) {
-			rmrf(join(targetRoot, rel));
+			const dst = join(targetRoot, rel);
+			const base = join(baseDir, rel);
+			if (!opts.force && entryExists(dst) && !entryEquals(base, dst)) {
+				conflicts.push(rel);
+				continue;
+			}
+			if (entryExists(dst)) {
+				const st = lstatSync(dst);
+				if (st.isSymbolicLink()) unlinkSync(dst);
+				else rmrf(dst);
+			}
 			removed.push(rel);
 		}
 	}
-	return { added, modified, removed };
+	return { added, modified, removed, conflicts };
 }

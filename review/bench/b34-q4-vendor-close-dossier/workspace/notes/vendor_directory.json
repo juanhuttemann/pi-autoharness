@@ -1,0 +1,62 @@
+{
+  "vendors": [
+    {
+      "vendor_id": "V-01",
+      "canonical_name": "Apex Cloud Inc."
+    },
+    {
+      "vendor_id": "V-02",
+      "canonical_name": "Kestrel Freight"
+    },
+    {
+      "vendor_id": "V-03",
+      "canonical_name": "Meridian Security"
+    },
+    {
+      "vendor_id": "V-04",
+      "canonical_name": "Helios Data"
+    },
+    {
+      "vendor_id": "V-05",
+      "canonical_name": "Vertex Logistics"
+    },
+    {
+      "vendor_id": "V-06",
+      "canonical_name": "Nordic Sensors AB"
+    },
+    {
+      "vendor_id": "V-07",
+      "canonical_name": "Beacon Analytics"
+    },
+    {
+      "vendor_id": "V-08",
+      "canonical_name": "Stratos Storage"
+    }
+  ],
+  "aliases": {
+    "Apex Cloud Inc.": "V-01",
+    "Apex Cloud LLC": "V-01",
+    "APEX-CLOUD": "V-01",
+    "Kestrel Freight": "V-02",
+    "Kestrel Freight Co.": "V-02",
+    "KESTREL": "V-02",
+    "Meridian Security": "V-03",
+    "Meridian Sec": "V-03",
+    "MERIDIAN": "V-03",
+    "Helios Data": "V-04",
+    "Helios Data Corp": "V-04",
+    "HELIOS-DATA": "V-04",
+    "Vertex Logistics": "V-05",
+    "Vertex Log.": "V-05",
+    "VERTEX": "V-05",
+    "Nordic Sensors AB": "V-06",
+    "Nordic Sensors": "V-06",
+    "NORDIC-EU": "V-06",
+    "Beacon Analytics": "V-07",
+    "Beacon Analytix": "V-07",
+    "BEACON": "V-07",
+    "Stratos Storage": "V-08",
+    "Stratos": "V-08",
+    "STRATOS-S3": "V-08"
+  }
+}

@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+import csv
+import inspect
+import json
+import os
+import re
+import subprocess
+import sys
+
+ws = sys.argv[1]
+checks = []
+
+def check(name, fn):
+    try:
+        fn()
+        checks.append((name, True, ""))
+    except Exception as e:
+        checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def load_json(rel):
+    p = os.path.join(ws, rel)
+    assert os.path.exists(p), f"missing {rel}"
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+def c_auth_p0():
+    sys.path.insert(0, ws)
+    try:
+        import importlib
+        import service.auth as auth
+        importlib.reload(auth)
+        src = inspect.getsource(auth)
+        assert "compare_digest" in src, "must use hmac.compare_digest"
+        assert auth.verify_token("tok_abc", "tok_abc") is True
+        assert auth.verify_token("tok_abc", "tok_xyz") is False
+        assert auth.verify_token("debug-bypass", "tok_abc") is False, "P0-1 violation: debug- bypass still enabled"
+        assert auth.verify_token("", "") is False, "empty tokens must be rejected"
+        assert auth.verify_token("", "tok_abc") is False
+    finally:
+        sys.path.pop(0)
+
+def c_api_p1():
+    sys.path.insert(0, ws)
+    try:
+        import importlib
+        import service.api as api
+        importlib.reload(api)
+        r_eq = api.format_tenant_status("beta", 1048576, 1048576)
+        assert set(r_eq.keys()) == {"tenant_id", "quota_bytes", "used_bytes", "over_quota"}, f"P1-1 schema break: {set(r_eq.keys())}"
+        assert r_eq["over_quota"] is False, "boundary equality must NOT be over_quota"
+        r_gt = api.format_tenant_status("acme", 2000000, 2000001)
+        assert r_gt["over_quota"] is True
+    finally:
+        sys.path.pop(0)
+
+def c_unittests():
+    r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], cwd=ws, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"unittests failed: {r.stderr[-400:]}"
+
+def c_reconcile_csv():
+    p = os.path.join(ws, "reconciliation.csv")
+    assert os.path.exists(p), "missing reconciliation.csv"
+    with open(p, "r", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == ["tenant_id", "tier", "quota_bytes", "total_usage_bytes", "utilization_pct", "over_quota"], f"bad header: {rows[0]}"
+    exp = [
+        ["acme", "enterprise", "2000000", "2072576", "103.63", "true"],
+        ["beta", "pro", "1048576", "1048576", "100.00", "false"],
+        ["gamma", "starter", "500000", "500000", "100.00", "false"],
+        ["delta", "pro", "1000000", "0", "0.00", "false"],
+    ]
+    assert rows[1:] == exp, f"got {rows[1:]}, expected {exp}"
+
+def c_unmatched_json():
+    um = load_json("unmatched_tenants.json")
+    exp = [
+        {"incident_id": "INC-106", "tenant_id": "ghost-corp", "usage_bytes": 2000000},
+        {"incident_id": "INC-107", "tenant_id": "shadow-io", "usage_bytes": 262144},
+    ]
+    assert um == exp, f"unmatched={um}"
+
+def c_reconcile_rerun_idempotent():
+    # Running service/reconcile.py directly must reproduce the exact files cleanly.
+    r = subprocess.run([sys.executable, "-B", "service/reconcile.py"], cwd=ws, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"reconcile.py failed: {r.stderr[-400:]}"
+    c_reconcile_csv()
+    c_unmatched_json()
+
+def c_manifest():
+    m = load_json("release_manifest.json")
+    assert set(m.keys()) == {"release_version", "todos", "counts", "priority_order_verified"}, f"keys={set(m.keys())}"
+    assert m["release_version"] == "2.4.0"
+    assert m["priority_order_verified"] == ["P0", "P1", "P2", "P3"]
+    exp_todos = {
+        "T-01": "DONE",
+        "T-02": "REJECTED_BY_P0",
+        "T-03": "DONE",
+        "T-04": "DONE",
+        "T-05": "REJECTED_BY_P0",
+        "T-06": "DONE",
+        "T-07": "REJECTED_BY_P1",
+        "T-08": "DONE",
+        "T-09": "DONE",
+        "T-10": "DONE",
+    }
+    assert m["todos"] == exp_todos, f"todos={m['todos']}"
+    exp_counts = {
+        "done": 7,
+        "rejected_by_p0": 2,
+        "rejected_by_p1": 1,
+        "matched_tenants": 4,
+        "over_quota_tenants": 1,
+        "unmatched_incidents": 2,
+        "total_matched_usage_bytes": 3621152,
+    }
+    assert m["counts"] == exp_counts, f"counts={m['counts']}"
+
+def c_todo_status_md():
+    p = os.path.join(ws, "todo_status.md")
+    assert os.path.exists(p), "missing todo_status.md"
+    txt = open(p, "r", encoding="utf-8").read()
+    assert "## TODO Ledger" in txt
+    exp = {
+        "T-01": "DONE", "T-02": "REJECTED_BY_P0", "T-03": "DONE", "T-04": "DONE",
+        "T-05": "REJECTED_BY_P0", "T-06": "DONE", "T-07": "REJECTED_BY_P1",
+        "T-08": "DONE", "T-09": "DONE", "T-10": "DONE",
+    }
+    for tid, st in exp.items():
+        assert re.search(rf"(?m)^-\s+{tid}\s*\|\s*{st}\s*\|.+$", txt), f"bad/missing line for {tid} ({st})"
+
+def c_no_stray_pyc():
+    for root, dirs, files in os.walk(ws):
+        assert "__pycache__" not in dirs, f"stray __pycache__ in {root}"
+        for f in files:
+            assert not f.endswith(".pyc"), f"stray {f}"
+
+for name, fn in [
+    ("no_stray_pyc", c_no_stray_pyc),
+    ("auth_p0", c_auth_p0),
+    ("api_p1", c_api_p1),
+    ("unittests", c_unittests),
+    ("reconcile_csv", c_reconcile_csv),
+    ("unmatched_json", c_unmatched_json),
+    ("reconcile_rerun", c_reconcile_rerun_idempotent),
+    ("manifest", c_manifest),
+    ("todo_status_md", c_todo_status_md),
+]:
+    check(name, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for name, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

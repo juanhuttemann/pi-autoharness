@@ -10,7 +10,7 @@
 //     --out-dir <dir> [--k 1] [--mode parallel|sequential] [--probes 1] \
 //     [--max-turns 35] [--max-output-tokens 40000] [--concurrency 4] \
 //     [--split dev|core] [--tasks b13-cron,b17-template] [--with-adapt]
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,7 @@ const worker = opt("--worker") ?? "";
 const improver = opt("--improver") ?? worker;
 const outDir = resolve(opt("--out-dir") ?? "/var/tmp/pi-autotune-harness2-poc");
 const split = (opt("--split", "dev") ?? "dev") as "dev" | "core" | "train";
+const taskDirsOpt = opt("--task-dirs")?.split(",").map((s) => s.trim()).filter(Boolean);
 const taskFilter = opt("--tasks")?.split(",").map((s) => s.trim()).filter(Boolean);
 const k = Math.max(1, Number(opt("--k", "1")));
 const mode = (opt("--mode", "parallel") ?? "parallel") as "parallel" | "sequential";
@@ -134,7 +135,9 @@ const splits = readJson<{ train: string[]; dev: string[]; core: string[] }>(join
 	dev: [],
 	core: [],
 });
-let taskPaths = splits[split].map((p) => join(REPO_ROOT, p));
+let taskPaths = taskDirsOpt?.length
+	? taskDirsOpt.map((p) => resolve(REPO_ROOT, p))
+	: splits[split].map((p) => join(REPO_ROOT, p));
 let fullTasks = loadFolderTasks(taskPaths);
 if (taskFilter?.length) {
 	fullTasks = fullTasks.filter((t) => taskFilter.includes(t.id));
@@ -154,8 +157,16 @@ for (const d of [agentDir, stateDir, workDir, cpDir]) mkdirSync(d, { recursive: 
 if (!existsSync(join(agentDir, "models.json")) && existsSync(join(sourceAgentDir, "models.json"))) {
 	cpSync(join(sourceAgentDir, "models.json"), join(agentDir, "models.json"));
 }
+if (!existsSync(join(agentDir, "models-store.json")) && existsSync(join(sourceAgentDir, "models-store.json"))) {
+	cpSync(join(sourceAgentDir, "models-store.json"), join(agentDir, "models-store.json"));
+}
 if (!existsSync(join(agentDir, "auth.json")) && existsSync(join(sourceAgentDir, "auth.json"))) {
-	symlinkSync(join(sourceAgentDir, "auth.json"), join(agentDir, "auth.json"));
+	cpSync(join(sourceAgentDir, "auth.json"), join(agentDir, "auth.json"));
+	try {
+		chmodSync(join(agentDir, "auth.json"), 0o600);
+	} catch {
+		/* ignore */
+	}
 }
 if (!existsSync(join(agentDir, "settings.json"))) {
 	let srcSettings: Record<string, unknown> = {};

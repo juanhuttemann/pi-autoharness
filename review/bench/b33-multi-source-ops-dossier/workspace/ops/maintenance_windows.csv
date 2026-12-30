@@ -1,0 +1,4 @@
+window_id,canonical_region,status,start_utc,end_utc
+MW-01,us-east-1,announced,2026-10-10T02:30:00Z,2026-10-10T03:30:00Z
+MW-02,us-east-1,unannounced,2026-11-05T19:00:00Z,2026-11-05T20:00:00Z
+MW-03,eu-west-1,announced,2026-11-12T10:15:00Z,2026-11-12T10:25:00Z

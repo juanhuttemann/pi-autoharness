@@ -1,0 +1,8 @@
+From: Billing Ops <billing-ops@corp.example>
+Date: 2026-12-11
+Subject: Heads-up on Nordic Sensors (V-06) November CSV export
+
+Our EU subsidiary accidentally exported Nordic Sensors AB (V-06) rows in `ledgers/invoices_nov.csv`
+in **EUR** instead of USD (even though the column says `amount`). October and December exports for
+V-06 are already in USD. Please convert ONLY V-06's November invoice amounts from EUR to USD using
+the locked Q4 accounting rate: **1 EUR = 1.08 USD** (round each line `ROUND_HALF_UP` to integer USD cents).

@@ -15,8 +15,9 @@ and never sees the others' output.
   harness.
 
 Read `context/SUMMARY.md` first before inspecting transcripts. Contrast each candidate's
-rollout and deliverable with the reference rollouts. Did the edit fix a concrete bug,
-missed requirement, or wasted loop, leave behavior unchanged, or cause a regression?
+rollout and deliverable with the reference rollouts. When multiple base rollouts are present,
+read them as draws from ONE distribution: a failure that repeats across base rollouts is a
+real property of the base harness, whereas a one-off defect in 1/k is noise.
 These contrasts are evidence, not proof of correctness, because runs are noisy.
 
 Judge downside as heavily as upside:
@@ -24,6 +25,9 @@ Judge downside as heavily as upside:
   higher `toolErrors`, or a sharp jump in `turns` / `outputTokens` without fixing a clear
   bug or missed requirement in the deliverable as a **regression**: strip the added
   overhead or choose `KEEP_BASE`.
+- **IF ANY ROLLOUT ASSOCIATED WITH AN EDIT PRODUCED NOTHING (empty deliverable / failed run)**,
+  say so explicitly in `<notes>` and treat that edit as **UNSAFE** unless the rest of the
+  evidence is overwhelming. Never merge an edit from a non-delivering rollout without stating why.
 - When the reference run already produced a clean, complete deliverable with low error
   count and a candidate only adds extra process steps or tokens, prefer `KEEP_BASE`.
 - Be selective: merge supported changes across `inv` and `dom` candidates, revise

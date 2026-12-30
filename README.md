@@ -1,6 +1,8 @@
 # pi-autotune
 
-`pi-autotune` is a [Pi](https://docs.earendil.com/pi/latest/) extension implementing **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)). Model weights stay frozen; `pi-autotune` evolves the harness around your model (prompt rules, skills, helper scripts, templates, runtime settings, and extensions) and builds a reusable Experience Library across tasks.
+`pi-autotune` is a [Pi](https://docs.earendil.com/pi/latest/) extension implementing **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)). Model weights stay frozen; `pi-autotune` evolves the harness around your model (prompt rules, domain memory, skills, helper scripts, delegated subagents, templates, runtime settings, and opt-in extensions) and builds a reusable Experience Library across tasks.
+
+![How Harness² works](docs/learn-flow.svg)
 
 ## Commands
 
@@ -13,8 +15,6 @@
 | `/learn model` | Change the worker or improver model. |
 | `/learn undo` | Restore your Pi config to before the last `/learn` apply. |
 | `/learn stop` | Cancel a running `/learn`, `/solve`, or `/adapt` job. |
-
-![How Harness² works](docs/learn-flow.svg)
 
 ## Validated Results (Local `qwen4-35b-a3b`, Same Model for Worker & Improver)
 
@@ -50,10 +50,13 @@ On the first run, it asks once which model should act as the improver. Progress 
 | Surface | Role in Pi |
 |---|---|
 | `APPEND_SYSTEM.md` | Concise working rules (managed block `<!-- pi-autotune:begin -->` ... `end` when installed globally; your own text stays untouched) |
+| `MEMORY.md` | Durable domain memory persisted across tasks in a domain (mounted inside the managed always-on block) |
 | `skills/<name>/SKILL.md` + `scripts/` | On-demand skills and bundled helper scripts |
+| `scripts/<file>` | Standalone deterministic helper scripts (shebang + syntax checked, run via `bash`) |
+| `sub_agents/<name>/AGENT.md` | Delegated read-only subagents running in their own Pi SDK context via the auto-mounted `task` tool |
 | `prompts/<name>.md` | Reusable slash-command prompt templates |
 | `settings.overlay.json` | Allowlisted runtime tuning (`defaultTools` deltas, `defaultThinkingLevel`, `compaction`) merged into `settings.json` |
-| `extensions/<name>.ts` + `.check.json` | Custom tools, hooks, and finish checks verified offline in Pi with a scripted model |
+| `extensions/<name>.ts` + `.check.json` | Custom tools, hooks, and finish checks verified offline in Pi with a scripted model (preserved when present; opt-in via `"enableExtensions": true` in `config.json`) |
 
 ## Safety and configuration
 

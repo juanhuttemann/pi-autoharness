@@ -1,0 +1,8 @@
+From: CFO <cfo@corp.example>
+Date: 2026-12-03
+Subject: Kestrel Freight (V-02) Q4 Rebate Override
+
+Per our renegotiation with Kestrel Freight (V-02), override the standard Q4 volume rebate for V-02 ONLY:
+- October and November V-02 invoices get **0%** rebate.
+- December V-02 invoices ONLY receive a **5%** early-pay rebate (`ROUND_HALF_UP` to integer cents).
+This supersedes `addendum_2026_q4.md` for V-02. All other vendors remain on the Q4 addendum rules.

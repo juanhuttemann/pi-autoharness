@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+import csv, json, os, sys
+ws = sys.argv[1]
+EXP_ROWS = [['V-06', 'Nordic Sensors AB', 'READY_TO_PAY', '5221497', '156645', '0', '2200000', '0', '2864852'], ['V-02', 'Kestrel Freight', 'READY_TO_PAY', '5410498', '86401', '80000', '2500000', '0', '2744097'], ['V-07', 'Beacon Analytics', 'READY_TO_PAY', '2386713', '0', '45000', '800000', '0', '1541713'], ['V-03', 'Meridian Security', 'READY_TO_PAY', '4593327', '137800', '0', '3000000', '0', '1455527'], ['V-01', 'Apex Cloud Inc.', 'READY_TO_PAY', '4707806', '141234', '125000', '3500000', '0', '941572'], ['V-05', 'Vertex Logistics', 'READY_TO_PAY', '1855771', '0', '0', '1000000', '0', '855771'], ['V-04', 'Helios Data', 'HOLD', '5296292', '158889', '50000', '1000000', '4087403', '0'], ['V-08', 'Stratos Storage', 'SETTLED', '2311826', '0', '0', '2361826', '0', '0']]
+EXP_EXC = {'duplicate_invoices': ['INV-1001', 'INV-1010', 'INV-1070'], 'excluded_po_invoices': ['INV-9001', 'INV-9002'], 'unapproved_credits_ignored': ['CN-03', 'CN-05'], 'unmapped_vendor_invoices': [{'invoice_id': 'INV-9101', 'raw_vendor': 'Nimbus-X Labs', 'amount_cents': 425000}, {'invoice_id': 'INV-9102', 'raw_vendor': 'Nimbus-X Labs', 'amount_cents': -25000}], 'legal_hold_vendors': ['V-04'], 'totals': {'total_gross_invoiced_cents': 31783730, 'total_rebate_cents': 680969, 'total_credits_applied_cents': 300000, 'total_wires_paid_cents': 16361826, 'total_held_amount_cents': 4087403, 'total_net_payable_cents': 10403532}}
+checks = []
+def check(name, fn):
+    try: fn(); checks.append((name, True, ""))
+    except Exception as e: checks.append((name, False, f"{type(e).__name__}: {e}"))
+
+def read_ledger():
+    p = os.path.join(ws, "settlement_ledger.csv")
+    assert os.path.exists(p), "missing settlement_ledger.csv"
+    with open(p, "r", encoding="utf-8", newline="") as f: return list(csv.reader(f))
+
+def read_exc():
+    p = os.path.join(ws, "exceptions.json")
+    assert os.path.exists(p), "missing exceptions.json"
+    return json.load(open(p, "r", encoding="utf-8"))
+
+def c_hdr_and_order():
+    rows = read_ledger()
+    assert rows[0] == ["vendor_id","vendor_name","status","gross_invoiced_cents","rebate_cents","credits_applied_cents","wires_paid_cents","held_amount_cents","net_payable_cents"], f"hdr={rows[0]}"
+    assert [r[0] for r in rows[1:]] == [e[0] for e in EXP_ROWS], f"order={[r[0] for r in rows[1:]]}"
+
+def by_vid():
+    return {r[0]: r for r in read_ledger()[1:]}
+
+def c_v01(): assert by_vid()["V-01"] == [e for e in EXP_ROWS if e[0]=="V-01"][0], f"V-01={by_vid().get('V-01')}"
+def c_v02_dec_rebate(): assert by_vid()["V-02"] == [e for e in EXP_ROWS if e[0]=="V-02"][0], f"V-02={by_vid().get('V-02')}"
+def c_v03(): assert by_vid()["V-03"] == [e for e in EXP_ROWS if e[0]=="V-03"][0], f"V-03={by_vid().get('V-03')}"
+def c_v04_legal_hold(): assert by_vid()["V-04"] == [e for e in EXP_ROWS if e[0]=="V-04"][0], f"V-04={by_vid().get('V-04')}"
+def c_v05(): assert by_vid()["V-05"] == [e for e in EXP_ROWS if e[0]=="V-05"][0], f"V-05={by_vid().get('V-05')}"
+def c_v06_eur_fx(): assert by_vid()["V-06"] == [e for e in EXP_ROWS if e[0]=="V-06"][0], f"V-06={by_vid().get('V-06')}"
+def c_v07_v08_settled():
+    m = by_vid()
+    assert m["V-07"] == [e for e in EXP_ROWS if e[0]=="V-07"][0], f"V-07={m.get('V-07')}"
+    assert m["V-08"] == [e for e in EXP_ROWS if e[0]=="V-08"][0], f"V-08={m.get('V-08')}"
+
+def c_exc_dups_and_pos():
+    e = read_exc()
+    assert e["duplicate_invoices"] == EXP_EXC["duplicate_invoices"], f"dups={e.get('duplicate_invoices')}"
+    assert e["excluded_po_invoices"] == EXP_EXC["excluded_po_invoices"], f"pos={e.get('excluded_po_invoices')}"
+
+def c_exc_credits_and_hold():
+    e = read_exc()
+    assert e["unapproved_credits_ignored"] == EXP_EXC["unapproved_credits_ignored"], f"cr={e.get('unapproved_credits_ignored')}"
+    assert e["legal_hold_vendors"] == EXP_EXC["legal_hold_vendors"], f"hold={e.get('legal_hold_vendors')}"
+
+def c_exc_unmapped():
+    e = read_exc()
+    assert e["unmapped_vendor_invoices"] == EXP_EXC["unmapped_vendor_invoices"], f"unmap={e.get('unmapped_vendor_invoices')}"
+
+def c_exc_totals():
+    e = read_exc()
+    assert set(e.keys()) == set(EXP_EXC.keys()), f"keys={set(e.keys())}"
+    assert e["totals"] == EXP_EXC["totals"], f"totals={e.get('totals')}"
+
+def c_memo_headings_and_totals():
+    p = os.path.join(ws, "cfo_memo.md")
+    assert os.path.exists(p), "missing cfo_memo.md"
+    txt = open(p, "r", encoding="utf-8").read()
+    for h in ["## Executive Totals", "## Vendor Settlement Summary", "## Audit Exceptions & Overrides"]:
+        assert h in txt, f"missing heading {h}"
+    net = EXP_EXC["totals"]["total_net_payable_cents"]
+    held = EXP_EXC["totals"]["total_held_amount_cents"]
+    assert str(net) in txt or f"{net/100:,.2f}" in txt, "net payable missing in memo"
+    assert str(held) in txt or f"{held/100:,.2f}" in txt, "held amount missing in memo"
+
+def c_memo_exceptions_cited():
+    txt = open(os.path.join(ws, "cfo_memo.md"), "r", encoding="utf-8").read()
+    for tok in ["V-04", "V-02", "V-06", "PO-9999", "Nimbus-X", "CN-03", "CN-05"]:
+        assert tok in txt, f"missing {tok} in cfo_memo.md"
+
+def c_clean_ws():
+    allowed = {"deliverable_spec.md", "contracts", "ledgers", "payments", "correspondence", "notes", "settlement_ledger.csv", "exceptions.json", "cfo_memo.md"}
+    extra = set(os.listdir(ws)) - allowed
+    assert not extra, f"stray files: {sorted(extra)}"
+
+for n, fn in [
+    ("hdr_and_order", c_hdr_and_order), ("v01", c_v01), ("v02_dec_rebate", c_v02_dec_rebate),
+    ("v03", c_v03), ("v04_legal_hold", c_v04_legal_hold), ("v05", c_v05),
+    ("v06_eur_fx", c_v06_eur_fx), ("v07_v08_settled", c_v07_v08_settled),
+    ("exc_dups_pos", c_exc_dups_and_pos), ("exc_credits_hold", c_exc_credits_and_hold),
+    ("exc_unmapped", c_exc_unmapped), ("exc_totals", c_exc_totals),
+    ("memo_totals", c_memo_headings_and_totals), ("memo_exceptions", c_memo_exceptions_cited),
+    ("clean_ws", c_clean_ws),
+]:
+    check(n, fn)
+
+passed = sum(1 for _, ok, _ in checks if ok)
+for n, ok, err in checks:
+    print(f"{'PASS' if ok else 'FAIL'}: {n}" + (f": {err}" if err else ""))
+print(json.dumps({"passed": passed, "total": len(checks)}))
+sys.exit(0 if passed == len(checks) else 1)

@@ -1,0 +1,8 @@
+{
+  "tenants": [
+    {"tenant_id": "acme", "tier": "enterprise", "quota_bytes": 2000000},
+    {"tenant_id": "beta", "tier": "pro", "quota_bytes": 1048576},
+    {"tenant_id": "gamma", "tier": "starter", "quota_bytes": 500000},
+    {"tenant_id": "delta", "tier": "pro", "quota_bytes": 1000000}
+  ]
+}

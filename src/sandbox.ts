@@ -44,7 +44,15 @@ export function sandboxArgs(cmd: string, args: string[], o: SandboxOpts): [strin
 		if (!existsSync(mountRoot) || !statSync(mountRoot).isDirectory()) continue;
 		const resolved = realpathSync(mountRoot);
 		const needed = neededPaths.some((p) => p === resolved || p.startsWith(`${resolved}/`));
-		if (!needed) a.push("--tmpfs", resolved);
+		if (!needed) {
+			a.push("--tmpfs", resolved);
+			// On WSL2, /etc/resolv.conf symlinks to /mnt/wsl/resolv.conf; re-bind only that
+			// file read-only when network access is enabled so DNS resolution keeps working.
+			if (o.network && existsSync("/etc/resolv.conf")) {
+				const resolvTarget = realpathSync("/etc/resolv.conf");
+				if (resolvTarget.startsWith(`${resolved}/`)) a.push("--ro-bind", resolvTarget, resolvTarget);
+			}
+		}
 	}
 	if (o.hidden?.length) {
 		const masked = [...new Set(o.hidden.filter((h) => existsSync(h)).map((h) => realpathSync(h)))].sort((x, y) => x.length - y.length);

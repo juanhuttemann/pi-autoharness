@@ -1,0 +1,7 @@
+credit_id,vendor_id,issued_date,amount_cents,status,memo
+CN-01,V-01,2026-11-10,125000,approved,SLA credit Q3
+CN-02,V-02,2026-12-01,80000,approved,Damaged pallet
+CN-03,V-03,2026-12-05,200000,pending,Awaiting VP approval
+CN-04,V-04,2026-11-20,50000,approved,Duplicate billing
+CN-05,V-06,2026-12-14,150000,rejected,Out of scope
+CN-06,V-07,2026-12-02,45000,approved,Rate true-up

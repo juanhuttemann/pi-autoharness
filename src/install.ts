@@ -1,7 +1,9 @@
-import { copyFileSync, existsSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { applyOverlay, liveBlock, stripOwned } from "./agentdir.ts";
+import { applyOverlay, BEGIN, END, liveBlock, renderAlwaysBlock, stripOwned } from "./agentdir.ts";
 import { type Installed, loadInstalled, type Paths } from "./config.ts";
+import { SUBAGENT_RUNNER_FILE } from "./subagent-runner.ts";
+import { subagentNames } from "./surface.ts";
 import type { Tree } from "./tree.ts";
 import { mkdirp, readJson, rmrf, stamp, writeJson } from "./util.ts";
 
@@ -14,10 +16,13 @@ interface BackupManifest {
 
 function touchedPaths(...trees: Tree[]): string[] {
 	const s = new Set<string>(["APPEND_SYSTEM.md"]);
-	for (const t of trees)
+	for (const t of trees) {
 		for (const k of Object.keys(t)) {
+			if (k === "MEMORY.md") continue;
 			s.add(k === "settings.overlay.json" ? "settings.json" : k);
 		}
+		if (subagentNames(t).length > 0) s.add(SUBAGENT_RUNNER_FILE);
+	}
 	return [...s].sort();
 }
 
@@ -27,9 +32,12 @@ function touchedPaths(...trees: Tree[]): string[] {
  * would silently leave out a rule the user's pi is following, and undo could not restore it.
  */
 export function activeOverlay(p: Paths): Tree {
-	const { "APPEND_SYSTEM.md": recorded, ...rest } = loadInstalled(p)?.overlay ?? {};
+	const prev = loadInstalled(p)?.overlay ?? {};
+	const { "APPEND_SYSTEM.md": recorded, ...rest } = prev;
 	const live = liveBlock(p.agentDir);
 	if (live === null || !live.trim()) return rest;
+	const expected = renderAlwaysBlock(p.agentDir, prev);
+	if (expected && expected.trim() === live.trim()) return prev;
 	return { "APPEND_SYSTEM.md": recorded?.trim() === live.trim() ? recorded : live, ...rest };
 }
 
@@ -70,8 +78,12 @@ export function undo(p: Paths): string {
 	stripOwned(p.agentDir, cur.overlay);
 	// APPEND_SYSTEM.md may hold the user's own text, edited since the install: only our marked
 	// block is swapped back, never the whole file.
-	const prevAlways = m.previous?.overlay["APPEND_SYSTEM.md"];
-	if (prevAlways?.trim()) applyOverlay(p.agentDir, { "APPEND_SYSTEM.md": prevAlways });
+	const prevBlock = m.previous?.overlay ? renderAlwaysBlock(p.agentDir, m.previous.overlay) : "";
+	if (prevBlock) {
+		const ap = join(p.agentDir, "APPEND_SYSTEM.md");
+		const curText = existsSync(ap) ? readFileSync(ap, "utf8") : "";
+		writeFileSync(ap, `${curText.trim() ? `${curText.trimEnd()}\n\n` : ""}${BEGIN}\n${prevBlock}\n${END}\n`);
+	}
 	for (const [rel, existed] of Object.entries(m.files)) {
 		if (rel === "APPEND_SYSTEM.md") continue;
 		const dst = join(p.agentDir, rel);

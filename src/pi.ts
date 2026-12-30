@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { parseEvents, type RunStats } from "./events.ts";
 import { LoopGuard, type LoopGuardOpts } from "./loopguard.ts";
 import { type SandboxOpts, sandboxArgs } from "./sandbox.ts";
-import { runProc, writeText } from "./util.ts";
+import { killTree, runProc, writeText } from "./util.ts";
 
 /**
  * How to start pi again from inside pi. Upstream pi runs as `node .../cli.js`; compiled
@@ -74,6 +74,7 @@ function buildEnv(agentDir: string): NodeJS.ProcessEnv {
 
 function splitModel(model: string): [string, string] {
 	const slash = model.indexOf("/");
+	if (slash <= 0 || slash === model.length - 1) throw new Error(`invalid model id "${model}": expected "provider/model"`);
 	return [model.slice(0, slash), model.slice(slash + 1).split(":")[0]];
 }
 
@@ -177,11 +178,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 
 		const hardKill = () => {
 			if (!child.pid) return;
-			try {
-				process.kill(-child.pid, "SIGKILL");
-			} catch {
-				/* gone */
-			}
+			killTree(child.pid);
 			try {
 				child.kill("SIGKILL");
 			} catch {
@@ -228,6 +225,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 				data?: { disposition?: string };
 				message?: {
 					role?: string;
+					stopReason?: string;
 					usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number; totalTokens?: number };
 					content?: Array<{ type?: string; name?: string; arguments?: unknown }>;
 				};
@@ -253,9 +251,15 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 				liveOutTokens += outTok;
 				liveTotalTokens += totTok;
 				if (!budgetExceeded) {
-					if (r.maxTurns && liveTurns >= r.maxTurns) budgetExceeded = `maxTurns (${liveTurns}/${r.maxTurns})`;
-					else if (r.maxOutputTokens && liveOutTokens >= r.maxOutputTokens) budgetExceeded = `maxOutputTokens (${liveOutTokens}/${r.maxOutputTokens})`;
-					else if (r.maxTotalTokens && liveTotalTokens >= r.maxTotalTokens) budgetExceeded = `maxTotalTokens (${liveTotalTokens}/${r.maxTotalTokens})`;
+					const hasToolCalls = Array.isArray(ev.message.content) && ev.message.content.some((b) => b.type === "toolCall");
+					const wantsMoreTurns = hasToolCalls || ev.message.stopReason === "toolUse" || turnIdx < turns.length;
+					if (r.maxTurns && (liveTurns > r.maxTurns || (liveTurns >= r.maxTurns && wantsMoreTurns))) {
+						budgetExceeded = `maxTurns (${liveTurns}/${r.maxTurns})`;
+					} else if (r.maxOutputTokens && liveOutTokens >= r.maxOutputTokens) {
+						budgetExceeded = `maxOutputTokens (${liveOutTokens}/${r.maxOutputTokens})`;
+					} else if (r.maxTotalTokens && liveTotalTokens >= r.maxTotalTokens) {
+						budgetExceeded = `maxTotalTokens (${liveTotalTokens}/${r.maxTotalTokens})`;
+					}
 					if (budgetExceeded) {
 						send({ id: `abort-${++reqSeq}`, type: "abort" });
 						turnIdx = turns.length;

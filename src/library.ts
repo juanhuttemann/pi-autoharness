@@ -47,7 +47,56 @@ export interface EntryStats {
 	retiredReason?: string;
 }
 
+export interface ReflectEditRow {
+	component: string;
+	candidates: string;
+	change: string;
+	observed: string;
+	verdict: "helped" | "hurt" | "no observed effect" | "confounded";
+}
+
+const VALID_VERDICTS = new Set<ReflectEditRow["verdict"]>(["helped", "hurt", "no observed effect", "confounded"]);
+
+/**
+ * Parse structured per-component edit attribution rows from the reflector's `<edits>` block
+ * (Harness² Appendix H). Defaults unrecognized verdicts to `"confounded"` to avoid
+ * poisoning the library with invented attributions.
+ */
+export function parseReflectEdits(text: string): ReflectEditRow[] {
+	const blocks = [...text.matchAll(/<edits>([\s\S]*?)<\/edits>/gi)].map((m) => m[1]);
+	if (!blocks.length) return [];
+	const rows: ReflectEditRow[] = [];
+	for (const block of blocks) {
+		let cur: Partial<ReflectEditRow> = {};
+		const flush = () => {
+			if (cur.component && (cur.change || cur.observed)) {
+				const rawVerdict = (cur.verdict ?? "confounded").toLowerCase().trim() as ReflectEditRow["verdict"];
+				rows.push({
+					component: cur.component.trim(),
+					candidates: (cur.candidates ?? "").trim(),
+					change: (cur.change ?? "").trim(),
+					observed: (cur.observed ?? "").trim(),
+					verdict: VALID_VERDICTS.has(rawVerdict) ? rawVerdict : "confounded",
+				});
+			}
+			cur = {};
+		};
+		for (const raw of block.split("\n")) {
+			const line = raw.replace(/^[\s*-]+/, "").trim();
+			if (!line) continue;
+			const m = /^(component|candidates|change|observed|verdict)\s*:\s*(.*)$/i.exec(line);
+			if (!m) continue;
+			const key = m[1].toLowerCase() as keyof ReflectEditRow;
+			if (key === "component" && cur.component) flush();
+			(cur as Record<string, string>)[key] = m[2].trim();
+		}
+		flush();
+	}
+	return rows;
+}
+
 const ARCHIVE = "_archive";
+const EDITS_DIR = "_edits";
 
 export function domainOf(experience: string): string {
 	const m = /^##\s*Domain\s*\n+\s*([^\n]+)/im.exec(experience);
@@ -75,9 +124,22 @@ export class Library {
 	entries(): string[] {
 		if (!existsSync(this.dir)) return [];
 		return readdirSync(this.dir)
-			.filter((e) => e !== ARCHIVE && existsSync(join(this.dir, e, "EXPERIENCE.md")))
+			.filter((e) => e !== ARCHIVE && e !== EDITS_DIR && existsSync(join(this.dir, e, "EXPERIENCE.md")))
 			.filter((e) => this.stats(e).status === "active")
 			.sort((a, b) => this.stats(a).created.localeCompare(this.stats(b).created));
+	}
+
+	/** Persist per-component edit attribution rows even when no durable EXPERIENCE.md is warranted (App. H). */
+	recordEdits(task: string, job: string, rows: ReflectEditRow[]): void {
+		if (!rows.length) return;
+		const p = join(this.dir, EDITS_DIR, `${task}.json`);
+		const prev = readJson<Array<{ job: string; at: string; rows: ReflectEditRow[] }>>(p, []);
+		prev.push({ job, at: new Date().toISOString(), rows });
+		writeJson(p, prev);
+	}
+
+	editsFor(task: string): Array<{ job: string; at: string; rows: ReflectEditRow[] }> {
+		return readJson<Array<{ job: string; at: string; rows: ReflectEditRow[] }>>(join(this.dir, EDITS_DIR, `${task}.json`), []);
 	}
 
 	experience(e: string): string {

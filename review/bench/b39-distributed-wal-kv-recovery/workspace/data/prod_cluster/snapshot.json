@@ -1,0 +1,9 @@
+{
+  "snapshot_lsn": 5,
+  "kv": {
+    "acct:1": 1000,
+    "acct:2": 500,
+    "temp:session": "stale",
+    "cfg:mode": "standard"
+  }
+}

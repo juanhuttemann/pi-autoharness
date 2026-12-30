@@ -1,0 +1,94 @@
+{
+  "rules": [
+    {
+      "rule_id": "R-01",
+      "severity": "P0",
+      "rfc": "RFC9110",
+      "section": "15.1",
+      "description": "Status codes eligible for heuristic caching without explicit freshness",
+      "configured_value": [200, 203, 204, 206, 300, 301, 302, 404, 405, 410, 414, 501],
+      "claimed_rfc_rule": "RFC 9110 15.1 lists 302 as heuristically cacheable and omits 308"
+    },
+    {
+      "rule_id": "R-02",
+      "severity": "P1",
+      "rfc": "RFC9110",
+      "section": "9.2.1",
+      "description": "HTTP methods treated as safe by prefetchers",
+      "configured_value": ["GET", "HEAD", "OPTIONS", "TRACE"],
+      "claimed_rfc_rule": "GET, HEAD, OPTIONS, TRACE are safe"
+    },
+    {
+      "rule_id": "R-03",
+      "severity": "P1",
+      "rfc": "RFC9110",
+      "section": "9.2.2",
+      "description": "HTTP methods eligible for automatic idempotent retry",
+      "configured_value": ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT", "TRACE"],
+      "claimed_rfc_rule": "POST is idempotent alongside PUT, DELETE, and safe methods"
+    },
+    {
+      "rule_id": "R-04",
+      "severity": "P1",
+      "rfc": "RFC9110",
+      "section": "5.6.2",
+      "description": "Allowed punctuation characters in HTTP token (tchar)",
+      "configured_value": ["!", "#", "$", "%", "&", "'", "*", "+", "-", ".", "^", "_", "`", "|", "~", "@"],
+      "claimed_rfc_rule": "tchar includes @ in addition to the standard 15 symbols"
+    },
+    {
+      "rule_id": "R-05",
+      "severity": "P0",
+      "rfc": "RFC9111",
+      "section": "5.2.2.3",
+      "description": "Companion directive emitted alongside must-understand",
+      "configured_value": "no-cache",
+      "claimed_rfc_rule": "RFC 9111 5.2.2.3 says must-understand SHOULD be paired with no-cache"
+    },
+    {
+      "rule_id": "R-06",
+      "severity": "P2",
+      "rfc": "RFC9111",
+      "section": "4.2.2",
+      "description": "Default heuristic freshness percentage of Last-Modified age",
+      "configured_value": 10,
+      "claimed_rfc_rule": "Typical fraction is 10%"
+    },
+    {
+      "rule_id": "R-07",
+      "severity": "P1",
+      "rfc": "RFC9111",
+      "section": "5.2.1",
+      "description": "Recognized Cache-Control request directives",
+      "configured_value": ["max-age", "max-stale", "min-fresh", "no-cache", "no-store", "no-transform", "only-if-cached"],
+      "claimed_rfc_rule": "7 standard request directives"
+    },
+    {
+      "rule_id": "R-08",
+      "severity": "P0",
+      "rfc": "RFC9535",
+      "section": "2.1",
+      "description": "Accepted JSONPath integer index range [min, max]",
+      "configured_value": [-9007199254740992, 9007199254740992],
+      "claimed_rfc_rule": "I-JSON exact integer bounds are [-2^53, 2^53]"
+    },
+    {
+      "rule_id": "R-09",
+      "severity": "P1",
+      "rfc": "RFC9535",
+      "section": "2.4",
+      "description": "Enabled standard JSONPath function extensions",
+      "configured_value": ["count", "length", "match", "search", "sum", "value"],
+      "claimed_rfc_rule": "RFC 9535 defines 6 built-in functions including sum()"
+    },
+    {
+      "rule_id": "R-10",
+      "severity": "P1",
+      "rfc": "RFC9535",
+      "section": "2.4.1",
+      "description": "JSONPath function expression type system",
+      "configured_value": ["LogicalType", "NodesType", "ValueType"],
+      "claimed_rfc_rule": "Table 13 defines LogicalType, NodesType, ValueType"
+    }
+  ]
+}

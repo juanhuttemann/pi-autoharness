@@ -117,18 +117,21 @@ async function handlePrompt(prompt) {
 		}
 	} else if (prompt.includes("MECHANISM editor")) {
 		say("<notes>\nKEEP_BASE -> nothing here needed code\n</notes>");
-	} else if (prompt.includes("ANONYMIZED SELECTOR")) {
-		const pool = join(ctx, "pool");
-		const ids = readdirSync(pool).sort();
-		// Pick the candidate that includes verify-run skill, else the first anonymized candidate.
-		const best = ids.find((id) => existsSync(join(pool, id, "harness", "skills", "verify-run", "SKILL.md"))) ?? ids[0];
-		say(`<notes>\nSELECT ${best} -> its probe checked the script output unlike the reference\n</notes>`);
-	} else if (prompt.includes("COMPOSER")) {
+	} else if (prompt.includes("ANONYMIZED FINAL SELECTOR") || prompt.includes("ANONYMIZED SELECTOR")) {
+		const candDir = join(ctx, "candidates");
+		const files = existsSync(candDir) ? readdirSync(candDir).filter((f) => f.endsWith(".md")).sort() : [];
+		const ids = files.map((f) => f.slice(0, -3));
+		// Harness-blind selection: pick the candidate whose rendered deliverable created checked.txt.
+		const best = ids.find((id) => read(join(candDir, `${id}.md`)).includes("checked.txt")) ?? ids[0] ?? "KEEP_BASE";
+		say(`<why>\nDELIVERY: ${best} delivered checked.txt cleanly.\n</why>\n\n\`\`\`choice\n${best}\n\`\`\``);
+	} else if (prompt.includes("SEQUENTIAL COMPOSER") || prompt.includes("COMPOSER")) {
 		const pool = join(ctx, "pool");
 		const m = /composer (\d+) of (\d+)/.exec(prompt);
 		const j = m ? Number(m[1]) : 1;
 		const ids = readdirSync(pool).sort();
-		const pick = ids[(j - 1) % ids.length];
+		const invId = ids.find((id) => id.startsWith("inv"));
+		const domId = ids.find((id) => id.startsWith("dom"));
+		const pick = (j % 2 === 1 ? invId : domId) ?? ids[(j - 1) % ids.length];
 		cpSync(join(pool, pick, "harness"), join(ctx, "harness"), { recursive: true });
 		// Make each composer's tree DISTINCT but VALID so the k>1 dedup keeps >1 unique composition
 		// and the anonymized selector path actually fires (otherwise identical trees dedup to one and

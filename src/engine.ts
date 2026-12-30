@@ -6,14 +6,15 @@ import { configHash, makeEditorAgent, makeProbeAgent, type Route, routeModels, s
 import type { Config, Paths } from "./config.ts";
 import { checkExtensions, extensionErrorsIn, type PiReference, REFERENCE_DOCS } from "./extcheck.ts";
 import { leakHits } from "./events.ts";
-import { Library, provenance, retiredReason } from "./library.ts";
+import { Library, parseReflectEdits, provenance, type ReflectEditRow, retiredReason } from "./library.ts";
 import { type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
+import { renderDeliverable } from "./render.ts";
 import { sandboxProblem } from "./sandbox.ts";
 import { checkScripts, extensionNames, extensionOf, promptNames, skillNames, validate } from "./surface.ts";
 import type { Score, Task } from "./tasks.ts";
 import { readTree, type Tree, treeDiff, treeHash, treesEqual, writeTree } from "./tree.ts";
-import { mkdirp, readJson, rmrf, Semaphore, writeJson, writeText } from "./util.ts";
+import { mkdirp, readJson, rmrf, Semaphore, sha256, writeJson, writeText } from "./util.ts";
 
 const PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
 const prompt = (name: string) => readFileSync(join(PROMPTS, `${name}.md`), "utf8");
@@ -332,9 +333,15 @@ export class Job {
 		return Math.max(1, limit - this.totalTokens);
 	}
 
+	private editorTurnCap(): number {
+		const k = Math.max(1, this.d.config.recursionK ?? 1);
+		return this.d.config.editorMaxTurns ?? Math.min(30, EDITOR_MAX_TURNS + 4 * (k - 1));
+	}
+
 	private editorTokenCap(): number {
+		const cap = this.d.config.editorMaxTokens ?? EDITOR_MAX_TOKENS;
 		const rem = this.remainingTokens();
-		return rem !== undefined ? Math.min(rem, EDITOR_MAX_TOKENS) : EDITOR_MAX_TOKENS;
+		return rem !== undefined ? Math.min(rem, cap) : cap;
 	}
 
 	/** Paths masked inside bwrap so workers/editors cannot read graders, sibling jobs, ledger, or past sessions. */
@@ -562,6 +569,7 @@ export class Job {
 			existingPrompts: this.existingPrompts,
 			ownedPrompts,
 			alwaysOnMax: this.d.config.alwaysOnMax,
+			allowWorkspaceFacts: opts?.allowWorkspaceFacts,
 		});
 	}
 
@@ -591,6 +599,8 @@ export class Job {
 			hiddenPaths?: string[];
 			allowWorkspaceFacts?: boolean;
 			commonPrompt?: "editor_common" | "editor_task" | "none";
+			/** Harness-blind read-only selector mode (Harness² §2.2.2): no harness/, no installedContext, no validation. */
+			blindSelector?: boolean;
 		},
 	): Promise<EditResult> {
 		const od = join(this.dir, scopeDir, "edits", label);
@@ -606,11 +616,19 @@ export class Job {
 			const ws = join(wd, "ws");
 			const ctx = join(ws, "context");
 			await buildCtx(ctx);
-			mkdirp(join(ctx, "harness"));
-			writeTree(start, join(ctx, "harness"));
-			this.installedContext(ctx);
+			if (!opts?.blindSelector) {
+				mkdirp(join(ctx, "harness"));
+				writeTree(start, join(ctx, "harness"));
+				// Discovery placeholders for on-demand levers (Paper App. D.1); ignored by readTree().
+				if (opts?.commonPrompt !== "none") {
+					writeText(join(ctx, "harness", "skills", ".placeholder"), "Create on-demand skills here as skills/<name>/SKILL.md (plus trigger in APPEND_SYSTEM.md).\n");
+					writeText(join(ctx, "harness", "scripts", ".placeholder"), "Create standalone deterministic scripts here as scripts/<name>.py (with shebang).\n");
+					writeText(join(ctx, "harness", "sub_agents", ".placeholder"), "Create delegated read-only subagents here as sub_agents/<name>/AGENT.md (frontmatter: mode: subagent, description: ...).\n");
+				}
+				this.installedContext(ctx);
+				if (extensionNames(start).length > 0 || this.d.config.enableExtensions) this.piContext(ctx); // only when extensions are in scope
+			}
 			this.assertNoLeak(ws, markers);
-			if (extensionNames(start).length > 0) this.piContext(ctx); // only when extensions are in scope
 			const runId = `${scopeDir}.${label}`.replace(/\//g, ".");
 			const editorThinking = this.d.config.editorThinkingLevel;
 			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(runId), editorThinking);
@@ -618,17 +636,25 @@ export class Job {
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			const useLoopGuard = opts?.loopGuard ?? this.d.config.editorLoopGuard !== false;
 			const loopGuardCfg = useLoopGuard
-				? {
-						commitNudge: {
-							afterCalls: 8,
-							afterMs: Math.max(45_000, Math.round(this.d.config.editorTimeoutSec * 250)),
-						},
-					}
+				? opts?.blindSelector
+					? {}
+					: {
+							commitNudge: {
+								afterCalls: 8,
+								afterMs: Math.max(45_000, Math.round(this.d.config.editorTimeoutSec * 250)),
+							},
+						}
 				: false;
-			const basePrompt =
+			const rawBase =
 				opts?.commonPrompt === "none"
 					? ""
 					: prompt(opts?.commonPrompt ?? "editor_common").replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax)) + "\n";
+			const basePrompt = this.d.config.enableExtensions
+				? rawBase.replace(
+						/^[^\n]*Do not write new `extensions\/` files[^\n]*(?:\n\s+[^\n]*\.check\.json[^\n]*)?/m,
+						"- `extensions/<name>.ts` + `extensions/<name>.check.json`: Pi extensions are enabled (see `context/pi/` docs, worked-example, and patterns).",
+					)
+				: rawBase;
 			const text = basePrompt + instructions.replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax));
 			const go = (p: string, n: number) =>
 				runPi({
@@ -640,7 +666,7 @@ export class Job {
 					thinking: editorThinking,
 					eventsPath: join(od, `events${n}.jsonl`),
 					timeoutSec: this.d.config.editorTimeoutSec,
-					maxTurns: EDITOR_MAX_TURNS,
+					maxTurns: this.editorTurnCap(),
 					maxTotalTokens: this.editorTokenCap(),
 					flags: EDITOR_FLAGS,
 					loopGuard: loopGuardCfg,
@@ -655,9 +681,10 @@ export class Job {
 			let notes = r.final;
 			let traj = r.trajectory;
 			const loopInterventions = [...(r.loopInterventions ?? [])];
-			let tree = readTree(join(ctx, "harness"));
+			let tree = opts?.blindSelector ? start : readTree(join(ctx, "harness"));
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
 			const check = async () => {
+				if (opts?.blindSelector) return [];
 				const e = [
 					...this.validateTree(tree, { allowWorkspaceFacts: opts?.allowWorkspaceFacts }),
 					...(await checkScripts(tree)),
@@ -743,6 +770,108 @@ export class Job {
 	}
 
 	/**
+	 * Harness-blind Final Selection (Harness² §2.2.2 & Appendix H):
+	 * Compares anonymized rendered deliverables (always including the unmodified base output)
+	 * against `context/task.md` and `context/source/`, with ZERO access to harnesses, harness
+	 * diffs, trajectories, or telemetry.
+	 */
+	private async runFinalSelector(
+		task: Task,
+		scope: string,
+		label: string,
+		candidates: Array<{ harness: Tree; runLabel: string; notes: string; isBase: boolean }>,
+		fallbackBase: Tree,
+		fallbackRunLabel: string,
+	): Promise<{ tree: Tree; probe: string; notes: string; chosenId: string }> {
+		const prepared = await Promise.all(
+			candidates.map(async (c) => {
+				const v = this.view(task, c.runLabel);
+				const sortKey = sha256(`${v.deliverable}\0${treeHash(c.harness)}\0${c.runLabel}`);
+				return { ...c, deliverable: v.deliverable, sortKey };
+			}),
+		);
+		const ordered = prepared.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+		const anonMap: Record<string, (typeof ordered)[number]> = {};
+		const rendered = await Promise.all(
+			ordered.map(async (entry, idx) => {
+				const id = `candidate_${String.fromCharCode(65 + idx)}`;
+				anonMap[id] = entry;
+				const content = await renderDeliverable({
+					candidateId: id,
+					deliverableDiff: entry.deliverable,
+					workspaceDir: this.runWorkspaceDir(task, entry.runLabel),
+				});
+				return { id, content };
+			}),
+		);
+		const selPrompt = prompt("select").replaceAll("{n}", String(rendered.length));
+		const sel = await this.editor(
+			scope,
+			label,
+			selPrompt,
+			async (ctx) => {
+				mkdirp(ctx);
+				writeText(join(ctx, "task.md"), task.prompt);
+				await task.sourceForEditors(join(ctx, "source"));
+				for (const { id, content } of rendered) {
+					writeText(join(ctx, "candidates", `${id}.md`), content);
+				}
+			},
+			fallbackBase,
+			task.hiddenMarkers,
+			undefined,
+			{ hiddenPaths: task.hiddenPaths, commonPrompt: "none", blindSelector: true },
+		);
+		const picked = parseSelection(
+			sel.notes,
+			Object.fromEntries(Object.entries(anonMap).map(([id, v]) => [id, v.harness])),
+			fallbackBase,
+		);
+		const hit = anonMap[picked.chosen];
+		if (!hit) {
+			this.d.log(`[${task.id}] ${label}: no valid choice parsed (notes=${sel.notes.length} chars); falling back to ${fallbackRunLabel}`);
+			return { tree: fallbackBase, probe: fallbackRunLabel, notes: sel.notes, chosenId: "KEEP_BASE" };
+		}
+		return {
+			tree: hit.harness,
+			probe: hit.runLabel,
+			notes: `${sel.notes}${hit.notes ? `\n\n${hit.notes}` : ""}`.trim(),
+			chosenId: picked.chosen,
+		};
+	}
+
+	/** Write full prior sequential rounds (`context/history/round_<r>/`) for cross-round merging & rollback (App. H). */
+	private writeSequentialHistory(
+		task: Task,
+		ctx: string,
+		rounds: Array<{
+			step: number;
+			base: Tree;
+			cands: Array<{ id: string; r: EditResult; probeLabels: string[] }>;
+			checkpoint?: { label: string; harness: Tree; notes: string };
+		}>,
+	): void {
+		for (const rd of rounds) {
+			const rdir = join(ctx, "history", `round_${rd.step}`);
+			for (const c of rd.cands) {
+				const cd = join(rdir, "candidates", c.id);
+				writeTree(c.r.tree, join(cd, "harness"));
+				writeText(join(cd, "diff.patch"), treeDiff(rd.base, c.r.tree) || "(identical)");
+				writeText(join(cd, "notes.md"), c.r.notes);
+				this.writePoolRollouts(task, cd, c.probeLabels);
+			}
+			if (rd.checkpoint) {
+				const cp = join(rdir, "checkpoint");
+				const v = this.view(task, rd.checkpoint.label);
+				writeTree(rd.checkpoint.harness, join(cp, "harness"));
+				writeText(join(cp, "notes.md"), rd.checkpoint.notes);
+				writeText(join(cp, "rollout.md"), v.trajectory);
+				writeText(join(cp, "deliverable.diff"), v.deliverable);
+			}
+		}
+	}
+
+	/**
 	 * One task through Propose → Probe → Compose (scaled by k in parallel+selector or
 	 * sequential mode per Harness² §2.2, and multi-run probes per App. E.6), then
 	 * (harnessing level) Reflect and Update.
@@ -763,10 +892,24 @@ export class Job {
 		const taskScoped = !!opts.taskScoped;
 		const keepWorkspace = !!opts.keepWorkspace;
 		const editorPromptMode = taskScoped ? ("editor_task" as const) : ("editor_common" as const);
-		const refLabels = Array.from({ length: probes }, (_, i) => `${arm}ref${i + 1}`);
-		st("reference", probes > 1 ? `replaying the task ${probes}× with your pi as it is` : "replaying the task with your pi as it is");
-		const refs = await Promise.all(refLabels.map((lab) => this.execute(task, H, lab, { keepWorkspace })));
-		const usableRefLabels = refLabels.filter((_, i) => isUsableRun(refs[i]));
+		// Harness² §2.2.2: k > 1 collects k base executions (or `probes`, whichever is larger).
+		const baseCount = Math.max(probes, k);
+		const rawRefLabels = Array.from({ length: baseCount }, (_, i) => `${arm}ref${i + 1}`);
+		st("reference", baseCount > 1 ? `replaying the task ${baseCount}× with your pi as it is` : "replaying the task with your pi as it is");
+		const resolvedRefs = await Promise.all(
+			rawRefLabels.map(async (lab) => {
+				let meta = await this.execute(task, H, lab, { keepWorkspace });
+				let usedLabel = lab;
+				if (!isUsableRun(meta)) {
+					this.d.log(`[${task.id}] ${lab} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
+					usedLabel = `${lab}_retry`;
+					meta = await this.execute(task, H, usedLabel, { keepWorkspace });
+				}
+				return { label: usedLabel, meta };
+			}),
+		);
+		const refs = resolvedRefs.map((x) => x.meta);
+		const usableRefLabels = resolvedRefs.filter((x) => isUsableRun(x.meta)).map((x) => x.label);
 		for (const ref of refs) {
 			for (const s of ref.system.skills) if (!skillNames(H).includes(s)) this.existingSkills.add(s);
 		}
@@ -774,50 +917,76 @@ export class Job {
 		const names = await task.names([...new Set(refs.flatMap((r) => r.touched))]);
 		for (const n of names) this.forbidden.add(n);
 		if (!usableRefLabels.length) {
-			this.d.log(`[${task.id}] reference run unusable (rc=${refs[0].rc}, ${refs[0].modelErrors.length} model errors); skipping`);
+			this.d.log(`[${task.id}] reference run unusable after retry (rc=${refs[0].rc}, ${refs[0].modelErrors.length} model errors); skipping`);
 			return { ...base, skipped: "reference run unusable" };
 		}
 
 		const notes: Record<string, string> = {};
 		let allEdits: EditResult[] = [];
-		let allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[] }> = [];
+		let allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }> = [];
+		const checkpoints: Array<{ step: number; label: string; harness: Tree; notes: string }> = [];
+		const seqRounds: Array<{
+			step: number;
+			base: Tree;
+			cands: Array<{ id: string; r: EditResult; probeLabels: string[] }>;
+			checkpoint?: { label: string; harness: Tree; notes: string };
+		}> = [];
 		let adopted: Tree = H;
 		let adoptedProbe: string | null = null;
 		let composeSummaryNotes = "";
 
 		const runStep = async (stepNo: number, curH: Tree, curRefs: string[]) => {
-			const stepSuffix = k > 1 && mode === "sequential" ? `_s${stepNo}` : "";
+			const isSeq = k > 1 && mode === "sequential";
+			const stepSuffix = isSeq ? `_s${stepNo}` : "";
 			const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
 			st(
 				"propose",
-				`${k > 1 && mode === "sequential" ? `step ${stepNo}/${k}: ` : ""}editors study the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
+				`${isSeq ? `step ${stepNo}/${k}: ` : ""}editors study the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
+			);
+			const activeScopes: readonly string[] = this.d.config.enableExtensions ? [...SCOPES, "mech"] : SCOPES;
+			const candsPerScope = mode === "parallel" ? k : 1;
+			const primaryRollout = this.view(task, curRefs[0]).trajectory;
+			const proposeJobs = activeScopes.flatMap((s) =>
+				Array.from({ length: candsPerScope }, (_, ci) => ({ s, idx: ci + 1, id: `${s}${ci + 1}${stepSuffix}` })),
 			);
 			const edits = await Promise.all(
-				SCOPES.map((s) =>
-					this.editor(
+				proposeJobs.map(({ s, idx, id }) => {
+					const extra =
+						candsPerScope > 1
+							? `\n\nYou are candidate ${idx} of ${candsPerScope} on this dimension, drawn independently from the same evidence. Do not hedge toward an average — commit to the single most defensible version of your dimension. A later stage compares and merges.\n`
+							: "";
+					return this.editor(
 						scope,
-						`${s}1${stepSuffix}`,
-						prompt(`propose_${s}`),
-						(c) => this.baseContext(task, c, curRefs, lib),
+						id,
+						prompt(`propose_${s}`) + extra,
+						async (c) => {
+							await this.baseContext(task, c, curRefs, lib);
+							if (seqRounds.length) this.writeSequentialHistory(task, c, seqRounds);
+						},
 						curH,
 						task.hiddenMarkers,
 						undefined,
-						{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: taskScoped, commonPrompt: editorPromptMode },
-					),
-				),
+						{
+							hiddenPaths: task.hiddenPaths,
+							allowWorkspaceFacts: taskScoped,
+							commonPrompt: editorPromptMode,
+							...(s === "mech" ? { rollout: primaryRollout } : {}),
+						},
+					);
+				}),
 			);
 			allEdits.push(...edits);
-			const cands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[] }> = [];
+			const cands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }> = [];
 			for (const [i, r] of edits.entries()) {
-				const id = `${SCOPES[i]}1${stepSuffix}`;
+				const id = proposeJobs[i].id;
 				notes[id] = r.notes;
 				if (treesEqual(r.tree, curH)) continue; // KEEP_BASE
 				const same = cands.find((c) => treesEqual(c.r.tree, r.tree));
 				const baseProbe = same ? same.probe : `${arm}probe_${id}`;
-				cands.push({ id, r, probe: baseProbe, probeLabels: this.probeLabels(baseProbe, probes) });
+				cands.push({ id, r, probe: baseProbe, probeLabels: this.probeLabels(baseProbe, probes), base: curH });
 			}
 			allCands.push(...cands);
-			if (!cands.length) return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every editor kept the harness" };
+			if (!cands.length) return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every editor kept the harness", cands: [] as typeof cands };
 
 			const uniqueProbes = new Map<string, Tree>();
 			for (const c of cands) for (const lab of c.probeLabels) if (!uniqueProbes.has(lab)) uniqueProbes.set(lab, c.r.tree);
@@ -855,11 +1024,32 @@ export class Job {
 				usableCands.push(c);
 			}
 			if (!usableCands.length) {
-				return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every candidate probe was unusable after retry" };
+				return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every candidate probe was unusable after retry", cands: [] as typeof cands };
 			}
 
 			const compCount = mode === "parallel" ? k : 1;
-			st("compose", compCount > 1 ? `running ${compCount} independent composers` : "keeping only the edits the runs support");
+			st("compose", compCount > 1 ? `running ${compCount} independent composers` : isSeq ? `composing checkpoint ${stepNo}/${k}` : "keeping only the edits the runs support");
+			const buildComposePrompt = (j: number): string => {
+				if (!isSeq) return prompt("compose").replaceAll("{j}", String(j)).replaceAll("{k}", String(compCount));
+				const isFirst = stepNo === 1;
+				const isLast = stepNo === k;
+				const openingLine = isLast
+					? `You are composing checkpoint ${stepNo} of ${k} (the FINAL round) in a sequential adaptation loop.`
+					: `You are composing checkpoint ${stepNo} of ${k} in a sequential adaptation loop.`;
+				const roundNote = isFirst
+					? "This is the FIRST round, so the only evidence is the base rollouts and this round's candidates."
+					: "Inspect both this round's pool and `context/history/` from earlier rounds before deciding.";
+				const jobLine = isLast
+					? "Compose THE FINAL harness from the WHOLE history rather than just this round."
+					: `Compose checkpoint ${stepNo}, which the next round will build on.`;
+				return prompt("compose_seq")
+					.replaceAll("{t}", String(stepNo))
+					.replaceAll("{k}", String(k))
+					.replaceAll("{openingLine}", openingLine)
+					.replaceAll("{roundNote}", roundNote)
+					.replaceAll("{jobLine}", jobLine);
+			};
+
 			const composers = await Promise.all(
 				Array.from({ length: compCount }, (_, idx) => {
 					const j = idx + 1;
@@ -867,9 +1057,10 @@ export class Job {
 					return this.editor(
 						scope,
 						cLabel,
-						prompt("compose").replaceAll("{j}", String(j)).replaceAll("{k}", String(compCount)),
+						buildComposePrompt(j),
 						async (ctx) => {
 							await this.baseContext(task, ctx, curRefs, lib);
+							if (seqRounds.length) this.writeSequentialHistory(task, ctx, seqRounds);
 							this.writePoolSummary(
 								task,
 								ctx,
@@ -896,11 +1087,12 @@ export class Job {
 			if (composers.length === 1) {
 				const chosen = composers[0].res.tree;
 				const reused = usableCands.find((c) => treesEqual(c.r.tree, chosen));
-				return { next: chosen, probe: reused ? reused.probeLabels[0] : null, composeNotes: composers[0].res.notes };
+				return { next: chosen, probe: reused ? reused.probeLabels[0] : null, composeNotes: composers[0].res.notes, cands: usableCands };
 			}
 
-			// Parallel k > 1: deduplicate non-base compositions, probe distinct ones, then run the
-			// anonymized selector (Harness² §2.2) so composer order/identity never biases selection.
+			// Parallel k > 1: deduplicate non-base compositions, probe EVERY distinct composition
+			// (even if only 1 novel composition exists), then run the harness-blind Final Selector
+			// over [unmodified base + all probed compositions] (Harness² §2.2.2).
 			const uniqueComps: Array<{ hash: string; tree: Tree; probeLabels: string[]; alreadyProbed: boolean; sourceNotes: string }> = [];
 			for (const c of composers) {
 				if (treesEqual(c.res.tree, curH)) continue;
@@ -910,13 +1102,10 @@ export class Job {
 				const pLabels = reused ? reused.probeLabels : this.probeLabels(`${arm}comp_${uniqueComps.length + 1}${stepSuffix}`, probes);
 				uniqueComps.push({ hash: h, tree: c.res.tree, probeLabels: pLabels, alreadyProbed: !!reused, sourceNotes: c.res.notes });
 			}
-			if (!uniqueComps.length) return { next: curH, probe: null, composeNotes: composers.map((c) => c.res.notes).join("\n\n") };
-			if (uniqueComps.length === 1) {
-				const only = uniqueComps[0];
-				return { next: only.tree, probe: only.alreadyProbed ? only.probeLabels[0] : null, composeNotes: only.sourceNotes };
+			if (!uniqueComps.length) {
+				return { next: curH, probe: null, composeNotes: composers.map((c) => c.res.notes).join("\n\n"), cands: usableCands };
 			}
 
-			// Probe any composed harnesses not already probed during candidate probing, retrying unusable runs once.
 			const compProbes = new Map<string, { label: string; meta: RunMeta }>();
 			const toProbe = uniqueComps.flatMap((u) => u.probeLabels.map((lab) => ({ lab, tree: u.tree })));
 			await Promise.all(
@@ -940,56 +1129,23 @@ export class Job {
 						.map((x) => x.label),
 				}))
 				.filter((u) => u.probeLabels.length > 0);
-			if (!usableComps.length) return { next: curH, probe: null, composeNotes: "KEEP_BASE -> every composed probe was unusable after retry" };
-			if (usableComps.length === 1) {
-				const only = usableComps[0];
-				return { next: only.tree, probe: only.probeLabels[0], composeNotes: only.sourceNotes };
+			if (!usableComps.length) {
+				return { next: curH, probe: null, composeNotes: "KEEP_BASE -> every composed probe was unusable after retry", cands: usableCands };
 			}
 
-			// Anonymize deterministically by content hash (independent of composer index).
-			const ordered = [...usableComps].sort((a, b) => a.hash.localeCompare(b.hash));
-			const anonMap: Record<string, { tree: Tree; probe: string; notes: string }> = {};
-			const anonEntries = ordered.map((u, idx) => {
-				const id = `candidate_${String.fromCharCode(65 + idx)}`;
-				anonMap[id] = { tree: u.tree, probe: u.probeLabels[0], notes: u.sourceNotes };
-				return { id, u };
-			});
-			st("compose", `anonymized selector choosing among ${anonEntries.length} candidates`);
-			const sel = await this.editor(
-				scope,
-				`select${stepSuffix}`,
-				prompt("select"),
-				async (ctx) => {
-					await this.baseContext(task, ctx, curRefs, lib);
-					this.writePoolSummary(
-						task,
-						ctx,
-						curRefs,
-						anonEntries.map(({ id, u }) => ({ id, labels: u.probeLabels })),
-					);
-					for (const { id, u } of anonEntries) {
-						const pd = join(ctx, "pool", id);
-						writeTree(u.tree, join(pd, "harness"));
-						writeText(join(pd, "diff.patch"), treeDiff(curH, u.tree) || "(identical to current harness)");
-						this.writePoolRollouts(task, pd, u.probeLabels);
-					}
-				},
-				curH,
-				task.hiddenMarkers,
-				undefined,
-				{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: taskScoped, commonPrompt: editorPromptMode },
-			);
-			notes[`select${stepSuffix}`] = sel.notes;
-			const picked = parseSelection(
-				sel.notes,
-				Object.fromEntries(Object.entries(anonMap).map(([id, v]) => [id, v.tree])),
-				curH,
-			);
-			const hit = anonMap[picked.chosen];
+			// Harness-blind Final Selection over [base deliverable + all composed deliverables].
+			const selectorPool = [
+				{ harness: curH, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+				...usableComps.map((u) => ({ harness: u.tree, runLabel: u.probeLabels[0], notes: u.sourceNotes, isBase: false })),
+			];
+			st("compose", `anonymized selector choosing among ${selectorPool.length} deliverables (harness-blind)`);
+			const selected = await this.runFinalSelector(task, scope, `select${stepSuffix}`, selectorPool, curH, usableRefLabels[0]);
+			notes[`select${stepSuffix}`] = selected.notes;
 			return {
-				next: picked.tree,
-				probe: hit ? hit.probe : null,
-				composeNotes: `${sel.notes}\n\n${hit ? hit.notes : ""}`.trim(),
+				next: selected.tree,
+				probe: selected.probe,
+				composeNotes: selected.notes,
+				cands: usableCands,
 			};
 		};
 
@@ -1000,20 +1156,60 @@ export class Job {
 			for (let s = 1; s <= k; s++) {
 				const step = await runStep(s, curH, curRefs);
 				stepNotes.push(`### Step ${s}/${k}\n${step.composeNotes}`);
-				if (treesEqual(step.next, curH)) break;
-				curH = step.next;
-				adoptedProbe = step.probe;
-				if (s < k) {
-					const nextLab = step.probe ?? `${arm}seq_${s}`;
-					if (!step.probe) {
-						const m = await this.execute(task, curH, nextLab, { keepWorkspace });
-						if (!isUsableRun(m)) break;
-					}
-					curRefs = [...curRefs, nextLab];
+				const roundRec: (typeof seqRounds)[number] = {
+					step: s,
+					base: curH,
+					cands: step.cands.map((c) => ({ id: c.id, r: c.r, probeLabels: c.probeLabels })),
+				};
+				if (treesEqual(step.next, curH)) {
+					seqRounds.push(roundRec);
+					if (s === 1 && !step.cands.length) break;
+					continue;
 				}
+				let nextLab = step.probe ?? `${arm}seq_${s}`;
+				if (!step.probe) {
+					let m = await this.execute(task, step.next, nextLab, { keepWorkspace });
+					if (!isUsableRun(m)) {
+						nextLab = `${nextLab}_retry`;
+						m = await this.execute(task, step.next, nextLab, { keepWorkspace });
+					}
+					if (!isUsableRun(m)) {
+						this.d.log(`[${task.id}] sequential checkpoint ${s} unusable after retry; keeping previous harness`);
+						seqRounds.push(roundRec);
+						break;
+					}
+				}
+				curH = step.next;
+				adoptedProbe = nextLab;
+				const cpEntry = { step: s, label: nextLab, harness: curH, notes: step.composeNotes };
+				checkpoints.push(cpEntry);
+				roundRec.checkpoint = { label: nextLab, harness: curH, notes: step.composeNotes };
+				seqRounds.push(roundRec);
+				if (!curRefs.includes(nextLab)) curRefs = [...curRefs, nextLab];
 			}
-			adopted = curH;
-			composeSummaryNotes = stepNotes.join("\n\n");
+
+			// Harness² §2.2.2 Final Selection for sequential k > 1: compare base + unique checkpoints blindly.
+			const uniqueSeqPool: Array<{ harness: Tree; runLabel: string; notes: string; isBase: boolean }> = [
+				{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+			];
+			const seenHashes = new Set<string>([treeHash(H)]);
+			for (const cp of checkpoints) {
+				const h = treeHash(cp.harness);
+				if (seenHashes.has(h)) continue;
+				seenHashes.add(h);
+				uniqueSeqPool.push({ harness: cp.harness, runLabel: cp.label, notes: cp.notes, isBase: false });
+			}
+			if (uniqueSeqPool.length > 1) {
+				st("compose", `anonymized selector choosing among ${uniqueSeqPool.length} deliverables (harness-blind)`);
+				const selected = await this.runFinalSelector(task, scope, "select", uniqueSeqPool, H, usableRefLabels[0]);
+				notes.select = selected.notes;
+				adopted = selected.tree;
+				adoptedProbe = selected.probe;
+				composeSummaryNotes = `${stepNotes.join("\n\n")}\n\n### Final Selection\n${selected.notes}`.trim();
+			} else {
+				adopted = curH;
+				composeSummaryNotes = stepNotes.join("\n\n");
+			}
 		} else {
 			const step = await runStep(1, H, usableRefLabels);
 			adopted = step.next;
@@ -1025,25 +1221,9 @@ export class Job {
 			this.d.log(`[${task.id}] every editor kept the base harness; nothing to compose`);
 			return { ...base, notes };
 		}
-		writeJson(join(this.dir, scope, "adopted.json"), adopted);
-
-		// How the library took part: cited by name, material reused (provenance), and whether
-		// that material survived probe + compose into the adopted harness.
-		const entries = (lib?.entries() ?? []).filter((x) => x !== task.id);
-		const provAdopted = lib && !treesEqual(adopted, H) ? provenance(adopted, H, lib, entries) : {};
-		const provCands = allCands.map((c) => (lib ? provenance(c.r.tree, H, lib, entries) : {}));
-		const cited = lib ? lib.cited([...allEdits.map((r) => r.notes), composeSummaryNotes].join("\n")) : [];
-		const keptLines = composeSummaryNotes.split("\n").filter((l) => /^[\s>*`-]*(kept|revised|select)\b/i.test(l)).join("\n");
-		const citedKept = lib ? lib.cited(keptLines) : [];
-		const used: UsedEntry[] = entries
-			.map((e) => {
-				const containment = Math.max(0, ...provCands.map((pc) => pc[e] ?? 0));
-				return { entry: e, cited: cited.includes(e), containment, kept: !treesEqual(adopted, H) && ((provAdopted[e] ?? 0) >= REUSE_MIN || citedKept.includes(e)) };
-			})
-			.filter((u) => u.cited || u.containment >= REUSE_MIN);
 		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
 		let finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
-		if (finalLabel === `${arm}final1` && (opts.write || keepWorkspace)) {
+		if (finalLabel === `${arm}final1`) {
 			st("check", "running the merged fix once, to see it work as a whole");
 			const finMeta = await this.execute(task, adopted, finalLabel, { keepWorkspace });
 			// F10 mechanical safeguard (zero grader access): if the newly merged final run crashed,
@@ -1065,10 +1245,25 @@ export class Job {
 					);
 					adopted = fallback.tree;
 					finalLabel = fallback.lab;
-					writeJson(join(this.dir, scope, "adopted.json"), adopted);
 				}
 			}
 		}
+		writeJson(join(this.dir, scope, "adopted.json"), adopted);
+
+		// Compute library provenance AFTER any F10 fallback so `kept` and `provenance` reflect the
+		// actually adopted harness rather than a discarded degraded merge.
+		const entries = (lib?.entries() ?? []).filter((x) => x !== task.id);
+		const provAdopted = lib && !treesEqual(adopted, H) ? provenance(adopted, H, lib, entries) : {};
+		const provCands = allCands.map((c) => (lib ? provenance(c.r.tree, H, lib, entries) : {}));
+		const cited = lib ? lib.cited([...allEdits.map((r) => r.notes), composeSummaryNotes].join("\n")) : [];
+		const keptLines = composeSummaryNotes.split("\n").filter((l) => /^[\s>*`-]*(kept|revised|select)\b/i.test(l)).join("\n");
+		const citedKept = lib ? lib.cited(keptLines) : [];
+		const used: UsedEntry[] = entries
+			.map((e) => {
+				const containment = Math.max(0, ...provCands.map((pc) => pc[e] ?? 0));
+				return { entry: e, cited: cited.includes(e), containment, kept: !treesEqual(adopted, H) && ((provAdopted[e] ?? 0) >= REUSE_MIN || citedKept.includes(e)) };
+			})
+			.filter((u) => u.cited || u.containment >= REUSE_MIN);
 		const summary: TaskSummary = {
 			...base,
 			adoptedChanged: !treesEqual(adopted, H),
@@ -1081,7 +1276,7 @@ export class Job {
 		if (!opts.write) return summary; // frozen library: no reflection, no update
 
 		st("reflect", used.length ? `writing down lessons; re-checking ${used.length} reused entr${used.length === 1 ? "y" : "ies"}` : "writing down the lessons the runs support");
-		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used, usableRefLabels[0]);
+		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used, usableRefLabels[0], checkpoints);
 		if (lib) {
 			const at = new Date().toISOString();
 			for (const u of used) lib.recordUse(u.entry, { job: this.id, task: task.id, at, cited: u.cited, containment: u.containment, kept: u.kept });
@@ -1094,12 +1289,13 @@ export class Job {
 					summary.retired.push(e);
 				}
 			}
+			if (refl.edits.length) lib.recordEdits(task.id, this.id, refl.edits);
 			if (refl.experience) {
 				lib.add(task.id, adopted, refl.experience, names, this.id, task.id);
 				summary.library = true;
 			}
 			lib.writeIndex();
-			this.ledger({ stage: "library", task: task.id, used: used.map((u) => u.entry), revised: summary.revised, retired: summary.retired, added: summary.library, adoptedHash: treeHash(adopted) });
+			this.ledger({ stage: "library", task: task.id, used: used.map((u) => u.entry), revised: summary.revised, retired: summary.retired, added: summary.library, editsRecorded: refl.edits.length, adoptedHash: treeHash(adopted) });
 		}
 		return summary;
 	}
@@ -1193,17 +1389,21 @@ export class Job {
 
 	private async reflect(
 		task: Task,
-		cands: Array<{ id: string; r: EditResult; probe: string; probeLabels?: string[] }>,
+		cands: Array<{ id: string; r: EditResult; probe: string; probeLabels?: string[]; base?: Tree }>,
 		composeNotes: string,
 		adopted: Tree,
 		finalLabel: string,
 		lib: Library | null,
 		used: UsedEntry[],
 		primaryRefLabel = "ref1",
-	): Promise<{ experience: string | null; revisions: Record<string, string> }> {
+		checkpoints: Array<{ step: number; label: string; harness: Tree }> = [],
+	): Promise<{ experience: string | null; revisions: Record<string, string>; edits: ReflectEditRow[] }> {
 		const od = join(this.dir, "tasks", task.id, "edits", "reflect");
 		const resPath = join(od, "result.json");
-		if (existsSync(resPath)) return readJson(resPath, { experience: null, revisions: {} });
+		if (existsSync(resPath)) {
+			const cached = readJson<{ experience: string | null; revisions: Record<string, string>; edits?: ReflectEditRow[] }>(resPath, { experience: null, revisions: {}, edits: [] });
+			return { experience: cached.experience, revisions: cached.revisions, edits: cached.edits ?? [] };
+		}
 		this.checkAbort();
 		this.checkBudget();
 		const H = this.d.owned;
@@ -1223,9 +1423,17 @@ export class Job {
 				const labels = c.probeLabels?.length ? c.probeLabels : [c.probe];
 				const cd = join(rec, "candidates", c.id);
 				writeTree(c.r.tree, join(cd, "harness"));
-				writeText(join(cd, "diff.patch"), treeDiff(H, c.r.tree) || "(no change)");
+				writeText(join(cd, "diff.patch"), treeDiff(c.base ?? H, c.r.tree) || "(no change)");
 				writeText(join(cd, "notes.md"), c.r.notes);
 				this.writePoolRollouts(task, cd, labels);
+			}
+			for (const cp of checkpoints) {
+				const cpd = join(rec, "checkpoints", `step_${cp.step}`);
+				const v = this.view(task, cp.label);
+				writeTree(cp.harness, join(cpd, "harness"));
+				writeText(join(cpd, "diff.patch"), treeDiff(H, cp.harness) || "(no change)");
+				writeText(join(cpd, "rollout.md"), v.trajectory);
+				writeText(join(cpd, "deliverable.diff"), v.deliverable);
 			}
 			writeText(join(rec, "compose", "compose1.notes.md"), composeNotes);
 			const fin = this.view(task, finalLabel);
@@ -1264,7 +1472,7 @@ export class Job {
 				thinking: editorThinking,
 				eventsPath: join(od, "events.jsonl"),
 				timeoutSec: this.d.config.editorTimeoutSec,
-				maxTurns: EDITOR_MAX_TURNS,
+				maxTurns: this.editorTurnCap(),
 				maxTotalTokens: this.editorTokenCap(),
 				flags: EDITOR_FLAGS,
 				loopGuard: this.d.config.editorLoopGuard !== false,
@@ -1273,6 +1481,7 @@ export class Job {
 			});
 			const f = join(ws, "EXPERIENCE.md");
 			const experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
+			const edits = parseReflectEdits(r.final);
 			const revisions: Record<string, string> = {};
 			for (const u of used) {
 				const p = join(ws, "context", "library_used", u.entry, "EXPERIENCE.md");
@@ -1281,13 +1490,13 @@ export class Job {
 				if (text.trim() && text !== before[u.entry] && (/^##\s*Lessons/im.test(text) || retiredReason(text))) revisions[u.entry] = text;
 			}
 			writeText(join(od, "trajectory.md"), r.trajectory);
-			writeJson(resPath, { experience, revisions, cost: r.cost, totalTokens: r.totalTokens, final: r.final });
+			writeJson(resPath, { experience, revisions, edits, cost: r.cost, totalTokens: r.totalTokens, final: r.final });
 			this.editorCost += r.cost;
 			this.editorTokens += r.totalTokens;
 			rmrf(wd);
-			this.ledger({ stage: "reflect", task: task.id, cost: r.cost, totalTokens: r.totalTokens, experience: !!experience, revised: Object.keys(revisions) });
-			this.d.log(`[${task.id}] reflector: ${experience ? "new entry" : "no new entry"}${Object.keys(revisions).length ? `, revised ${Object.keys(revisions).length}` : ""}`);
-			return { experience, revisions };
+			this.ledger({ stage: "reflect", task: task.id, cost: r.cost, totalTokens: r.totalTokens, experience: !!experience, revised: Object.keys(revisions), editsCount: edits.length });
+			this.d.log(`[${task.id}] reflector: ${experience ? "new entry" : "no new entry"}${Object.keys(revisions).length ? `, revised ${Object.keys(revisions).length}` : ""}${edits.length ? `, ${edits.length} edit row(s)` : ""}`);
+			return { experience, revisions, edits };
 		});
 	}
 
@@ -1337,8 +1546,15 @@ function keptHedge(line: string): string | null {
 	return h ? h[0] : null;
 }
 
-/** Parse the anonymized selector's `<notes>` output (`SELECT <id>` or `KEEP_BASE`). */
+/** Parse the anonymized selector's output (Paper App. H ````choice\n<id>\n```` or legacy `SELECT <id>` / `KEEP_BASE`). */
 export function parseSelection(notes: string, candidates: Record<string, Tree>, base: Tree): { chosen: string; tree: Tree } {
+	// Paper Appendix H fenced ```choice block (checked first).
+	const block = /```choice\s*\n\s*([A-Za-z0-9_-]+)/i.exec(notes);
+	if (block) {
+		const id = block[1].trim();
+		if (/^KEEP_BASE$/i.test(id)) return { chosen: "KEEP_BASE", tree: base };
+		if (id in candidates) return { chosen: id, tree: candidates[id] };
+	}
 	for (const raw of notes.split("\n")) {
 		const line = raw.replace(/^[\s>*`-]+/, "").trim();
 		if (/^KEEP_BASE\b/i.test(line)) return { chosen: "KEEP_BASE", tree: base };

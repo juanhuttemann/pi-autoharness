@@ -1,0 +1,56 @@
+[
+  {
+    "service": "api",
+    "ecosystem": "PyPI",
+    "package": "urllib3",
+    "osv_id": "GHSA-g4mx-q9vg-27p4"
+  },
+  {
+    "service": "api",
+    "ecosystem": "PyPI",
+    "package": "cryptography",
+    "osv_id": "GHSA-jfhm-5ghh-2f97"
+  },
+  {
+    "service": "api",
+    "ecosystem": "PyPI",
+    "package": "cryptography",
+    "osv_id": "GHSA-jm77-qphf-c4w8"
+  },
+  {
+    "service": "api",
+    "ecosystem": "PyPI",
+    "package": "requests",
+    "osv_id": "GHSA-9wx4-h78v-vm56"
+  },
+  {
+    "service": "batch",
+    "ecosystem": "PyPI",
+    "package": "urllib3",
+    "osv_id": "GHSA-g4mx-q9vg-27p4"
+  },
+  {
+    "service": "web",
+    "ecosystem": "npm",
+    "package": "axios",
+    "osv_id": "GHSA-wf5p-g6vw-rhxx"
+  },
+  {
+    "service": "web",
+    "ecosystem": "npm",
+    "package": "lodash",
+    "osv_id": "GHSA-35jh-r3h4-6jhm"
+  },
+  {
+    "service": "web",
+    "ecosystem": "npm",
+    "package": "minimist",
+    "osv_id": "GHSA-xvch-5gv4-984h"
+  },
+  {
+    "service": "worker",
+    "ecosystem": "Go",
+    "package": "golang.org/x/net",
+    "osv_id": "GHSA-4374-p667-p6c8"
+  }
+]
