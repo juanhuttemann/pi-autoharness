@@ -126,7 +126,8 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 	const secs = Math.round((Date.now() - t0) / 100) / 10;
 	writeText(r.eventsPath.replace(/\.jsonl$/, ".stderr"), proc.stderr);
 	const stats = parseEvents(readFileSync(r.eventsPath, "utf8"));
-	return { ...stats, rc: proc.timedOut ? "timeout" : proc.code, secs, stderrTail: proc.stderr.slice(-2000) };
+	const rc = proc.timedOut ? "timeout" : proc.code === null && proc.settled ? 0 : proc.code;
+	return { ...stats, rc, secs, stderrTail: proc.stderr.slice(-2000) };
 }
 
 /**

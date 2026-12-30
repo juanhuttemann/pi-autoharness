@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.3] - 2026-12-30
+
+### Fixed
+- **Preserve `runProc().code === null` on settle kill (`src/util.ts`, `src/pi.ts`):** Expose `settled` on `ProcResult` so `runProc()` keeps `code: null` when killed by its settle watcher while `runPi()` normalizes `rc` to `0` on settled non-timeout exits.
+
 ## [0.4.2] - 2026-12-30
 
 ### Changed

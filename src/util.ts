@@ -125,6 +125,8 @@ export interface ProcResult {
 	stdout: string;
 	stderr: string;
 	timedOut: boolean;
+	/** True when `opts.settle` killed the process after its completion marker matched. */
+	settled?: boolean;
 	/** Kill the process (and its tree) now; a no-op once it exited. */
 	kill(): void;
 }
@@ -239,8 +241,7 @@ export function runProc(
 			if (timer) clearTimeout(timer);
 			if (settleTimer) clearTimeout(settleTimer);
 			opts.signal?.removeEventListener("abort", onAbort);
-			const finalCode = code === null && settleKilled && !timedOut && !opts.signal?.aborted ? 0 : code;
-			resolve({ code: finalCode, stdout, stderr, timedOut, kill });
+			resolve({ code, stdout, stderr, timedOut, settled: settleKilled, kill });
 		};
 		child.on("error", (e) => {
 			stderr += String(e);
