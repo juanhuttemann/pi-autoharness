@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.5] - 2026-12-30
+
+### Added
+- **Planned / configurable reflector budgets (`src/config.ts`, `src/engine.ts`):** Added `reflectMaxTurns` and `reflectMaxTokens` config options, with dynamic default scaling based on the number of reused library entries (`REFLECT_MAX_TURNS = 30`..`45`, `REFLECT_MAX_TOKENS = 2_000_000`..`4_000_000`, bounded by `learnMaxTokens`).
+
 ## [0.4.4] - 2026-12-30
 
 ### Fixed

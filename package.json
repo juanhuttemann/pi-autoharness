@@ -1,6 +1,6 @@
 {
   "name": "pi-autotune",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "/learn for Pi: improves your model's harness (rules, domain memory, skills, scripts, subagents, templates, settings, opt-in extensions) using Harness².",
   "type": "module",
   "keywords": [

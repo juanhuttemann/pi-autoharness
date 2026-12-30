@@ -198,6 +198,7 @@ export const SCOPES = ["inv", "dom"] as const;
 export const EDITOR_MAX_TURNS = 15;
 export const REFLECT_MAX_TURNS = 30;
 export const EDITOR_MAX_TOKENS = 1_000_000;
+export const REFLECT_MAX_TOKENS = 2_000_000;
 /** Tries an editor gets to satisfy the validator. Code needs more rounds than prose. */
 const TRIES = 2;
 const TRIES_WITH_EXTENSIONS = 4;
@@ -342,8 +343,16 @@ export class Job {
 		return this.d.config.editorMaxTurns ?? Math.min(30, EDITOR_MAX_TURNS + 4 * (k - 1));
 	}
 
-	private reflectTurnCap(): number {
-		return Math.max(REFLECT_MAX_TURNS, this.editorTurnCap());
+	private reflectTurnCap(reusedCount = 0): number {
+		if (this.d.config.reflectMaxTurns !== undefined) return this.d.config.reflectMaxTurns;
+		const planned = Math.min(45, REFLECT_MAX_TURNS + 2 * Math.max(0, reusedCount - 2));
+		return Math.max(planned, this.editorTurnCap());
+	}
+
+	private reflectTokenCap(reusedCount = 0): number {
+		const planned = this.d.config.reflectMaxTokens ?? Math.min(4_000_000, REFLECT_MAX_TOKENS + 300_000 * Math.max(0, reusedCount - 2));
+		const rem = this.remainingTokens();
+		return rem !== undefined ? Math.min(rem, planned) : planned;
 	}
 
 	private editorTokenCap(): number {
@@ -1608,8 +1617,8 @@ export class Job {
 				thinking: editorThinking,
 				eventsPath: join(od, "events.jsonl"),
 				timeoutSec: this.d.config.editorTimeoutSec,
-				maxTurns: this.reflectTurnCap(),
-				maxTotalTokens: this.editorTokenCap(),
+				maxTurns: this.reflectTurnCap(used.length),
+				maxTotalTokens: this.reflectTokenCap(used.length),
 				flags: EDITOR_FLAGS,
 				loopGuard: this.d.config.editorLoopGuard !== false,
 				signal: this.d.signal,

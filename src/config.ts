@@ -21,6 +21,10 @@ export interface Config {
 	editorMaxTurns?: number;
 	/** Optional total token cap per editor session (defaults to EDITOR_MAX_TOKENS). */
 	editorMaxTokens?: number;
+	/** Optional turn cap for the reflector session (defaults to dynamic plan from reused entries). */
+	reflectMaxTurns?: number;
+	/** Optional total token cap for the reflector session (defaults to dynamic plan from reused entries). */
+	reflectMaxTokens?: number;
 	/** Optional total token budget across all worker+editor runs in one /learn job. */
 	learnMaxTokens?: number;
 	/** Hard cap on the always-on text (sent with every request). */
