@@ -27,9 +27,11 @@ export interface Task {
 	prompt: string;
 	/**
 	 * Ordered user turns for multi-turn RPC replay (`prompt` -> `agent_settled` -> next turn).
-	 * Present on session tasks with >1 user message; falls back to `prompt` when absent.
+	 * Present on session tasks or multi-turn folder benchmarks with >1 user message.
 	 */
 	turns?: string[];
+	/** Optional RPC session branching config (`fork` at 1-indexed turn on a copy of `sessionFile`). */
+	forkSession?: { sessionFile: string; fromTurn: number };
 	/** Create the agent's workspace under `dst`; returns the directory the agent starts in. */
 	prepareWorkspace(dst: string): Promise<string>;
 	/** Read-only copy of the task's inputs for the editors (no grader material). */
@@ -186,11 +188,42 @@ function folderTask(dir: string): Task {
 	// with no input files: treat it as an empty starting directory instead of
 	// failing to load (the bench's older tasks are all of this shape).
 	const hasWs = existsSync(ws);
-	const prompt = readFileSync(join(dir, "task.md"), "utf8");
-	const meta = readJson<{ check?: string[]; suite?: "hard" | "core" }>(join(dir, "task.json"), {});
+	const promptRaw = readFileSync(join(dir, "task.md"), "utf8");
+	const meta = readJson<{
+		check?: string[];
+		suite?: "hard" | "core";
+		turns?: string[];
+		session?: string;
+		forkFromTurn?: number;
+	}>(join(dir, "task.json"), {});
 	const suite: "hard" | "core" = meta.suite === "hard" ? "hard" : "core";
 	const checkCmd = meta.check ?? (existsSync(join(dir, "check")) ? [join(dir, "check")] : undefined);
-	const hidden = listFiles(dir, (rel) => rel === "workspace" || rel.startsWith("workspace/") || rel === "task.md");
+	const sessionRel = typeof meta.session === "string" && meta.session.trim() ? meta.session.trim() : null;
+	const sessionPath = sessionRel && existsSync(join(dir, sessionRel)) ? join(dir, sessionRel) : null;
+	const sessionRec = sessionPath ? readSession(sessionPath) : null;
+	const turns =
+		Array.isArray(meta.turns) && meta.turns.length > 1
+			? meta.turns.map((t) => String(t))
+			: sessionRec && sessionRec.prompts.length > 1
+				? [...sessionRec.prompts]
+				: undefined;
+	const forkSession =
+		sessionPath && typeof meta.forkFromTurn === "number" && meta.forkFromTurn >= 2
+			? { sessionFile: sessionPath, fromTurn: meta.forkFromTurn }
+			: undefined;
+	const prompt = promptRaw.trim()
+		? `${promptRaw.trim()}\n\nWork in the current directory.`
+		: turns
+			? `${sessionPrompt(turns)}\n\nWork in the current directory.`
+			: "Work in the current directory.";
+	const hidden = listFiles(
+		dir,
+		(rel) =>
+			rel === "workspace" ||
+			rel.startsWith("workspace/") ||
+			rel === "task.md" ||
+			(sessionRel !== null && rel === sessionRel),
+	);
 	const isNoise = (rel: string) => /(^|\/)(__pycache__|\.pytest_cache|node_modules)(\/|$)|\.pyc$/.test(rel);
 	const markers = new Set<string>([dir]);
 	for (const rel of hidden) {
@@ -205,8 +238,11 @@ function folderTask(dir: string): Task {
 		id: basename(dir),
 		kind: "folder",
 		suite,
-		title: `${basename(dir)}: ${prompt.split("\n").find((l) => l.trim())?.slice(0, 80) ?? ""}`,
-		prompt: `${prompt.trim()}\n\nWork in the current directory.`,
+		title: `${basename(dir)}: ${promptRaw.split("\n").find((l) => l.trim())?.slice(0, 80) ?? ""}`,
+		prompt,
+		...(turns ? { turns } : {}),
+		...(forkSession ? { forkSession } : {}),
+		...(sessionRec?.trajectory ? { original: sessionRec.trajectory } : {}),
 		hiddenMarkers: [...markers],
 		hiddenPaths: [dir],
 		async prepareWorkspace(dst) {
@@ -408,7 +444,7 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 	};
 }
 
-/** An ad-hoc prompt task over a captured workspace snapshot (used by /solve and /adapt). */
+/** An ad-hoc prompt task over a captured workspace snapshot. */
 export function promptTask(id: string, prompt: string, snap: SnapMeta, work: string): Task {
 	const sd = snapDir(work, snap.sessionId);
 	const git = async (args: string[]) => {

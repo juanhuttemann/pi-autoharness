@@ -3,30 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parseSolveArgs } from "../src/args.ts";
 import { captureStart } from "../src/snapshot.ts";
 import { applyWorkspaceChanges, promptTask } from "../src/tasks.ts";
 import { rmrf } from "../src/util.ts";
-
-test("parseSolveArgs keeps end-user CLI minimal (--deep only on /solve, zero flags on /adapt)", () => {
-	const a = parseSolveArgs("Fix the race condition in scheduler.go");
-	assert.equal(a.deep, undefined);
-	assert.equal(a.prompt, "Fix the race condition in scheduler.go");
-
-	const deep = parseSolveArgs("--deep Fix the race condition in scheduler.go");
-	assert.equal(deep.deep, true);
-	assert.equal(deep.prompt, "Fix the race condition in scheduler.go");
-
-	const b = parseSolveArgs("--help");
-	assert.equal(b.help, true);
-
-	const c = parseSolveArgs("-- --deep is literal text");
-	assert.equal(c.deep, undefined);
-	assert.equal(c.prompt, "--deep is literal text");
-
-	assert.throws(() => parseSolveArgs("--k 2 fix bug"));
-	assert.throws(() => parseSolveArgs("--deep fix bug", { allowDeep: false }));
-});
 
 test("promptTask snapshots workspace and applyWorkspaceChanges copies only non-heavy diffs", async () => {
 	const root = join(tmpdir(), `pi-solve-cli-${Date.now()}`);

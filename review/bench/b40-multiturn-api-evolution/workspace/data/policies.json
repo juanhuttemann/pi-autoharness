@@ -1,0 +1,13 @@
+{
+  "default": { "burst": 4, "refill_per_sec": 1.0, "window_sec": 10.0, "window_limit": 6 },
+  "groups": {
+    "enterprise": { "burst": 6, "refill_per_sec": 2.0, "window_limit": 8 },
+    "free": { "burst": 2, "refill_per_sec": 0.5, "window_limit": 3 }
+  },
+  "tenants": {
+    "alpha": { "group": "enterprise" },
+    "beta": { "group": "enterprise", "burst": 3 },
+    "gamma": { "group": "free" },
+    "delta": {}
+  }
+}

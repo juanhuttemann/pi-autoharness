@@ -76,6 +76,10 @@ export interface ExportOpts {
 export interface RetrievedEntry {
 	entry: string;
 	score: number;
+	/** Raw TF-IDF lexical overlap before behavioral track-record adjustments. */
+	lexical: number;
+	/** Count of distinct query tokens matched in this entry. */
+	matchedTokens: number;
 }
 
 export interface OverlapPair {
@@ -100,11 +104,20 @@ const STOP_WORDS = new Set([
 	"file", "files", "code", "task", "tasks", "work", "make", "need", "needs", "keep", "run",
 ]);
 
+function normalizeToken(w: string): string {
+	if (w.length > 4 && w.endsWith("ies")) return `${w.slice(0, -3)}y`;
+	if (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") && !w.endsWith("us") && !w.endsWith("is")) {
+		return w.slice(0, -1);
+	}
+	return w;
+}
+
 function tokenize(text: string): string[] {
 	return text
 		.toLowerCase()
 		.split(/[^a-z0-9]+/)
-		.filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+		.filter((w) => w.length >= 3 && !STOP_WORDS.has(w))
+		.map(normalizeToken);
 }
 
 const VALID_VERDICTS = new Set<ReflectEditRow["verdict"]>(["helped", "hurt", "no observed effect", "confounded"]);
@@ -447,9 +460,11 @@ export class Library {
 
 		const ranked = docs.map((d) => {
 			let lex = 0;
+			let matchedTokens = 0;
 			for (const qt of qTokens) {
 				const tf = d.freq.get(qt) ?? 0;
 				if (!tf) continue;
+				matchedTokens++;
 				const idf = Math.log(1 + (N + 1) / ((df.get(qt) ?? 0) + 1));
 				lex += (1 + Math.log(tf)) * idf;
 			}
@@ -463,13 +478,14 @@ export class Library {
 				const es = editByComp.get(comp);
 				if (es && es.hurt > es.helped) hurtPenalty += 0.2;
 			}
+			const lexical = Math.round(lex * 1000) / 1000;
 			const score = Math.round((lex + trackBoost - hurtPenalty) * 1000) / 1000;
-			return { entry: d.e, score, created: d.s.created };
+			return { entry: d.e, score, lexical, matchedTokens, created: d.s.created };
 		});
 
 		ranked.sort((a, b) => b.score - a.score || b.created.localeCompare(a.created) || a.entry.localeCompare(b.entry));
 		const limit = opts.limit && opts.limit > 0 ? opts.limit : ranked.length;
-		return ranked.slice(0, limit).map(({ entry, score }) => ({ entry, score }));
+		return ranked.slice(0, limit).map(({ entry, score, lexical, matchedTokens }) => ({ entry, score, lexical, matchedTokens }));
 	}
 
 	/** What a model session gets: INDEX.md, EDITS.md (when present), and active (or top-K retrieved) entries. */

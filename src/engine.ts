@@ -394,6 +394,7 @@ export class Job {
 				cwd,
 				prompt: task.prompt,
 				turns: task.turns,
+				forkSession: task.forkSession,
 				model: this.d.worker,
 				eventsPath: join(rd, "events.jsonl"),
 				timeoutSec: this.d.config.workerTimeoutSec,

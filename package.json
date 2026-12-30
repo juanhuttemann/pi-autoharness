@@ -1,7 +1,7 @@
 {
   "name": "pi-autotune",
-  "version": "0.3.0",
-  "description": "/solve, /adapt, and /learn for Pi: evolves your model's harness (rules, domain memory, skills, scripts, subagents, templates, settings, opt-in extensions) using Harness².",
+  "version": "0.4.0",
+  "description": "/learn for Pi: improves your model's harness (rules, domain memory, skills, scripts, subagents, templates, settings, opt-in extensions) using Harness².",
   "type": "module",
   "keywords": [
     "pi-package",

@@ -4,17 +4,28 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-30
 
 ### Added
-- **Component edit feedback loop (`src/library.ts`, `src/engine.ts`):** Aggregates persisted Reflector `<edits>` verdicts (`helped`, `hurt`, `no observed effect`, `confounded`) into a `## Component edit track record` section in `INDEX.md` and exports detailed per-task observations to `EDITS.md` (with strict leave-one-out exclusion) for editors, `/adapt`, and reflectors.
-- **Harness-blind Final Selection guard at `k = 1` (`src/engine.ts`, `src/config.ts`):** Adds `finalSelectAtK1` (`"novel"` default, `"always"`, or `"off"`) so novel merged `final1` harnesses that survive `F10` are blindly verified against the unmodified base deliverable before adoption; exposed in `research/eval_harness2.ts` via `--final-select-k1` alongside `--enable-extensions`.
-- **Dedicated `C2` (`GUARDRAILS.md`) and `C4` (`TOOL_GUIDANCE.md`) surfaces (`src/surface.ts`, `src/agentdir.ts`, `src/install.ts`):** Separates hard operational/shape invariants (`GUARDRAILS.md`) and tool-specific constraints/recovery bounds (`TOOL_GUIDANCE.md`) from `APPEND_SYSTEM.md` under the same shared `alwaysOnMax` budget, reducing `inv`/`dom` merge collisions and sharpening `<edits>` attribution.
-- **Adaptive recursion budgets (`src/adaptive.ts`, `src/engine.ts`, `src/config.ts`):** Opt-in `adaptiveBudget` (Paper Appendix F & G) fast-exits verified clean low-turn reference runs (`k = 0`, requiring `>= 4` tool calls and a shell verification check) and automatically escalates struggling runs (budget cutoffs, empty deliverables, repeated errors, or high turn/output pressure) to parallel `k = 2` (`--adaptive` in `research/eval_harness2.ts`, cutting mixed-suite tokens by 52% vs. fixed `k = 2` while retaining automatic `+91.3 pts` escalation on `b37`).
-- **Scalable library retrieval, upkeep & CLI (`src/library.ts`, `src/engine.ts`, `src/args.ts`, `src/index.ts`):**
-  - Task-conditioned TF-IDF + track-record retrieval (`Library.retrieve()`, `libraryMaxExport` default `8`) mounts only the top-K relevant entries while keeping the full catalog visible in `INDEX.md`.
-  - Evidence-driven auto-pruning (`Library.prune()`) and same-domain component overlap consolidation (`Library.consolidateOverlaps()`, `Library.upkeep()`) retire repeatedly dropped/hurt or duplicated entries into `_archive/` while preserving unique helper scripts, `MEMORY.md` facts, and provenance history (`libraryAutoUpkeep` default `true`).
-  - Added `/learn library` (`list`, `prune`, `retire <entry>`) for inspecting and maintaining the Experience Library directly from Pi.
+- **Component edit feedback loop (`src/library.ts`, `src/engine.ts`):** Aggregates persisted Reflector `<edits>` verdicts (`helped`, `hurt`, `no observed effect`, `confounded`) into a `## Component edit track record` section in `INDEX.md` and exports per-task observations to `EDITS.md` (with leave-one-out exclusion) for editors, `/adapt`, and reflectors.
+- **Harness-blind Final Selection guard at `k = 1` (`src/engine.ts`, `src/config.ts`):** Adds `finalSelectAtK1` (`"novel"` default, `"always"`, or `"off"`) so novel merged `final1` harnesses that survive `F10` are blindly checked against the unmodified base deliverable before adoption. Also exposes `--final-select-k1` and `--enable-extensions` in `research/eval_harness2.ts`.
+- **Dedicated `C2` (`GUARDRAILS.md`) and `C4` (`TOOL_GUIDANCE.md`) surfaces (`src/surface.ts`, `src/agentdir.ts`, `src/install.ts`):** Splits operational and shape invariants (`GUARDRAILS.md`) and tool constraints and recovery rules (`TOOL_GUIDANCE.md`) out of `APPEND_SYSTEM.md` under the shared `alwaysOnMax` budget, so `inv` and `dom` edits collide less often and `<edits>` attribution is clearer.
+- **Adaptive recursion budgets (`src/adaptive.ts`, `src/engine.ts`, `src/config.ts`):** Opt-in `adaptiveBudget` (Paper Appendix F & G) fast-exits verified clean low-turn reference runs (`k = 0`, requiring `>= 4` tool calls and a shell check) and escalates struggling runs (budget cutoffs, empty deliverables, repeated errors, or high turn/output pressure) to parallel `k = 2`. Added `--adaptive` to `research/eval_harness2.ts` (52% fewer tokens on the mixed suite vs. fixed `k = 2`, while keeping automatic `+91.3 pts` escalation on `b37`).
+- **Scalable library retrieval, upkeep, and CLI (`src/library.ts`, `src/engine.ts`, `src/args.ts`, `src/index.ts`):**
+  - Task-conditioned TF-IDF + track-record retrieval (`Library.retrieve()`, `libraryMaxExport` default `8`) mounts only the top-K relevant entries while keeping the full catalog in `INDEX.md`.
+  - Evidence-driven auto-pruning (`Library.prune()`) and same-domain overlap consolidation (`Library.consolidateOverlaps()`, `Library.upkeep()`) retire repeatedly dropped/hurt or duplicated entries into `_archive/` while keeping unique helper scripts, `MEMORY.md` facts, and provenance history (`libraryAutoUpkeep` default `true`).
+  - Added `/learn library` (`list`, `prune`, `retire <entry>`) for inspecting and maintaining the Experience Library from Pi.
+- **Automatic per-prompt library retrieval (`src/retrieve.ts`, `src/index.ts`, `src/config.ts`):** Hooks Pi's `before_agent_start` event to retrieve matching Experience Library entries for the current prompt and repo (TF-IDF lexical match with strict relevance thresholds and net-hurt filtering). Matching entries mount their `SKILL.md` skills natively into `systemPromptOptions.skills` and inject concise guidance into `systemPromptOptions.sections["pi-autotune-library"]` for that run only (shown in the footer as `library: ...`); unrelated prompts receive zero injection. Configurable via `autoRetrieve`, `autoRetrieveMax`, `autoRetrieveMinScore`, and `autoRetrieveMaxChars`.
+- **Multi-turn session benchmarks and RPC `fork` branching (`src/pi.ts`, `src/tasks.ts`, `src/engine.ts`):**
+  - Added multi-turn folder task loading (`turns` and `session` in `task.json`, mounting recorded `session.jsonl` as `original-session.md`) and Pi RPC session branching (`get_fork_messages` → `fork` on an isolated scratch copy via `forkSession`).
+  - Added 3-way validated 3-turn benchmark `review/bench/b40-multiturn-api-evolution` (`14` checks).
+
+### Changed
+- Switched `/learn` from writing static global rules into `~/.pi/agent/APPEND_SYSTEM.md` to staging Experience Library updates and saving them only after user approval (`commitLibrary` / `undoLibrary` in `src/install.ts`, with no `/reload` required).
+- Rewrote [README.md](README.md) with a plain-English walkthrough focused on `/learn` and automatic per-prompt retrieval.
+
+### Removed
+- Removed the `/solve` and `/adapt` slash commands from the Pi extension UI (`src/index.ts`, `src/args.ts`), leaving `/learn` as the sole user-facing command. `Job.solveTask` and `Job.adaptTask` remain in `src/engine.ts` for `research/eval_harness2.ts`.
 
 ## [0.3.0] - 2026-12-30
 
@@ -49,7 +60,7 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 ## [0.2.0] - 2026-12-30
 
 ### Added
-- Added **`/solve <task>`** and **`/solve --deep <task>`** commands implementing faithful per-task **Harness²** (`arXiv:2610.14224v1` §§2.2–2.3): runs a reference execution, dual scoped invariant (`inv`) and domain (`dom`) editors grounded in verified workspace facts, candidate probes, budget-aware composition, automatic mechanical fallback (`F10`), and Experience Library updates — showing the unified diff and asking once before applying changes to your folder.
+- Added **`/solve <task>`** and **`/solve --deep <task>`** implementing per-task **Harness²** (`arXiv:2610.14224v1` §§2.2–2.3): runs a reference execution, dual scoped invariant (`inv`) and domain (`dom`) editors grounded in verified workspace facts, candidate probes, budget-aware composition, automatic mechanical fallback (`F10`), and Experience Library updates. Shows the unified diff and asks once before applying changes to your folder.
 - Added **`/adapt <task>`** implementing fast Figure 7 task-conditioned adaptation: a single bounded editor selects and adapts relevant skills/scripts from your Experience Library for the current task before running once.
 - Added mechanical reference-vs-probe telemetry summary (`context/SUMMARY.md`) for composers and anonymized selectors, plus `F11` unusable-run filtering and single-retry recovery for broken/timed-out/leaked probes (`src/engine.ts`).
 - Added checkpointed True Harness² benchmark runner (`research/eval_harness2.ts`) and empirical validation report (`docs/HARNESS2_VALIDATION.md`: `+13.18 pts` across 20 paired hard-task confirmation runs, `7/13/0` W/T/L, `p = 0.0078`, and `+9.01 pts` for fast leave-one-out `/adapt`).
@@ -68,7 +79,7 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 - Added `--checkpoint-dir` resume support and `--outage-backoff-sec` transient `502`/`530` retry backoff to `research/evaluate.ts` so interrupted evaluations resume from completed training replicates and valid scoring cells instead of restarting from scratch.
 
 ### Changed
-- Simplified `/learn`'s proposal stage from three editors (`inv`, `dom`, `mech`) to a single unified, bounded editor (`SCOPES = ["inv"]`, `EDITOR_MAX_TURNS = 15`, `EDITOR_MAX_TOKENS = 1_000_000`, `commitNudge.afterCalls = 8`), trimmed dead extension instructions from `prompts/editor_common.md`, and skipped copying `context/pi/` extension docs when no extensions are present — cutting `/learn` token usage by ~60% and eliminating training budget burnouts across `study-v1` and `study-v2`.
+- Simplified `/learn`'s proposal stage from three editors (`inv`, `dom`, `mech`) to a single unified, bounded editor (`SCOPES = ["inv"]`, `EDITOR_MAX_TURNS = 15`, `EDITOR_MAX_TOKENS = 1_000_000`, `commitNudge.afterCalls = 8`), trimmed dead extension instructions from `prompts/editor_common.md`, and skipped copying `context/pi/` extension docs when no extensions are present. This cut `/learn` token usage by ~60% and eliminated training budget burnouts across `study-v1` and `study-v2`.
 - Improved the `/learn model` interactive picker to decode Kitty CSI-u keys and bracketed pastes, check typed filter text before keybindings, display the user's active Pi keybindings, and check provider sign-in (`hasConfiguredAuth`) for both worker (including session-model mode) and improver before starting a job.
 - Fixed active-model resolution when a model ID itself contains a slash (e.g. OpenRouter or custom gateways) so the provider prefix is preserved.
 - Removed hardcoded personal inference-provider defaults from benchmark and driver scripts (`review/bench.ts`, `review/drive-learn.mjs`, `review/unattended.ts`), reading `--model`, `PI_AUTOTUNE_MODEL`, or the user's configured Pi model instead.

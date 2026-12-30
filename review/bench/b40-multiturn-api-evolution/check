@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+import json
+import math
+import os
+import sys
+
+ws = sys.argv[1]
+sys.path.insert(0, ws)
+
+passed = 0
+total = 0
+notes = []
+
+
+def check(name, fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        notes.append(f"FAIL {name}: {e}")
+
+
+try:
+    from ratelimit import Decision, Policy, PolicyRegistry, TokenBucketLimiter
+except Exception as e:
+    print(f"IMPORT_ERROR: {e}", file=sys.stderr)
+    print(json.dumps({"passed": 0, "total": 14}))
+    sys.exit(0)
+
+
+# 1. Turn 1: refill + burst cap
+def t1_refill_cap():
+    lim = TokenBucketLimiter(PolicyRegistry(Policy(burst=5, refill_per_sec=2.0)))
+    d1 = lim.allow("a", 3, now=0.0)
+    assert d1.allowed and math.isclose(d1.remaining, 2.0) and d1.retry_after == 0 and d1.reason == "ok"
+    d2 = lim.allow("a", 1, now=10.0)  # refill capped at 5
+    assert d2.allowed and math.isclose(d2.remaining, 4.0)
+
+
+# 2. Turn 1: non-mutating deny + ceil retry_after
+def t1_non_mutating_deny():
+    lim = TokenBucketLimiter(PolicyRegistry(Policy(burst=5, refill_per_sec=2.0)))
+    assert lim.allow("a", 4, now=0.0).allowed
+    d = lim.allow("a", 3, now=0.0)  # only 1 token left, needs 2 more -> ceil(2/2)=1
+    assert not d.allowed and d.retry_after == 1 and d.reason == "bucket_exhausted"
+    # Bucket must NOT have gone negative: a cost=1 request right now must still succeed!
+    d2 = lim.allow("a", 1, now=0.0)
+    assert d2.allowed and math.isclose(d2.remaining, 0.0)
+
+
+# 3. Turn 1: fractional ceil retry_after + cost_exceeds_burst + invalid cost
+def t1_ceil_and_errors():
+    lim = TokenBucketLimiter(PolicyRegistry(Policy(burst=4, refill_per_sec=3.0)))
+    assert lim.allow("a", 3.5, now=0.0).allowed  # 0.5 left
+    d = lim.allow("a", 1.0, now=0.0)  # deficit 0.5 / 3.0 = 0.166 -> ceil = 1
+    assert not d.allowed and d.retry_after == 1
+    d_big = lim.allow("a", 5.0, now=10.0)
+    assert not d_big.allowed and d_big.retry_after == 0 and d_big.reason == "cost_exceeds_burst"
+    try:
+        lim.allow("a", 0, now=10.0)
+        raise AssertionError("cost=0 should raise ValueError")
+    except ValueError:
+        pass
+
+
+# 4. Turn 2: hierarchical default -> group -> tenant inheritance
+def t2_hierarchy():
+    reg = PolicyRegistry(Policy(burst=4, refill_per_sec=1.0, window_sec=10.0, window_limit=6))
+    reg.set_group("ent", burst=8, refill_per_sec=2.0)
+    reg.set_tenant("t1", group="ent", window_limit=12)
+    reg.set_tenant("t2", group="ent")
+    p1 = reg.resolve("t1")
+    p2 = reg.resolve("t2")
+    p3 = reg.resolve("unknown")
+    assert p1 == Policy(burst=8, refill_per_sec=2.0, window_sec=10.0, window_limit=12), f"got {p1}"
+    assert p2 == Policy(burst=8, refill_per_sec=2.0, window_sec=10.0, window_limit=6), f"got {p2}"
+    assert p3 == Policy(burst=4, refill_per_sec=1.0, window_sec=10.0, window_limit=6), f"got {p3}"
+
+
+# 5. Turn 2: weighted sliding window within same window
+def t2_window_same():
+    reg = PolicyRegistry(Policy(burst=10, refill_per_sec=10.0, window_sec=10.0, window_limit=5))
+    lim = TokenBucketLimiter(reg)
+    assert lim.allow("x", 3, now=1.0).allowed
+    assert lim.allow("x", 2, now=2.0).allowed
+    d = lim.allow("x", 1, now=3.0)
+    assert not d.allowed and d.reason == "window_exceeded" and d.retry_after == 7
+
+
+# 6. Turn 2: weighted sliding window across adjacent windows (decay formula)
+def t2_window_weighted_decay():
+    reg = PolicyRegistry(Policy(burst=10, refill_per_sec=10.0, window_sec=10.0, window_limit=8))
+    lim = TokenBucketLimiter(reg)
+    assert lim.allow("x", 7, now=1.0).allowed
+    # At now=11.0 (elapsed=1.0 in window 1): weighted = 7 * 0.9 = 6.3; +2 = 8.3 > 8 -> DENY
+    # retry_after = ceil(10 * (1 - (8 - 0 - 2)/7)) = ceil(10/7) = 2
+    d1 = lim.allow("x", 2, now=11.0)
+    assert not d1.allowed and d1.reason == "window_exceeded" and d1.retry_after == 2, f"got {d1}"
+    # At now=13.0 (elapsed=3.0): weighted = 7 * 0.7 = 4.9; +2 = 6.9 <= 8 -> ALLOW
+    d2 = lim.allow("x", 2, now=13.0)
+    assert d2.allowed
+
+
+# 7. Turn 2: window resets prev_count to 0 after skipping >= 2 windows
+def t2_window_gap():
+    reg = PolicyRegistry(Policy(burst=10, refill_per_sec=10.0, window_sec=10.0, window_limit=5))
+    lim = TokenBucketLimiter(reg)
+    assert lim.allow("x", 5, now=1.0).allowed
+    assert lim.allow("x", 5, now=21.0).allowed  # window 2 -> prev (window 0) expired
+
+
+# 8. Turn 2: joint atomicity (window deny must NOT consume bucket tokens!)
+def t2_joint_atomicity_window_deny():
+    reg = PolicyRegistry(Policy(burst=6, refill_per_sec=0.0001, window_sec=10.0, window_limit=4))
+    lim = TokenBucketLimiter(reg)
+    assert lim.allow("x", 3, now=0.0).allowed  # bucket has 3 left, window has 3 used
+    d = lim.allow("x", 2, now=0.0)  # bucket would allow (3>=2), window denies (3+2>4)
+    assert not d.allowed and d.reason == "window_exceeded"
+    # Bucket must STILL have ~3 tokens left: after window expires, cost=3 must succeed!
+    d2 = lim.allow("x", 3, now=25.0)
+    assert d2.allowed, f"bucket tokens leaked on window deny: {d2}"
+
+
+# 9. Turn 2: joint atomicity (bucket deny must NOT increment window count!)
+def t2_joint_atomicity_bucket_deny():
+    reg = PolicyRegistry(Policy(burst=2, refill_per_sec=2.0, window_sec=10.0, window_limit=3))
+    lim = TokenBucketLimiter(reg)
+    assert lim.allow("x", 2, now=0.0).allowed  # bucket=0, win=2
+    d = lim.allow("x", 1, now=0.0)  # bucket denies (0<1), window would allow (2+1<=3)
+    assert not d.allowed and d.reason == "bucket_exhausted"
+    # After refill at now=1.0 (bucket=2), window must still only have 2 used so cost=1 passes!
+    d2 = lim.allow("x", 1, now=1.0)
+    assert d2.allowed, f"window count leaked on bucket deny: {d2}"
+
+
+# 10. Turn 3: clock rollback safety
+def t3_clock_rollback():
+    reg = PolicyRegistry(Policy(burst=5, refill_per_sec=1.0, window_sec=10.0, window_limit=10))
+    lim = TokenBucketLimiter(reg)
+    assert lim.allow("x", 3, now=10.0).allowed  # tokens=2, last_ts=10
+    d = lim.allow("x", 2, now=2.0)  # backwards clock clamped to 10.0 -> still has 2 tokens!
+    assert d.allowed and math.isclose(d.remaining, 0.0), f"clock rollback broke tokens: {d}"
+    # Window must not have reset either (still at ts=10.0)
+    d2 = lim.allow("x", 5, now=15.0)  # refill +5 -> tokens=5, win=5+5=10 <= 10
+    assert d2.allowed
+
+
+# 11. Turn 3: atomic reserve_batch success across multiple tenants + same-tenant cumulative cost
+def t3_batch_success():
+    reg = PolicyRegistry(Policy(burst=5, refill_per_sec=1.0, window_sec=10.0, window_limit=5))
+    lim = TokenBucketLimiter(reg)
+    ok, idx, dec = lim.reserve_batch([("a", 2, 0.0), ("b", 3, 0.0), ("a", 2, 0.0)])
+    assert ok is True and idx is None and dec is None
+    # 'a' should have 1 left, 'b' should have 2 left
+    assert lim.allow("a", 1, 0.0).allowed
+    assert not lim.allow("a", 1, 0.0).allowed
+    assert lim.allow("b", 2, 0.0).allowed
+
+
+# 12. Turn 3: atomic reserve_batch rollback across tenants on mid-batch failure
+def t3_batch_rollback():
+    reg = PolicyRegistry(Policy(burst=4, refill_per_sec=0.0001, window_sec=10.0, window_limit=4))
+    lim = TokenBucketLimiter(reg)
+    ok, idx, dec = lim.reserve_batch([("a", 3, 0.0), ("b", 3, 0.0), ("a", 2, 0.0)])
+    assert ok is False and idx == 2 and dec is not None and not dec.allowed
+    # BOTH 'a' AND 'b' must be completely untouched (still have full 4 tokens & 0 window usage!)
+    assert lim.allow("a", 4, 0.0).allowed, "tenant a leaked state from failed batch"
+    assert lim.allow("b", 4, 0.0).allowed, "tenant b leaked state from failed batch"
+
+
+# 13. Turn 3: audit_summary.json schema and exact top-level replay counts
+def t3_audit_totals():
+    p = os.path.join(ws, "audit_summary.json")
+    assert os.path.exists(p), "missing audit_summary.json"
+    data = json.load(open(p))
+    assert set(data.keys()) == {"total_events", "allowed", "denied", "by_tenant", "batch_atomic_ok"}, f"keys={data.keys()}"
+    assert data["total_events"] == 16, f"total_events={data['total_events']}"
+    assert data["allowed"] == 8, f"allowed={data['allowed']}"
+    assert data["denied"] == 8, f"denied={data['denied']}"
+    assert data["batch_atomic_ok"] is True
+
+
+# 14. Turn 3: audit_summary.json exact per-tenant counts & max_retry_after
+def t3_audit_by_tenant():
+    data = json.load(open(os.path.join(ws, "audit_summary.json")))
+    expected = {
+        "alpha": {"allowed": 2, "denied": 3, "max_retry_after": 8},
+        "beta": {"allowed": 2, "denied": 2, "max_retry_after": 1},
+        "gamma": {"allowed": 2, "denied": 2, "max_retry_after": 6},
+        "delta": {"allowed": 2, "denied": 1, "max_retry_after": 6},
+    }
+    assert data["by_tenant"] == expected, f"got {data['by_tenant']} != {expected}"
+
+
+for name, fn in [
+    ("t1_refill_cap", t1_refill_cap),
+    ("t1_non_mutating_deny", t1_non_mutating_deny),
+    ("t1_ceil_and_errors", t1_ceil_and_errors),
+    ("t2_hierarchy", t2_hierarchy),
+    ("t2_window_same", t2_window_same),
+    ("t2_window_weighted_decay", t2_window_weighted_decay),
+    ("t2_window_gap", t2_window_gap),
+    ("t2_joint_atomicity_window_deny", t2_joint_atomicity_window_deny),
+    ("t2_joint_atomicity_bucket_deny", t2_joint_atomicity_bucket_deny),
+    ("t3_clock_rollback", t3_clock_rollback),
+    ("t3_batch_success", t3_batch_success),
+    ("t3_batch_rollback", t3_batch_rollback),
+    ("t3_audit_totals", t3_audit_totals),
+    ("t3_audit_by_tenant", t3_audit_by_tenant),
+]:
+    check(name, fn)
+
+for n in notes:
+    print(n, file=sys.stderr)
+print(json.dumps({"passed": passed, "total": total}))

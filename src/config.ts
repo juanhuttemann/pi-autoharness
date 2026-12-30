@@ -66,6 +66,14 @@ export interface Config {
 	libraryMaxExport?: number;
 	/** Auto-run evidence-driven library pruning & consolidation once active entries exceed `libraryMaxExport` (default true). */
 	libraryAutoUpkeep?: boolean;
+	/** Automatically retrieve matching Experience Library entries on normal Pi prompts via before_agent_start (default true). */
+	autoRetrieve?: boolean;
+	/** Max library entries injected on a matching Pi prompt (default 2). */
+	autoRetrieveMax?: number;
+	/** Minimum lexical TF-IDF relevance score required to inject an entry on a Pi prompt (default 1.8). */
+	autoRetrieveMinScore?: number;
+	/** Character cap on the injected prompt guidance section (default 1800). */
+	autoRetrieveMaxChars?: number;
 }
 
 export const DEFAULTS: Config = {
@@ -87,6 +95,10 @@ export const DEFAULTS: Config = {
 	adaptiveFastExitMaxTurns: 5,
 	libraryMaxExport: 8,
 	libraryAutoUpkeep: true,
+	autoRetrieve: true,
+	autoRetrieveMax: 2,
+	autoRetrieveMinScore: 1.8,
+	autoRetrieveMaxChars: 1800,
 };
 
 export interface Paths {

@@ -1,17 +1,8 @@
-export const USAGE = `/learn                  learn from this session in the background; asks before applying
+export const USAGE = `/learn                  learn reusable lessons from this session into your library (asks before saving)
 /learn model            change the worker or improver model
 /learn library          inspect your Experience Library (also: prune, retire <entry>)
-/learn undo             restore your pi as it was before the last apply
-/learn stop             cancel a running /learn, /solve, or /adapt
-
-/solve <task>           refine a custom harness for this task and return the best result
-/solve --deep <task>    deeper exploration for harder tasks
-/adapt <task>           fast mode: reuse what you've learned on this task in one run`;
-
-export const SOLVE_USAGE = `/solve <task>           refine a custom harness for this task (asks before applying)
-/solve --deep <task>    deeper exploration for harder tasks`;
-
-export const ADAPT_USAGE = `/adapt <task>           apply relevant lessons from your library to this task in one run (asks before applying)`;
+/learn undo             restore your library (or last applied Pi config) from backup
+/learn stop             cancel a running /learn job`;
 
 export interface Args {
 	sub?: "undo" | "stop" | "help" | "model" | "library";
@@ -25,12 +16,6 @@ export interface Args {
 	probes?: number;
 	/** Skip the "this is a lot of runs" confirmation; --yes is for scripts and the truly determined. */
 	yes?: boolean;
-}
-
-export interface SolveArgs {
-	help?: boolean;
-	deep?: boolean;
-	prompt: string;
 }
 
 export function parseArgs(raw: string): Args {
@@ -88,38 +73,4 @@ export function parseArgs(raw: string): Args {
 		else a.folders.push(t);
 	}
 	return a;
-}
-
-export function parseSolveArgs(raw: string, opts: { allowDeep?: boolean; usage?: string } = {}): SolveArgs {
-	const allowDeep = opts.allowDeep ?? true;
-	const usage = opts.usage ?? (allowDeep ? SOLVE_USAGE : ADAPT_USAGE);
-	const trimmed = raw.trim();
-	if (!trimmed || trimmed === "--help" || trimmed === "help") return { help: true, prompt: "" };
-	const out: SolveArgs = { prompt: "" };
-	// Parse only leading flags; preserve the rest of the prompt verbatim (quotes, apostrophes, newlines).
-	let pos = 0;
-	const len = raw.length;
-	while (pos < len) {
-		while (pos < len && /\s/.test(raw[pos])) pos++;
-		if (pos >= len) break;
-		let end = pos;
-		while (end < len && !/\s/.test(raw[end])) end++;
-		const tok = raw.slice(pos, end);
-		if (tok === "--") {
-			pos = end;
-			break;
-		}
-		if (tok === "--help") return { help: true, prompt: "" };
-		if (allowDeep && tok === "--deep") {
-			out.deep = true;
-			pos = end;
-			continue;
-		}
-		if (tok.startsWith("--")) {
-			throw new Error(`unknown option ${tok}\n\n${usage}`);
-		}
-		break;
-	}
-	out.prompt = raw.slice(pos).trim();
-	return out;
 }

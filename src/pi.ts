@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { createWriteStream, readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { copyFileSync, createWriteStream, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { parseEvents, type RunStats } from "./events.ts";
 import { LoopGuard, type LoopGuardOpts } from "./loopguard.ts";
 import { type SandboxOpts, sandboxArgs } from "./sandbox.ts";
-import { killTree, runProc, writeText } from "./util.ts";
+import { killTree, rmrf, runProc, writeText } from "./util.ts";
 
 /**
  * How to start pi again from inside pi. Upstream pi runs as `node .../cli.js`; compiled
@@ -30,6 +31,12 @@ export interface PiRun {
 	 * flattening the whole conversation into one prompt.
 	 */
 	turns?: string[];
+	/**
+	 * Optional RPC session branching (`get_fork_messages` -> `fork` at 1-indexed `fromTurn`):
+	 * copies `sessionFile` into a scratch dir (original untouched), forks right before `fromTurn`,
+	 * and replays `turns.slice(fromTurn - 1)` from that branch point.
+	 */
+	forkSession?: { sessionFile: string; fromTurn: number };
 	model: string; // provider/model
 	/** Optional Pi thinking level override (`--thinking <level>`). */
 	thinking?: string;
@@ -81,7 +88,7 @@ function splitModel(model: string): [string, string] {
 export async function runPi(r: PiRun): Promise<PiResult> {
 	const multiTurn = !!r.turns && r.turns.length > 1;
 	const hasBudget = !!(r.maxTurns || r.maxOutputTokens || r.maxTotalTokens);
-	if (multiTurn || r.loopGuard || hasBudget) return runPiRpc(r);
+	if (multiTurn || r.forkSession || r.loopGuard || hasBudget) return runPiRpc(r);
 	const env = buildEnv(r.agentDir);
 	const [cmd, ...pre] = piCommand(r.command);
 	const [provider, id] = splitModel(r.model);
@@ -132,11 +139,19 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	const env = buildEnv(r.agentDir);
 	const [cmd, ...pre] = piCommand(r.command);
 	const [provider, id] = splitModel(r.model);
+	const useFork = !!r.forkSession && r.forkSession.fromTurn >= 2;
+	let forkScratch: string | null = null;
+	let forkCopyPath: string | null = null;
+	if (useFork) {
+		forkScratch = mkdtempSync(join(tmpdir(), "pi-autotune-fork-"));
+		forkCopyPath = join(forkScratch, "base.jsonl");
+		copyFileSync(r.forkSession!.sessionFile, forkCopyPath);
+	}
 	const args = [
 		...pre,
 		"--mode",
 		"rpc",
-		"--no-session",
+		...(useFork ? ["--session", forkCopyPath!, "--session-dir", forkScratch!] : ["--no-session"]),
 		...(r.flags ?? []),
 		"--provider",
 		provider,
@@ -144,8 +159,14 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 		id,
 		...(r.thinking ? ["--thinking", r.thinking] : []),
 	];
-	const [c, a] = r.sandbox ? sandboxArgs(cmd, args, r.sandbox) : [cmd, args];
-	const turns = r.turns && r.turns.length ? r.turns : [r.prompt];
+	const sandboxOpts = r.sandbox
+		? useFork && forkScratch
+			? { ...r.sandbox, writable: [...r.sandbox.writable, forkScratch] }
+			: r.sandbox
+		: undefined;
+	const [c, a] = sandboxOpts ? sandboxArgs(cmd, args, sandboxOpts) : [cmd, args];
+	const allTurns = r.turns && r.turns.length ? r.turns : [r.prompt];
+	let turns = allTurns;
 	const guard = r.loopGuard ? new LoopGuard(typeof r.loopGuard === "object" ? r.loopGuard : {}) : null;
 	const interventions: string[] = [];
 	let budgetExceeded: string | undefined;
@@ -222,7 +243,11 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 				id?: string;
 				command?: string;
 				success?: boolean;
-				data?: { disposition?: string };
+				data?: {
+					disposition?: string;
+					cancelled?: boolean;
+					messages?: Array<{ entryId?: string; text?: string }>;
+				};
 				message?: {
 					role?: string;
 					stopReason?: string;
@@ -233,6 +258,26 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 			try {
 				ev = JSON.parse(line);
 			} catch {
+				return;
+			}
+			// Handle RPC fork handshake before replaying turns from the divergence point.
+			if (useFork && ev.type === "response" && ev.command === "get_fork_messages") {
+				const msgs = ev.data?.messages ?? [];
+				const targetIdx = Math.min(r.forkSession!.fromTurn - 1, msgs.length - 1);
+				const entryId = targetIdx >= 0 ? msgs[targetIdx]?.entryId : undefined;
+				if (ev.success !== false && entryId) {
+					turns = allTurns.slice(Math.min(r.forkSession!.fromTurn - 1, allTurns.length - 1));
+					send({ id: "fork-go", type: "fork", entryId });
+				} else {
+					sendNextTurn();
+				}
+				return;
+			}
+			if (useFork && ev.type === "response" && ev.command === "fork") {
+				if (ev.success === false || ev.data?.cancelled) {
+					turns = allTurns;
+				}
+				sendNextTurn();
 				return;
 			}
 			// Live loop-breaker & orientation-budget nudge: watch assistant tool calls + elapsed time.
@@ -322,10 +367,12 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 		});
 		child.on("close", (code) => done(code));
 
-		// Kick off turn 1.
-		sendNextTurn();
+		// Kick off fork handshake or turn 1.
+		if (useFork) send({ id: "fork-list", type: "get_fork_messages" });
+		else sendNextTurn();
 	});
 
+	if (forkScratch) rmrf(forkScratch);
 	await new Promise<void>((resolve) => out.end(resolve));
 	const secs = Math.round((Date.now() - t0) / 100) / 10;
 	writeText(r.eventsPath.replace(/\.jsonl$/, ".stderr"), res.stderr);

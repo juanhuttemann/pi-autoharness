@@ -1,0 +1,16 @@
+{"tenant": "alpha", "cost": 4, "now": 0.0}
+{"tenant": "alpha", "cost": 3, "now": 0.5}
+{"tenant": "alpha", "cost": 3, "now": 2.0}
+{"tenant": "alpha", "cost": 2, "now": 3.0}
+{"tenant": "alpha", "cost": 2, "now": 11.0}
+{"tenant": "beta", "cost": 3, "now": 0.0}
+{"tenant": "beta", "cost": 2, "now": 0.5}
+{"tenant": "beta", "cost": 2, "now": 2.0}
+{"tenant": "beta", "cost": 4, "now": 5.0}
+{"tenant": "gamma", "cost": 2, "now": 0.0}
+{"tenant": "gamma", "cost": 1, "now": 2.0}
+{"tenant": "gamma", "cost": 1, "now": 4.0}
+{"tenant": "gamma", "cost": 1, "now": 3.0}
+{"tenant": "delta", "cost": 3, "now": 0.0}
+{"tenant": "delta", "cost": 2, "now": 2.0}
+{"tenant": "delta", "cost": 2, "now": 4.0}

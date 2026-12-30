@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { applyOverlay, BEGIN, END, liveBlock, renderAlwaysBlock, stripOwned } from "./agentdir.ts";
 import { type Installed, loadInstalled, type Paths } from "./config.ts";
@@ -107,4 +107,53 @@ function pruneEmpty(root: string, rel: string): void {
 		rmdirSync(d);
 		rel = dirname(rel);
 	}
+}
+
+export interface LibraryBackup {
+	created: string;
+	job: string;
+	backup: string;
+	existed: boolean;
+}
+
+export function lastLibraryBackup(p: Paths): LibraryBackup | null {
+	return readJson<LibraryBackup | null>(join(p.state, "library-backup.json"), null);
+}
+
+/**
+ * Commit a staged Experience Library to `<state>/library`, backing up the previous library
+ * first so `/learn undo` can restore it.
+ */
+export function commitLibrary(p: Paths, stagingDir: string, job: string): LibraryBackup {
+	const liveDir = join(p.state, "library");
+	const existed = existsSync(liveDir);
+	let backup = join(p.state, "backups", `lib-${stamp()}`);
+	for (let i = 2; existsSync(backup); i++) backup = join(p.state, "backups", `lib-${stamp()}-${i}`);
+	if (existed) {
+		mkdirp(dirname(backup));
+		cpSync(liveDir, backup, { recursive: true });
+	}
+	rmrf(liveDir);
+	if (existsSync(stagingDir)) {
+		mkdirp(dirname(liveDir));
+		cpSync(stagingDir, liveDir, { recursive: true });
+	}
+	const rec: LibraryBackup = { created: new Date().toISOString(), job, backup, existed };
+	writeJson(join(p.state, "library-backup.json"), rec);
+	return rec;
+}
+
+/** Restore the Experience Library from its last `/learn` backup. */
+export function undoLibrary(p: Paths): string | null {
+	const rec = lastLibraryBackup(p);
+	if (!rec) return null;
+	const liveDir = join(p.state, "library");
+	if (rec.existed && !existsSync(rec.backup)) return `Library backup not found at ${rec.backup}; nothing changed.`;
+	rmrf(liveDir);
+	if (rec.existed) {
+		mkdirp(dirname(liveDir));
+		cpSync(rec.backup, liveDir, { recursive: true });
+	}
+	rmrf(join(p.state, "library-backup.json"));
+	return rec.existed ? `Restored your Experience Library from ${rec.backup}.` : "Removed the last saved library entries (library was previously empty).";
 }
