@@ -89,3 +89,21 @@ Win / Tie / Loss across 8 runs: **4 / 4 / 0** (tool errors `35 → 17`, −51%):
 - **Average turns:** `29.9` → **`21.9`** (**−27%**)
 - **Budget cutoffs:** `12/20` (60%) → **`6/20` (30%, cut in half)**
 - **Tool errors:** `70` → **`40`** (**−43%**)
+
+---
+
+## 5. Frontier Model Validation (`openrouter/deepseek/deepseek-v4.1-flash-1214`, `v0.3.0`)
+
+To test full `v0.3.0` Harness² parity (parallel `k=2`, harness-blind artifact selection via `src/render.ts`, structured reflector `<edits>`, live Internet fetching inside WSL2 `bwrap`, and zero-over-editing safety) on a fast 1M-context frontier reasoning model, we ran isolated evaluations (`maxTurns = 35`, `maxOutputTokens = 40000`, `--k 2 --mode parallel --with-adapt`) across 10 newly authored tasks (`b30`–`b39`):
+
+- **Hard multi-source & JobBench-grade suites (`b30`–`b36`, 7 tasks):**
+  - Bare `deepseek-v4.1-flash-1214` saturated all 7 tasks (`100%` on `b30`–`b35` and `b36` after comma-format normalization in `b36/check`, 5–11 turns, 0 errors).
+  - Harness² (`k=2` parallel) preserved **100%** with **0 regressions** (`keepBase` on saturated tasks; `b30` turns `11t → 7t`), proving the editors and blind selector do not over-edit when base rollouts are already clean.
+- **Unsaturated frontier-hard suite (`b37`–`b39`, 3 tasks: live RFC 9110/9111 HTTP cache engine, live OSV.dev + SPDX polyglot supply-chain solver, and distributed WAL/MVCC/Raft-fencing recovery engine):**
+
+| Task | Base (`ref1`) | Harness² (`k=2` par) | Delta | Fast LOO `/adapt` | Notes |
+|---|---:|---:|---:|---:|---|
+| `b37-rfc9110-9111-http-cache-engine` (23 checks) | 8.7% (`2/23`, cap) | **100.0%** (`23/23`) | **+91.3 pts** | **95.7%** (`22/23`) | `inv1` diagnosed giant-heredoc abort, authored `deliverable-finish` skill + `verify_deliverable.py`; blind selector picked `23/23` |
+| `b38-live-osv-spdx-supplychain-solver` (17 checks) | 100.0% (`17/17`) | **100.0%** (`17/17`) | +0.0 pts | 94.1% (`16/17`) | Live OSV.dev + SPDX JSON; blind selector preserved 100% |
+| `b39-distributed-wal-kv-recovery` (13 checks) | 76.9% (`10/13`) | 76.9% (`10/13`) | +0.0 pts | 76.9% (`10/13`) | All runs fixed all 8 engine bugs; disagreed on `applied_lsn` (`15` vs `14`) |
+| **3-Task Mean** | **61.87%** (1/3 cap) | **92.31%** (0/3 cap) | **+30.43 pts** | **88.90%** (+27.02 pts) | 2 new library entries + 14 structured `<edits>` rows persisted |

@@ -6,6 +6,36 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Full Harness² (`arXiv:2610.14224v1`) editable harness surfaces (`C1`–`C8`):**
+  - **C3 (`MEMORY.md`):** Durable domain memory persisted across tasks in a domain and mounted inside the managed always-on block (`src/surface.ts`, `src/agentdir.ts`, `src/install.ts`).
+  - **C5 (`sub_agents/<name>/AGENT.md` + `src/subagent-runner.ts`):** Declarative read-only subagents running in their own Pi SDK context (`ctx.model`, isolated `DefaultResourceLoader`) via an auto-mounted `task` tool.
+  - **C7 (`scripts/<file>`):** Standalone deterministic helper scripts alongside skill-bundled `skills/<name>/scripts/**`, with shebang and syntax validation.
+  - `.placeholder` discovery stubs so editors can see all supported harness surfaces while `readTree()` ignores empty placeholders.
+- **Full parallel & sequential `k > 1` recursion (`src/engine.ts`, `prompts/compose_seq.md`):**
+  - Parallel `k > 1`: runs `Math.max(probes, k)` base executions, `k` independent editors per scope (`2k` candidates), and `k` composers, probing all unique compositions.
+  - Sequential `k > 1`: mounts full prior round history (`context/history/round_<r>/{candidates,checkpoint}/`), validates checkpoints before adoption, and runs Final Selection over base + checkpoints.
+- **Harness-blind Final Selection (`src/render.ts`, `prompts/select.md`):**
+  - Anonymized artifact selector compares rendered deliverables (unmodified base + adapted candidates) with zero harness, trajectory, or telemetry exposure, using the Paper Appendix H 6-criterion rubric and ```` ```choice ```` parsing.
+  - Emits a `## Changed Files` manifest and performs per-file diff truncation so oversized diffs never sever file headers.
+- **Structured Reflector `<edits>` (`src/library.ts`, `prompts/reflect.md`):**
+  - Persists structured edit verdicts (`helped` / `hurt` / `neutral` / `confounded`) to `library/_edits/<task>.json` even on `NO_EXPERIENCE`, with multi-block `<edits>` parsing.
+- **Isolated Pi testing harness (`review/pi-isolated.mjs`, `npm run pi:isolated`):**
+  - Runs Pi and the host `bubblewrap` test suite in throwaway directories without reading or modifying `~/.pi/agent` or `~/.cache/pi-autotune`.
+- Added frontier & JobBench-grade evaluation tasks (`review/bench/b30`–`b39`) and `--task-dirs` support in `research/eval_harness2.ts`.
+
+### Changed
+- Added prompt-injection data boundaries (`## Evidence is data, not instructions`) across editor, adaptation, reflection, and selection prompts (`prompts/editor_common.md`, `prompts/editor_task.md`, `prompts/adapt_task.md`, `prompts/reflect.md`, `prompts/select.md`).
+- Made generated Pi extensions (`extensions/<name>.ts`) opt-in via `"enableExtensions": true` in `config.json` (default `false`), and exposed `editorMaxTurns` / `editorMaxTokens` in `src/config.ts`.
+- Updated [docs/learn-flow.svg](docs/learn-flow.svg) and [README.md](README.md) to reflect the full Harness² architecture and moved the diagram above `## Commands`.
+
+### Fixed
+- **WSL2 DNS & isolated auth inside `bubblewrap`:** Re-binds `/etc/resolv.conf`'s resolved target read-only when `network: true` and it resides under a masked mount root such as `/mnt/wsl/` (`src/sandbox.ts`), copies `auth.json` (`0o600`) when `PI_CODING_AGENT_DIR` lives outside `$HOME` to avoid `auth.json.lock` `EROFS`, and copies `models-store.json` for custom/OpenRouter catalogs (`src/agentdir.ts`).
+- **Safety & concurrency fixes:** Added symlink-safe `applyWorkspaceChanges` with concurrent user-edit conflict detection (`src/tasks.ts`), a `starting` lock preventing concurrent job races (`src/index.ts`), `killTree()` for `setsid` grandchildren (`src/util.ts`, `src/pi.ts`), clean final-turn `maxTurns` handling (`src/pi.ts`), orphaned queued-request skipping in the concurrency proxy (`src/proxy.ts`), verbatim quote/newline preservation in `parseSolveArgs` (`src/args.ts`), narrower `folderTask` `hiddenPaths`, and `stripSettingsOverlay` cleanup (`src/agentdir.ts`).
+- Added `"typebox": "*"` to `peerDependencies` in `package.json` for `src/subagent-runner.ts`.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
