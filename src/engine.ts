@@ -901,19 +901,19 @@ export class Job {
 
 			// Parallel k > 1: deduplicate non-base compositions, probe distinct ones, then run the
 			// anonymized selector (Harness² §2.2) so composer order/identity never biases selection.
-			const uniqueComps: Array<{ hash: string; tree: Tree; probeLabels: string[]; sourceNotes: string }> = [];
+			const uniqueComps: Array<{ hash: string; tree: Tree; probeLabels: string[]; alreadyProbed: boolean; sourceNotes: string }> = [];
 			for (const c of composers) {
 				if (treesEqual(c.res.tree, curH)) continue;
 				const h = treeHash(c.res.tree);
 				if (uniqueComps.some((u) => u.hash === h)) continue;
 				const reused = usableCands.find((x) => treesEqual(x.r.tree, c.res.tree));
 				const pLabels = reused ? reused.probeLabels : this.probeLabels(`${arm}comp_${uniqueComps.length + 1}${stepSuffix}`, probes);
-				uniqueComps.push({ hash: h, tree: c.res.tree, probeLabels: pLabels, sourceNotes: c.res.notes });
+				uniqueComps.push({ hash: h, tree: c.res.tree, probeLabels: pLabels, alreadyProbed: !!reused, sourceNotes: c.res.notes });
 			}
 			if (!uniqueComps.length) return { next: curH, probe: null, composeNotes: composers.map((c) => c.res.notes).join("\n\n") };
 			if (uniqueComps.length === 1) {
 				const only = uniqueComps[0];
-				return { next: only.tree, probe: only.probeLabels[0], composeNotes: only.sourceNotes };
+				return { next: only.tree, probe: only.alreadyProbed ? only.probeLabels[0] : null, composeNotes: only.sourceNotes };
 			}
 
 			// Probe any composed harnesses not already probed during candidate probing, retrying unusable runs once.
