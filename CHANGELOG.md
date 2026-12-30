@@ -4,6 +4,12 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.1] - 2026-12-30
+
+### Fixed
+- **Reflector turn budget (`src/engine.ts`):** Gave `reflect()` its own `REFLECT_MAX_TURNS = 30` (`reflectTurnCap()`) instead of sharing the 15-turn `editorTurnCap()`, preventing the experience reflector from aborting mid-run while reading rollouts, and logged early `budgetExceeded` / `timeout` stops.
+- **Clean-shutdown `rc: null` false-unusable runs (`src/pi.ts`, `src/util.ts`):** Normalized `code: null` to `0` when `runPiRpc()` (`cleanShutdown` after `turnIdx >= turns.length`) or `runProc()` (`settleKilled` after `agent_settled` / `agent_end`) kills a lingering `pi` process after it has already finished cleanly without a timeout, abort, or budget hit.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added

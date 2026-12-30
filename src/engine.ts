@@ -196,6 +196,7 @@ export const REUSE_MIN = 0.2;
 export const SCOPES = ["inv", "dom"] as const;
 /** Per-editor turn and token bounds so a single editor session cannot exhaust the whole replicate budget. */
 export const EDITOR_MAX_TURNS = 15;
+export const REFLECT_MAX_TURNS = 30;
 export const EDITOR_MAX_TOKENS = 1_000_000;
 /** Tries an editor gets to satisfy the validator. Code needs more rounds than prose. */
 const TRIES = 2;
@@ -339,6 +340,10 @@ export class Job {
 	private editorTurnCap(): number {
 		const k = Math.max(1, this.d.config.recursionK ?? 1);
 		return this.d.config.editorMaxTurns ?? Math.min(30, EDITOR_MAX_TURNS + 4 * (k - 1));
+	}
+
+	private reflectTurnCap(): number {
+		return Math.max(REFLECT_MAX_TURNS, this.editorTurnCap());
 	}
 
 	private editorTokenCap(): number {
@@ -1603,7 +1608,7 @@ export class Job {
 				thinking: editorThinking,
 				eventsPath: join(od, "events.jsonl"),
 				timeoutSec: this.d.config.editorTimeoutSec,
-				maxTurns: this.editorTurnCap(),
+				maxTurns: this.reflectTurnCap(),
 				maxTotalTokens: this.editorTokenCap(),
 				flags: EDITOR_FLAGS,
 				loopGuard: this.d.config.editorLoopGuard !== false,
@@ -1621,7 +1626,10 @@ export class Job {
 				if (text.trim() && text !== before[u.entry] && (/^##\s*Lessons/im.test(text) || retiredReason(text))) revisions[u.entry] = text;
 			}
 			writeText(join(od, "trajectory.md"), r.trajectory);
-			writeJson(resPath, { experience, revisions, edits, cost: r.cost, totalTokens: r.totalTokens, final: r.final });
+			writeJson(resPath, { experience, revisions, edits, cost: r.cost, totalTokens: r.totalTokens, final: r.final, ...(r.budgetExceeded ? { budgetExceeded: r.budgetExceeded } : {}) });
+			if (r.budgetExceeded || r.rc === "timeout") {
+				this.d.log(`[${task.id}] reflector stopped early (${r.budgetExceeded ?? r.rc})`);
+			}
 			this.editorCost += r.cost;
 			this.editorTokens += r.totalTokens;
 			rmrf(wd);

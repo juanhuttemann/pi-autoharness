@@ -186,6 +186,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 		let turnIdx = 0;
 		let reqSeq = 0;
 		let shuttingDown = false;
+		let cleanShutdown = false;
 		let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
 
 		const send = (obj: Record<string, unknown>) => {
@@ -207,9 +208,10 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 			}
 		};
 
-		const beginShutdown = () => {
+		const beginShutdown = (clean = false) => {
 			if (shuttingDown || finished) return;
 			shuttingDown = true;
+			cleanShutdown = clean;
 			try {
 				child.stdin.end();
 			} catch {
@@ -221,7 +223,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 
 		const sendNextTurn = () => {
 			if (turnIdx >= turns.length) {
-				beginShutdown();
+				beginShutdown(true);
 				return;
 			}
 			const message = turns[turnIdx++];
@@ -359,7 +361,8 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 			r.signal?.removeEventListener("abort", onAbort);
 			const rem = buf.toString("utf8").trim();
 			if (rem) handleRecord(rem);
-			resolve({ code, timedOut, stderr });
+			const finalCode = code === null && cleanShutdown && !timedOut && !r.signal?.aborted && !budgetExceeded ? 0 : code;
+			resolve({ code: finalCode, timedOut, stderr });
 		};
 		child.on("error", (e) => {
 			stderr += String(e);

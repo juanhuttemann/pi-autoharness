@@ -205,11 +205,15 @@ export function runProc(
 		// Settled-detection: a rolling tail so a marker split across chunks still matches.
 		let tail = "";
 		let settleTimer: ReturnType<typeof setTimeout> | undefined;
+		let settleKilled = false;
 		const watchSettle = (s: string) => {
 			if (!opts.settle || settleTimer) return;
 			tail = (tail + s).slice(-4096);
 			if (opts.settle.pattern.test(tail)) {
-				settleTimer = setTimeout(kill, opts.settle.graceMs);
+				settleTimer = setTimeout(() => {
+					settleKilled = true;
+					kill();
+				}, opts.settle.graceMs);
 				settleTimer.unref?.();
 			}
 		};
@@ -235,7 +239,8 @@ export function runProc(
 			if (timer) clearTimeout(timer);
 			if (settleTimer) clearTimeout(settleTimer);
 			opts.signal?.removeEventListener("abort", onAbort);
-			resolve({ code, stdout, stderr, timedOut, kill });
+			const finalCode = code === null && settleKilled && !timedOut && !opts.signal?.aborted ? 0 : code;
+			resolve({ code: finalCode, stdout, stderr, timedOut, kill });
 		};
 		child.on("error", (e) => {
 			stderr += String(e);
