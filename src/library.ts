@@ -177,7 +177,12 @@ export class Library {
 		const byComp = new Map<string, { helped: number; hurt: number; noEffect: number; confounded: number; total: number; tasks: Set<string> }>();
 		for (const rec of this.allEdits(exclude)) {
 			for (const row of rec.rows) {
-				const comp = row.component.trim();
+				// Normalize trailing candidate-variant annotations like `APPEND_SYSTEM.md (dom1 variant)`.
+				const comp = row.component
+					.trim()
+					.replace(/^`|`$/g, "")
+					.replace(/\s*\([^)]*(?:variant|inv\d|dom\d|mech\d|candidate|probe|comp)[^)]*\)\s*$/i, "")
+					.trim();
 				if (!comp) continue;
 				let agg = byComp.get(comp);
 				if (!agg) {

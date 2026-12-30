@@ -44,6 +44,8 @@ const workerTimeoutSec = Math.max(60, Number(opt("--worker-timeout", "1200")));
 const editorTimeoutSec = Math.max(60, Number(opt("--editor-timeout", "900")));
 const outageBackoffSec = Math.max(0, Number(opt("--outage-backoff-sec", "60")));
 const withAdapt = flag("--with-adapt");
+const adaptOnly = flag("--adapt-only");
+const seedLibraryDir = opt("--seed-library") ? resolve(opt("--seed-library")!) : "";
 const noLibrary = flag("--no-library");
 const enableExtensions = flag("--enable-extensions");
 const finalSelectAtK1Raw = opt("--final-select-k1", DEFAULTS.finalSelectAtK1 ?? "novel") ?? "novel";
@@ -114,6 +116,8 @@ interface TaskRow {
 	h2BudgetExceeded: string | null;
 	h2Secs: number;
 	keepBase: boolean;
+	k1SelectorRan?: boolean;
+	extensionFires?: number;
 	libraryAdded: boolean;
 	libraryUsed: string[];
 	adoptedFiles: string[];
@@ -123,6 +127,9 @@ interface TaskRow {
 
 interface AdaptRow {
 	taskId: string;
+	refScore?: Score | null;
+	refFrac?: number;
+	refTurns?: number;
 	adaptScore: Score | null;
 	adaptFrac: number;
 	adaptTurns: number;
@@ -160,6 +167,9 @@ const stateDir = join(agentDir, "pi-autotune");
 const workDir = join(outDir, "work");
 const cpDir = join(outDir, "checkpoints");
 for (const d of [agentDir, stateDir, workDir, cpDir]) mkdirSync(d, { recursive: true });
+if (seedLibraryDir && existsSync(seedLibraryDir) && !existsSync(join(stateDir, "library"))) {
+	cpSync(seedLibraryDir, join(stateDir, "library"), { recursive: true });
+}
 
 if (!existsSync(join(agentDir, "models.json")) && existsSync(join(sourceAgentDir, "models.json"))) {
 	cpSync(join(sourceAgentDir, "models.json"), join(agentDir, "models.json"));
@@ -252,6 +262,7 @@ try {
 	);
 
 	for (const [idx, fullTask] of fullTasks.entries()) {
+		if (adaptOnly) break;
 		if (stopCtrl.signal.aborted) break;
 		const cpPath = join(cpDir, `h2_${fullTask.id}.json`);
 		if (existsSync(cpPath)) {
@@ -320,6 +331,12 @@ try {
 			h2BudgetExceeded: finMeta.budgetExceeded ?? null,
 			h2Secs: finMeta.secs,
 			keepBase: solved.keepBase,
+			k1SelectorRan: Boolean(solved.summary.notes.select_k1),
+			extensionFires: Object.entries(finMeta.tools).reduce(
+				(acc, [tool, n]) =>
+					acc + (["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"].includes(tool) ? 0 : n),
+				0,
+			),
 			libraryAdded: solved.summary.library,
 			libraryUsed: solved.summary.used.map((u) => u.entry),
 			adoptedFiles: Object.keys(solved.adopted).sort(),
@@ -334,7 +351,7 @@ try {
 		);
 	}
 
-	if (withAdapt && !stopCtrl.signal.aborted && !noLibrary) {
+	if ((withAdapt || adaptOnly) && !stopCtrl.signal.aborted && !noLibrary) {
 		console.log(`\n=== Fast Figure 7 Leave-One-Out /adapt (${fullTasks.length} tasks) ===`);
 		for (const [idx, fullTask] of fullTasks.entries()) {
 			if (stopCtrl.signal.aborted) break;
@@ -349,10 +366,21 @@ try {
 			}
 			const blindTask = { ...fullTask, check: undefined };
 			const t0 = Date.now();
+			let refScore: Score | null | undefined;
+			let refFrac: number | undefined;
+			let refTurns: number | undefined;
+			if (adaptOnly) {
+				const refMeta = await job.execute(blindTask, {}, "adapt_base_ref1", { keepWorkspace: true });
+				const refWs = job.runWorkspaceDir(blindTask, "adapt_base_ref1");
+				refScore = fullTask.check && existsSync(refWs) ? await fullTask.check(refWs).catch(() => null) : null;
+				refFrac = scoreFrac(refScore);
+				refTurns = refMeta.turns ?? 0;
+			}
 			const res = await job.adaptTask(blindTask);
 			const adaptScore = fullTask.check && existsSync(res.finalWorkspaceDir) ? await fullTask.check(res.finalWorkspaceDir).catch(() => null) : null;
 			const aRow: AdaptRow = {
 				taskId: fullTask.id,
+				...(adaptOnly ? { refScore, refFrac, refTurns } : {}),
 				adaptScore,
 				adaptFrac: scoreFrac(adaptScore),
 				adaptTurns: res.finalMeta.turns ?? 0,
@@ -368,8 +396,9 @@ try {
 			};
 			atomicWriteJson(cpPath, aRow);
 			adaptRows.push(aRow);
+			const baseStr = adaptOnly ? `base=${((refFrac ?? 0) * 100).toFixed(1)}% (${refTurns}t) -> ` : "";
 			console.log(
-				`[adapt ${idx + 1}/${fullTasks.length}] ${aRow.taskId} DONE in ${aRow.elapsedSec}s: adapt=${(aRow.adaptFrac * 100).toFixed(1)}% (${aRow.adaptTurns}t, keepBase=${aRow.keepBase}, files=${JSON.stringify(aRow.adaptedFiles)})`,
+				`[adapt ${idx + 1}/${fullTasks.length}] ${aRow.taskId} DONE in ${aRow.elapsedSec}s: ${baseStr}adapt=${(aRow.adaptFrac * 100).toFixed(1)}% (${aRow.adaptTurns}t, keepBase=${aRow.keepBase}, files=${JSON.stringify(aRow.adaptedFiles)})`,
 			);
 		}
 	}
@@ -378,6 +407,7 @@ try {
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+const adaptBaseMean = adaptOnly && adaptRows.length ? avg(adaptRows.map((r) => r.refFrac ?? 0)) : null;
 const summary = {
 	worker,
 	improver,
@@ -385,19 +415,25 @@ const summary = {
 	k,
 	mode,
 	probes,
+	finalSelectAtK1,
+	enableExtensions,
+	adaptOnly,
+	seedLibraryDir: seedLibraryDir || null,
 	maxTurns,
 	maxOutputTokens,
 	noLibrary,
-	tasksCompleted: h2Rows.length,
-	baseMean: avg(h2Rows.map((r) => r.refFrac)),
-	h2Mean: avg(h2Rows.map((r) => r.h2Frac)),
-	delta: avg(h2Rows.map((r) => r.h2Frac)) - avg(h2Rows.map((r) => r.refFrac)),
-	baseMeanTurns: avg(h2Rows.map((r) => r.refTurns)),
-	h2MeanTurns: avg(h2Rows.map((r) => r.h2Turns)),
+	tasksCompleted: adaptOnly ? adaptRows.length : h2Rows.length,
+	baseMean: adaptOnly ? (adaptBaseMean ?? 0) : avg(h2Rows.map((r) => r.refFrac)),
+	h2Mean: adaptOnly ? avg(adaptRows.map((r) => r.adaptFrac)) : avg(h2Rows.map((r) => r.h2Frac)),
+	delta: adaptOnly
+		? avg(adaptRows.map((r) => r.adaptFrac)) - (adaptBaseMean ?? 0)
+		: avg(h2Rows.map((r) => r.h2Frac)) - avg(h2Rows.map((r) => r.refFrac)),
+	baseMeanTurns: adaptOnly ? avg(adaptRows.map((r) => r.refTurns ?? 0)) : avg(h2Rows.map((r) => r.refTurns)),
+	h2MeanTurns: adaptOnly ? avg(adaptRows.map((r) => r.adaptTurns)) : avg(h2Rows.map((r) => r.h2Turns)),
 	baseBudgetHits: h2Rows.filter((r) => !!r.refBudgetExceeded).length,
 	h2BudgetHits: h2Rows.filter((r) => !!r.h2BudgetExceeded).length,
-	keepBaseRate: avg(h2Rows.map((r) => (r.keepBase ? 1 : 0))),
-	totalTokensM: h2Rows.reduce((a, r) => a + r.totalTaskTokens, 0) / 1e6,
+	keepBaseRate: adaptOnly ? avg(adaptRows.map((r) => (r.keepBase ? 1 : 0))) : avg(h2Rows.map((r) => (r.keepBase ? 1 : 0))),
+	totalTokensM: (adaptOnly ? adaptRows : h2Rows).reduce((a, r) => a + r.totalTaskTokens, 0) / 1e6,
 	adaptMean: adaptRows.length ? avg(adaptRows.map((r) => r.adaptFrac)) : null,
 	h2Rows,
 	adaptRows,

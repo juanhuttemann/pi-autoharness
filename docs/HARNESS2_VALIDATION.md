@@ -107,3 +107,41 @@ To test full `v0.3.0` Harness² parity (parallel `k=2`, harness-blind artifact s
 | `b38-live-osv-spdx-supplychain-solver` (17 checks) | 100.0% (`17/17`) | **100.0%** (`17/17`) | +0.0 pts | 94.1% (`16/17`) | Live OSV.dev + SPDX JSON; blind selector preserved 100% |
 | `b39-distributed-wal-kv-recovery` (13 checks) | 76.9% (`10/13`) | 76.9% (`10/13`) | +0.0 pts | 76.9% (`10/13`) | All runs fixed all 8 engine bugs; disagreed on `applied_lsn` (`15` vs `14`) |
 | **3-Task Mean** | **61.87%** (1/3 cap) | **92.31%** (0/3 cap) | **+30.43 pts** | **88.90%** (+27.02 pts) | 2 new library entries + 14 structured `<edits>` rows persisted |
+
+---
+
+## 6. M4 / M5 Live Empirical Ablations (Post-`v0.3.0`)
+
+To validate the M4 parity additions (`<edits>` feedback loop, `finalSelectAtK1`, `GUARDRAILS.md` / `TOOL_GUIDANCE.md`, opt-in `C8` extensions) and M5 mechanisms (parallel vs. sequential `k = 2`, `--probes 2`, component activation, and cross-model Fig. 7 transfer), we ran **7 paired solve arms (`n = 28` paired runs)** on `openrouter/deepseek/deepseek-v4.1-flash-1214` across the 4-task hard suite (`b28`, `b29`, `b37`, `b39`; `maxTurns = 35`, `maxOutputTokens = 40000`) plus **1 cross-model transfer arm** seeding the DeepSeek Flash library into local `qwen4-35b-a3b-unlocked`.
+
+### 6.1 DeepSeek Flash Ablation Matrix (`b28`, `b29`, `b37`, `b39`)
+
+| Arm | Config | Base (`e0`) | Harness² (`e'`) | Delta | W/T/L | Budget Hits | Tokens | Notes |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `exp1_par_k2` | `k=2` parallel, `--with-adapt` | 94.23% | **100.00%** | **+5.77 pts** | 1/3/0 | 0 → 0 | 8.86M | First **100%** on `b39` (`76.9% → 100.0%`, 9t→6t); 20 `<edits>` rows |
+| `exp1_seq_k2` | `k=2` sequential, `--with-adapt` | 64.26% | **87.09%** | **+22.83 pts** | 1/3/0 | 1 → 0 | 12.25M | `b37` `8.7% → 100.0%`; 4/4 library entries, 3 revisions, 22 `<edits>` rows |
+| `exp2_k1_off` | `k=1`, `k1sel=off` | 64.26% | **87.09%** | **+22.83 pts** | 1/3/0 | 1 → 0 | 3.97M | `b37` `8.7% → 100.0%` via `final1` |
+| `exp2_k1_novel` | `k=1`, `k1sel=novel` (default) | 62.48% | **87.09%** | **+24.61 pts** | 2/2/0 | 1 → 0 | **2.99M** | `b28` `+7.1 pts`, `b37` `+91.3 pts`; cheapest arm (~3× cheaper than `k=2`) |
+| `exp2_k1_always` | `k=1`, `k1sel=always` | 85.30% | 85.30% | +0.00 pts | 0/4/0 | 1 → 1 | 3.05M | `select_k1` kept `TOOL_GUIDANCE.md` on `b29` (`10t → 5t`), 0 regressions |
+| `exp2_k1_probes2` | `k=1`, `--probes 2`, `k1sel=novel` | 90.97% | **94.23%** | **+3.26 pts** | 1/3/0 | 1 → 0 | 6.71M | `b37` `87.0% → 100.0%` via `APPEND_SYSTEM.md` + `TOOL_GUIDANCE.md` |
+| `exp3_ext_k1` | `k=1`, `--enable-extensions` | 71.40% | **94.23%** | **+22.83 pts** | 1/3/0 | 1 → 0 | 4.47M | `b37` `8.7% → 100.0%` with `TOOL_GUIDANCE.md` + `block-big-heredoc.ts` + `select_k1` |
+| **Pooled (`n=28`)** | **All 7 solve arms** | **76.13%** | **90.72%** | **+14.59 pts** | **7/21/0** | **6 → 1** | **42.3M** | **Zero regressions; exact paired sign-flip `p = 0.0078`**; 79 `<edits>` rows |
+
+### 6.2 Key Empirical Takeaways (M4 & M5)
+
+- **Parallel vs. Sequential `k = 2`:** Parallel `k = 2` achieved **100.00%** (including the first 100% on `b39`) using **28% fewer tokens** (`8.86M` vs. `12.25M`) and **38% less wall-clock time** (`28m` vs. `45m`), confirming `parallel` as the default for `/solve --deep`. Sequential `k = 2` still delivered `+22.83 pts` with 0 regressions and built the densest library (4/4 entries, 3 revisions).
+- **`k = 1` Blind Selection (`finalSelectAtK1`):** Fired twice (`b37` novel `final1` in `exp3_ext_k1` at `$0.0013` and `b29` reused probe in `exp2_k1_always` at `$0.0046`), selecting the winning/faster deliverable both times with 0 false rejections. Keeping `"novel"` as default guards unseen merged `final1` outputs at negligible cost.
+- **Component Activation & Honest `C8` Attribution:** Across all 7 arms, editors actively proposed and adopted `APPEND_SYSTEM.md` (56 proposed / 11 adopted), `skills/` (46 / 9), `skill-scripts` (12 / 3), and M4.3's new **`TOOL_GUIDANCE.md`** (`C4`: 8 proposed / 3 adopted — lifting `b29` `10t→5t`, `b37` `8.7%→100%`, and `b37` `87%→100%`). `GUARDRAILS.md` (`C2`) was proposed 3× (0 adopted), standalone `scripts/` (`C7`) 3× (0 adopted), and `MEMORY.md` (`C3`) / `sub_agents/` (`C5`) 0× on single-task code benches. In `exp3_ext_k1`, `compose1` authored `extensions/block-big-heredoc.ts` passing real-Pi `bubblewrap` canary checks with 0 runtime errors, **but it triggered 0 live blocks** during `final1` because `TOOL_GUIDANCE.md` already prevented oversized heredocs upfront — keeping `enableExtensions: false` as default remains justified.
+- **`<edits>` Feedback Loop:** 79 structured edit rows were persisted across the 7 arms and surfaced in `INDEX.md` + `EDITS.md` (including `NO_EXPERIENCE` runs); live inspection surfaced reflector variant suffixes like `(dom1 variant)`, now normalized in `Library.editStats()`.
+
+### 6.3 Cross-Model + Cross-Domain Library Transfer (Paper Fig. 7)
+
+Seeded `exp2_k1_novel`'s 2-entry **DeepSeek Flash** library (`b28`, `b37`) into **local `qwen4-35b-a3b-unlocked`** and ran single-pass leave-one-out `/adapt` (`--adapt-only`) on the 4 local-hard tasks (`b13`, `b17`, `b28`, `b29`):
+
+| Task | Transfer Type | Bare `qwen4-35b-a3b` | Fast `/adapt` (DeepSeek Library) | Delta | Adapted Files |
+|---|---|---:|---:|---:|---|
+| `b13-cron` | Cross-model + unseen domain | 92.3% (24t) | **100.0%** (36t) | **+7.7 pts** | `APPEND_SYSTEM.md`, `skills/cron-schedule/SKILL.md` |
+| `b17-template` | Cross-model + unseen domain | 30.0% (36t) | **100.0%** (36t) | **+70.0 pts** | `APPEND_SYSTEM.md`, `skills/template-renderer/SKILL.md` |
+| `b28-event-sourcing-migration` | LOO excluded | 71.4% (30t) | 71.4% (36t) | +0.0 pts | *(none — `keepBase=true`)* |
+| `b29-go-dag-scheduler` | Cross-model + unseen domain/Go | 12.5% (36t) | **62.5%** (36t) | **+50.0 pts** | `APPEND_SYSTEM.md`, `skills/dag-scheduler-contract/SKILL.md` |
+| **4-Task Mean** | | **51.56%** | **83.48%** | **+31.92 pts** | **3/1/0 W/T/L, zero regressions** |

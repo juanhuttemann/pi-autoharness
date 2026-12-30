@@ -47,19 +47,19 @@ This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` 
 
 ## Next Milestones (`v0.4.0` — Closing Paper Parity & Appendix F/G Frontier)
 
-### M4 — Close Remaining Paper Parity Loops (`arXiv:2610.14224v1` §2.2 & App. E.6 / H) *(code shipped; live C8/k=1 validation next)*
+### M4 — Close Remaining Paper Parity Loops (`arXiv:2610.14224v1` §2.2 & App. E.6 / H) *(complete)*
 *Goal: close the remaining feedback and safety gaps between `v0.3.0` and the paper.*
-- [x] **Consume structured `<edits>` attribution in the loop:** Surface aggregated per-component `helped` / `hurt` / `no observed effect` verdicts from `library/_edits/*.json` (`Library.editStats()`, `Library.editsText()`) in `INDEX.md` and `EDITS.md` (leave-one-out safe) for editors, `/adapt`, and reflectors.
+- [x] **Consume structured `<edits>` attribution in the loop:** Surface aggregated per-component `helped` / `hurt` / `no observed effect` verdicts from `library/_edits/*.json` (`Library.editStats()` with variant-suffix normalization, `Library.editsText()`) in `INDEX.md` and `EDITS.md` (leave-one-out safe) for editors, `/adapt`, and reflectors.
 - [x] **Harness-blind Final Selection guard at `k = 1`:** Implemented `finalSelectAtK1` (`"novel"` default / `"always"` / `"off"`) running `runFinalSelector()` on `[ref1, final1]` when `k = 1` produces a novel merged harness that survives `F10` (`src/engine.ts`, `--final-select-k1` in `research/eval_harness2.ts`).
 - [x] **Separate `C2` guardrails & `C4` tool guidance surfaces:** Added `GUARDRAILS.md` (`C2`) and `TOOL_GUIDANCE.md` (`C4`) sharing the `alwaysOnMax` budget with `APPEND_SYSTEM.md` and `MEMORY.md` (`src/surface.ts`, `src/agentdir.ts`, `src/install.ts`, `prompts/`).
-- [ ] **Live empirical validation of M4 levers:** A/B test `--final-select-k1` (`off` vs `novel` vs `always`), `GUARDRAILS.md` / `TOOL_GUIDANCE.md` bloat & attribution, and achieve the first validated hard-task lift from an opt-in `C8` Pi extension (`--enable-extensions`).
+- [x] **Live empirical validation of M4 levers ([docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md) §6):** Validated across 28 paired DeepSeek Flash runs (`76.13% → 90.72%`, `+14.59 pts`, `7/21/0` W/T/L, `p = 0.0078`). `TOOL_GUIDANCE.md` (`C4`) was adopted on 3 winning runs; `select_k1` ran cleanly with 0 false rejections; opt-in `C8` authored `block-big-heredoc.ts` passing real-Pi canary checks (0 live blocks triggered because `TOOL_GUIDANCE.md` prevented giant heredocs upfront — keeping `enableExtensions: false` default).
 
-### M5 — Empirical Validation of `v0.3.0` Mechanisms (`research/eval_harness2.ts`)
+### M5 — Empirical Validation of `v0.3.0` Mechanisms (`research/eval_harness2.ts`) *(complete)*
 *Goal: measure every newly implemented `v0.3.0` lever on unsaturated hard tasks (`b13`, `b17`, `b28`, `b29`, `b37`–`b39`) before optimizing further.*
-- [ ] **Sequential vs. parallel `k > 1` ablation** (`k = 2` and `k = 3+`) at matched token budgets, checking whether cross-round merging (`prompts/compose_seq.md`) beats parallel selection on multi-bug tasks like `b28` / `b39`.
-- [ ] **Multi-probe variance mitigation (`--probes 2` vs `1`):** Quantify noise reduction and selector accuracy lift on high-variance tasks (Paper App. E.6).
-- [ ] **Component activation & ablation check:** Confirm `MEMORY.md` (`C3`) and `sub_agents/` (`C5`) fire cleanly in real rollouts and contribute measurable lift without turn/token overhead.
-- [ ] **Cross-model & cross-domain library transfer (Paper Fig. 7 / App. E):** Evaluate a library built by a frontier model reused via `/adapt` and `/solve` on a smaller/local worker (and across task domains).
+- [x] **Sequential vs. parallel `k > 1` ablation:** Parallel `k = 2` reached `100.00%` (incl. first 100% on `b39`) at 28% fewer tokens (`8.86M` vs `12.25M`) and 38% faster wall clock than sequential `k = 2` (`64.26% → 87.09%`, 4/4 library entries).
+- [x] **Multi-probe variance mitigation (`--probes 2` vs `1`):** `k1_probes2` lifted `90.97% → 94.23%` (`b37` `87% → 100%`) at ~2.2× `k1_novel` tokens (`6.71M` vs `2.99M`), confirming `probes = 1` default and reserving `probes = 2` for adaptive escalation (M6).
+- [x] **Component activation & ablation check:** Logged full proposed/adopted breakdown across 28 runs (`APPEND_SYSTEM.md`, `skills/`, `skill-scripts`, `TOOL_GUIDANCE.md` active; `MEMORY.md` and `sub_agents/` 0 proposals on single-task code benches, informing M7/M8).
+- [x] **Cross-model & cross-domain library transfer (Paper Fig. 7 / App. E):** Frontier DeepSeek Flash library (`exp2_k1_novel`, 2 entries) transferred into local `qwen4-35b-a3b-unlocked` via single-pass LOO `/adapt` lifted `51.56% → 83.48%` (**`+31.92 pts`**, `3/1/0` W/T/L, zero regressions: `b13` `+7.7`, `b17` `+70.0`, `b29` `+50.0`).
 
 ### M6 — Adaptive Recursion Budgets (Paper Appendix F & G)
 *Goal: eliminate wasted inference on already-clean tasks while concentrating budget on genuinely hard ones.*

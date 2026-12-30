@@ -27,7 +27,7 @@ test("M4.1: Library aggregates <edits> into INDEX.md track record and EDITS.md w
 				verdict: "helped",
 			},
 			{
-				component: "APPEND_SYSTEM.md",
+				component: "APPEND_SYSTEM.md (dom1 variant)",
 				candidates: "dom1",
 				change: "Added verbose checklist",
 				observed: "probe_dom1 hit maxTurns",
