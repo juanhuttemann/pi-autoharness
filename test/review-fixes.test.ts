@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -498,7 +498,12 @@ test("WSL2 bwrap fix: sandboxArgs re-binds /etc/resolv.conf target when network=
 	if (!existsSync("/etc/resolv.conf")) return;
 	const [, argsNet] = sandboxArgs("true", [], { writable: [], network: true });
 	const [, argsNoNet] = sandboxArgs("true", [], { writable: [], network: false });
-	const target = readlinkSync("/etc/resolv.conf").startsWith("/") ? readlinkSync("/etc/resolv.conf") : "";
+	let target = "";
+	try {
+		target = realpathSync("/etc/resolv.conf");
+	} catch {
+		return;
+	}
 	if (target.startsWith("/mnt/")) {
 		assert.ok(argsNet.includes(target), `expected ${target} re-bound when network=true`);
 		assert.ok(!argsNoNet.includes(target), `expected ${target} NOT re-bound when network=false`);
