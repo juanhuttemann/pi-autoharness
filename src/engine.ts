@@ -2,6 +2,7 @@ import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, statSync
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type AdaptiveDecision, decideAdaptiveBudget, DEFAULT_ADAPTIVE_POLICY, isDeliverableEmpty } from "./adaptive.ts";
 import { configHash, makeEditorAgent, makeProbeAgent, type Route, routeModels, snapshot } from "./agentdir.ts";
 import type { Config, Paths } from "./config.ts";
 import { checkExtensions, extensionErrorsIn, type PiReference, REFERENCE_DOCS } from "./extcheck.ts";
@@ -87,6 +88,8 @@ export interface TaskSummary {
 	revised: string[];
 	retired: string[];
 	skipped?: string;
+	/** Adaptive recursion budget decision when `config.adaptiveBudget` is enabled (Paper App. F/G). */
+	adaptive?: AdaptiveDecision;
 }
 
 export interface TrainOpts {
@@ -884,30 +887,99 @@ export class Job {
 		const lib = opts.library;
 		const scope = join("tasks", task.id, arm || "train");
 		const st = (s: Stage, detail: string) => this.d.stage?.(s, detail);
-		const probes = Math.max(1, this.d.config.probes ?? 1);
-		const k = Math.max(1, this.d.config.recursionK ?? 1);
-		const mode = this.d.config.recursionMode ?? "parallel";
+		const baseProbes = Math.max(1, this.d.config.probes ?? 1);
+		const baseK = Math.max(1, this.d.config.recursionK ?? 1);
+		const baseMode = this.d.config.recursionMode ?? "parallel";
+		const adaptiveOn = Boolean(this.d.config.adaptiveBudget);
+		let probes = baseProbes;
+		let k = baseK;
+		let mode: "parallel" | "sequential" = baseMode;
+		let adaptiveDecision: AdaptiveDecision | undefined;
 		const base: TaskSummary = { task: task.id, title: task.title, adoptedChanged: false, adopted: H, notes: {}, library: false, provenance: {}, used: [], revised: [], retired: [] };
 
 		const taskScoped = !!opts.taskScoped;
 		const keepWorkspace = !!opts.keepWorkspace;
 		const editorPromptMode = taskScoped ? ("editor_task" as const) : ("editor_common" as const);
-		// Harness² §2.2.2: k > 1 collects k base executions (or `probes`, whichever is larger).
-		const baseCount = Math.max(probes, k);
-		const rawRefLabels = Array.from({ length: baseCount }, (_, i) => `${arm}ref${i + 1}`);
-		st("reference", baseCount > 1 ? `replaying the task ${baseCount}× with your pi as it is` : "replaying the task with your pi as it is");
-		const resolvedRefs = await Promise.all(
-			rawRefLabels.map(async (lab) => {
-				let meta = await this.execute(task, H, lab, { keepWorkspace });
-				let usedLabel = lab;
-				if (!isUsableRun(meta)) {
-					this.d.log(`[${task.id}] ${lab} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
-					usedLabel = `${lab}_retry`;
-					meta = await this.execute(task, H, usedLabel, { keepWorkspace });
+
+		const runOneRef = async (lab: string) => {
+			let meta = await this.execute(task, H, lab, { keepWorkspace });
+			let usedLabel = lab;
+			if (!isUsableRun(meta)) {
+				this.d.log(`[${task.id}] ${lab} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
+				usedLabel = `${lab}_retry`;
+				meta = await this.execute(task, H, usedLabel, { keepWorkspace });
+			}
+			return { label: usedLabel, meta };
+		};
+
+		let resolvedRefs: Array<{ label: string; meta: RunMeta }>;
+		if (adaptiveOn) {
+			// Adaptive recursion (Paper App. F & G): run ref1 first, decide fast_exit / standard / escalate
+			// strictly from observable execution telemetry (zero grader access).
+			st("reference", "replaying the task with your pi as it is");
+			const first = await runOneRef(`${arm}ref1`);
+			resolvedRefs = [first];
+			if (isUsableRun(first.meta)) {
+				const firstDeliv = this.view(task, first.label).deliverable;
+				adaptiveDecision = decideAdaptiveBudget(
+					{
+						meta: first.meta,
+						deliverableEmpty: isDeliverableEmpty(firstDeliv),
+						maxTurns: this.d.config.workerMaxTurns,
+						maxOutputTokens: this.d.config.workerMaxOutputTokens,
+					},
+					{
+						...DEFAULT_ADAPTIVE_POLICY,
+						baseK,
+						baseProbes,
+						maxK: Math.max(baseK, this.d.config.adaptiveMaxK ?? DEFAULT_ADAPTIVE_POLICY.maxK),
+						maxProbes: Math.max(baseProbes, this.d.config.adaptiveMaxProbes ?? DEFAULT_ADAPTIVE_POLICY.maxProbes),
+						fastExitMaxTurns: this.d.config.adaptiveFastExitMaxTurns ?? DEFAULT_ADAPTIVE_POLICY.fastExitMaxTurns,
+					},
+					baseMode,
+				);
+				this.d.log(
+					`[${task.id}] adaptive budget: ${adaptiveDecision.action} (k=${adaptiveDecision.effectiveK}, probes=${adaptiveDecision.effectiveProbes}, mode=${adaptiveDecision.effectiveMode}; ${adaptiveDecision.reasons.join("; ")})`,
+				);
+				this.ledger({
+					stage: "adaptive",
+					task: task.id,
+					action: adaptiveDecision.action,
+					baseK,
+					effectiveK: adaptiveDecision.effectiveK,
+					effectiveProbes: adaptiveDecision.effectiveProbes,
+					effectiveMode: adaptiveDecision.effectiveMode,
+					reasons: adaptiveDecision.reasons,
+				});
+				if (adaptiveDecision.action === "fast_exit") {
+					for (const s of first.meta.system.skills) if (!skillNames(H).includes(s)) this.existingSkills.add(s);
+					await this.refreshSkills();
+					writeJson(join(this.dir, scope, "adopted.json"), H);
+					writeJson(join(this.dir, scope, "final_label.json"), { finalLabel: first.label, refLabel: first.label });
+					return {
+						...base,
+						notes: { adaptive: `FAST_EXIT -> ${adaptiveDecision.reasons.join("; ")}` },
+						adaptive: adaptiveDecision,
+					};
 				}
-				return { label: usedLabel, meta };
-			}),
-		);
+				k = adaptiveDecision.effectiveK;
+				probes = adaptiveDecision.effectiveProbes;
+				mode = adaptiveDecision.effectiveMode;
+				const extraCount = Math.max(probes, k) - 1;
+				if (extraCount > 0) {
+					st("reference", `escalated: running ${extraCount} additional reference run${extraCount > 1 ? "s" : ""}`);
+					const extraLabels = Array.from({ length: extraCount }, (_, i) => `${arm}ref${i + 2}`);
+					const extraRefs = await Promise.all(extraLabels.map((lab) => runOneRef(lab)));
+					resolvedRefs.push(...extraRefs);
+				}
+			}
+		} else {
+			// Harness² §2.2.2: k > 1 collects k base executions (or `probes`, whichever is larger).
+			const baseCount = Math.max(probes, k);
+			const rawRefLabels = Array.from({ length: baseCount }, (_, i) => `${arm}ref${i + 1}`);
+			st("reference", baseCount > 1 ? `replaying the task ${baseCount}× with your pi as it is` : "replaying the task with your pi as it is");
+			resolvedRefs = await Promise.all(rawRefLabels.map((lab) => runOneRef(lab)));
+		}
 		const refs = resolvedRefs.map((x) => x.meta);
 		const usableRefLabels = resolvedRefs.filter((x) => isUsableRun(x.meta)).map((x) => x.label);
 		for (const ref of refs) {
@@ -1163,7 +1235,7 @@ export class Job {
 				};
 				if (treesEqual(step.next, curH)) {
 					seqRounds.push(roundRec);
-					if (s === 1 && !step.cands.length) break;
+					if (adaptiveOn || (s === 1 && !step.cands.length)) break;
 					continue;
 				}
 				let nextLab = step.probe ?? `${arm}seq_${s}`;
@@ -1219,7 +1291,7 @@ export class Job {
 
 		if (!allCands.length) {
 			this.d.log(`[${task.id}] every editor kept the base harness; nothing to compose`);
-			return { ...base, notes };
+			return { ...base, notes, ...(adaptiveDecision ? { adaptive: adaptiveDecision } : {}) };
 		}
 		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
 		let finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
@@ -1296,6 +1368,7 @@ export class Job {
 			notes,
 			provenance: provAdopted,
 			used,
+			...(adaptiveDecision ? { adaptive: adaptiveDecision } : {}),
 		};
 		writeJson(join(this.dir, scope, "final_label.json"), { finalLabel, refLabel: usableRefLabels[0] });
 		if (!opts.write) return summary; // frozen library: no reflection, no update

@@ -50,6 +50,18 @@ export interface Config {
 	 * - "off": skip blind selection at k=1 (rely on F10 mechanical fallback only)
 	 */
 	finalSelectAtK1?: "off" | "novel" | "always";
+	/**
+	 * Adaptive recursion budget (Harness² Appendix F & G; default false):
+	 * fast-exits ultra-clean low-turn zero-error reference runs and escalates struggling runs
+	 * (budget cutoffs, empty deliverables, repeated errors) up to `adaptiveMaxK`.
+	 */
+	adaptiveBudget?: boolean;
+	/** Max recursion k when `adaptiveBudget` escalates a struggling run (default 2). */
+	adaptiveMaxK?: number;
+	/** Max probes when `adaptiveBudget` escalates a struggling run (default 1). */
+	adaptiveMaxProbes?: number;
+	/** Max turns for `adaptiveBudget` clean-reference fast-exit (default 5). */
+	adaptiveFastExitMaxTurns?: number;
 }
 
 export const DEFAULTS: Config = {
@@ -65,6 +77,10 @@ export const DEFAULTS: Config = {
 	editorThinkingLevel: "low",
 	enableExtensions: false,
 	finalSelectAtK1: "novel",
+	adaptiveBudget: false,
+	adaptiveMaxK: 2,
+	adaptiveMaxProbes: 1,
+	adaptiveFastExitMaxTurns: 5,
 };
 
 export interface Paths {

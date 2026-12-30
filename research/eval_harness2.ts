@@ -48,6 +48,10 @@ const adaptOnly = flag("--adapt-only");
 const seedLibraryDir = opt("--seed-library") ? resolve(opt("--seed-library")!) : "";
 const noLibrary = flag("--no-library");
 const enableExtensions = flag("--enable-extensions");
+const adaptiveBudget = flag("--adaptive");
+const adaptiveMaxK = Math.max(1, Number(opt("--adaptive-max-k", String(DEFAULTS.adaptiveMaxK ?? 2))));
+const adaptiveMaxProbes = Math.max(1, Number(opt("--adaptive-max-probes", String(DEFAULTS.adaptiveMaxProbes ?? 1))));
+const adaptiveFastExitMaxTurns = Math.max(1, Number(opt("--adaptive-fast-exit-turns", String(DEFAULTS.adaptiveFastExitMaxTurns ?? 5))));
 const finalSelectAtK1Raw = opt("--final-select-k1", DEFAULTS.finalSelectAtK1 ?? "novel") ?? "novel";
 if (!["off", "novel", "always"].includes(finalSelectAtK1Raw)) {
 	console.error("eval_harness2: --final-select-k1 must be off, novel, or always");
@@ -117,6 +121,9 @@ interface TaskRow {
 	h2Secs: number;
 	keepBase: boolean;
 	k1SelectorRan?: boolean;
+	adaptiveAction?: "fast_exit" | "standard" | "escalate";
+	adaptiveK?: number;
+	adaptiveReasons?: string[];
 	extensionFires?: number;
 	libraryAdded: boolean;
 	libraryUsed: string[];
@@ -227,6 +234,10 @@ const config = {
 	probes,
 	enableExtensions,
 	finalSelectAtK1,
+	adaptiveBudget,
+	adaptiveMaxK,
+	adaptiveMaxProbes,
+	adaptiveFastExitMaxTurns,
 	piCommand: piCmd,
 };
 
@@ -258,7 +269,7 @@ const adaptRows: AdaptRow[] = [];
 try {
 	await job.init();
 	console.log(
-		`=== True Harness² Benchmark (${split}, ${fullTasks.length} tasks, k=${k}, mode=${mode}, probes=${probes}, k1sel=${finalSelectAtK1}, ext=${enableExtensions}, maxTurns=${maxTurns}, maxOut=${maxOutputTokens}, lib=${!noLibrary}) ===`,
+		`=== True Harness² Benchmark (${split}, ${fullTasks.length} tasks, k=${k}, mode=${mode}, probes=${probes}, k1sel=${finalSelectAtK1}, ext=${enableExtensions}, adaptive=${adaptiveBudget}${adaptiveBudget ? `(maxK=${adaptiveMaxK},fastExit<=${adaptiveFastExitMaxTurns}t)` : ""}, maxTurns=${maxTurns}, maxOut=${maxOutputTokens}, lib=${!noLibrary}) ===`,
 	);
 
 	for (const [idx, fullTask] of fullTasks.entries()) {
@@ -332,6 +343,13 @@ try {
 			h2Secs: finMeta.secs,
 			keepBase: solved.keepBase,
 			k1SelectorRan: Boolean(solved.summary.notes.select_k1),
+			...(solved.summary.adaptive
+				? {
+						adaptiveAction: solved.summary.adaptive.action,
+						adaptiveK: solved.summary.adaptive.effectiveK,
+						adaptiveReasons: solved.summary.adaptive.reasons,
+					}
+				: {}),
 			extensionFires: Object.entries(finMeta.tools).reduce(
 				(acc, [tool, n]) =>
 					acc + (["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"].includes(tool) ? 0 : n),
@@ -417,6 +435,10 @@ const summary = {
 	probes,
 	finalSelectAtK1,
 	enableExtensions,
+	adaptiveBudget,
+	adaptiveMaxK,
+	adaptiveMaxProbes,
+	adaptiveFastExitMaxTurns,
 	adaptOnly,
 	seedLibraryDir: seedLibraryDir || null,
 	maxTurns,

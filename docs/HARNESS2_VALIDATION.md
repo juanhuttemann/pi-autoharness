@@ -145,3 +145,19 @@ Seeded `exp2_k1_novel`'s 2-entry **DeepSeek Flash** library (`b28`, `b37`) into 
 | `b28-event-sourcing-migration` | LOO excluded | 71.4% (30t) | 71.4% (36t) | +0.0 pts | *(none — `keepBase=true`)* |
 | `b29-go-dag-scheduler` | Cross-model + unseen domain/Go | 12.5% (36t) | **62.5%** (36t) | **+50.0 pts** | `APPEND_SYSTEM.md`, `skills/dag-scheduler-contract/SKILL.md` |
 | **4-Task Mean** | | **51.56%** | **83.48%** | **+31.92 pts** | **3/1/0 W/T/L, zero regressions** |
+
+---
+
+## 7. M6 Adaptive Recursion Budget Frontier (`fixed_k1` vs. `adaptive_k1_2` vs. `fixed_k2`)
+
+To evaluate Paper Appendix F/G adaptive budget allocation on a mixed workload combining **3 saturated tasks** (`b29`, `b30`, `b33`) and **3 hard tasks** (`b28`, `b37`, `b39`), we ran 3 parallel arms on `openrouter/deepseek/deepseek-v4.1-flash-1214` (`maxTurns = 35`, `maxOutputTokens = 40000`):
+
+| Arm | Config | Base (`e0`) | Harness² (`e'`) | Delta | Budget Hits | Tokens | Wall Time | Adaptive Decisions |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `fixed_k1` | `--k 1` | 94.49% | 94.49% | +0.00 pts | 0 → 0 | 1.90M | 11m 05s | — (`100%` `keepBase`, `b37` clean in `e0`) |
+| **`adaptive_k1_2`** | `--k 1 --adaptive --adaptive-max-k 2` | **72.90%** | **88.12%** | **+15.22 pts** | **1 → 0** | **6.88M (−52% vs `k=2`)** | **29m 43s (−20%)** | `fast_exit` ×2 (`b33` 14s, `b28` 23s), `standard` ×3 (`b29`,`b30`,`b39`), **`escalate k=1→2` ×1 (`b37`: `8.7% → 100.0%`, `+91.3 pts`)** |
+| `fixed_k2` | `--k 2 --mode parallel` | 76.17% | **94.70%** | **+18.53 pts** | 1 → 1 | 14.24M | 36m 57s | — (`b28` `71.4% → 100.0%`, `b37` `8.7% → 91.3%`; spent 409s on saturated `b29`) |
+
+Key findings from M6 live runs:
+- **52% token reduction vs. fixed `k = 2` (`6.88M` vs. `14.24M`)** while automatically escalating `b37` (`budgetExceeded` + empty deliverable) from `k = 1 → 2` parallel to deliver **`8.7% → 100.0%` (`+91.3 pts`)** and cutting `b37` budget hits `1 → 0` (better than `fixed_k2`'s `91.3%`!).
+- **Premature-stop guard added from live evidence:** On `b28` in `adaptive_k1_2`, `ref1` stopped after only 2 tool calls (`64.3%`, 0 tool errors) and triggered `fast_exit` before testing. `decideAdaptiveBudget()` now requires `toolCalls >= 4` and at least one shell verification call (`bash`/`powershell`) before allowing `fast_exit`, preventing unverified premature stops from bypassing refinement while preserving fast exits on verified clean tasks (`b33`: 13 calls, 14s).

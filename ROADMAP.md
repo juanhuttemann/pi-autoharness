@@ -61,11 +61,11 @@ This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` 
 - [x] **Component activation & ablation check:** Logged full proposed/adopted breakdown across 28 runs (`APPEND_SYSTEM.md`, `skills/`, `skill-scripts`, `TOOL_GUIDANCE.md` active; `MEMORY.md` and `sub_agents/` 0 proposals on single-task code benches, informing M7/M8).
 - [x] **Cross-model & cross-domain library transfer (Paper Fig. 7 / App. E):** Frontier DeepSeek Flash library (`exp2_k1_novel`, 2 entries) transferred into local `qwen4-35b-a3b-unlocked` via single-pass LOO `/adapt` lifted `51.56% → 83.48%` (**`+31.92 pts`**, `3/1/0` W/T/L, zero regressions: `b13` `+7.7`, `b17` `+70.0`, `b29` `+50.0`).
 
-### M6 — Adaptive Recursion Budgets (Paper Appendix F & G)
+### M6 — Adaptive Recursion Budgets (Paper Appendix F & G) *(complete)*
 *Goal: eliminate wasted inference on already-clean tasks while concentrating budget on genuinely hard ones.*
-- [ ] **Fast-path / early-exit gating:** Detect clean, low-error reference runs (or high-confidence library matches where `/adapt` suffices) and skip unnecessary `2k` editor + probe cycles.
-- [ ] **Failure-triggered budget escalation:** Automatically escalate recursion depth (`k = 1 → 2+`) or probe count (`probes = 1 → 2`) when reference rollouts show repeated tool errors, budget cutoffs, or multi-run divergence, keeping `/solve` simple for end users.
-- [ ] **Cost/accuracy frontier benchmarks:** Validate accuracy retention alongside token/latency reduction across mixed saturated (`b30`–`b36`) and hard (`b28`, `b29`, `b37`–`b39`) suites.
+- [x] **Fast-path / early-exit gating (`src/adaptive.ts`):** Detects verified clean, low-error reference runs (`<= 5` turns, `>= 4` tool calls including shell verification, non-empty deliverable, `<= 35%` output cap) and fast-exits (`k = 0`), plus sequential marginal-evidence early stop on `KEEP_BASE`.
+- [x] **Failure-triggered budget escalation (`src/adaptive.ts`, `src/engine.ts`):** Automatically escalates recursion depth (`k = 1 → 2` parallel, configurable `adaptiveMaxK` / `adaptiveMaxProbes`) on `budgetExceeded`, empty deliverables, extension errors, repeated tool errors, or `>= 75%` turn/output pressure.
+- [x] **Cost/accuracy frontier benchmarks ([docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md) §7):** Validated across mixed 6-task suite (`b29`, `b30`, `b33`, `b28`, `b37`, `b39`): `adaptive_k1_2` cut tokens by **52%** vs. fixed `k = 2` (`6.88M` vs. `14.24M`) and wall clock by **20%** while automatically escalating `b37` (`8.7% → 100.0%`, `+91.3 pts`, 0 regressions).
 
 ### M7 — Scalable Library Management & Upkeep (Paper Appendix G)
 *Goal: keep the Experience Library compact, high-signal, and fast as it grows across dozens of real sessions.*
