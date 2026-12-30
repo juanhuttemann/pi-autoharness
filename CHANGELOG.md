@@ -6,6 +6,8 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 - Added **`/solve <task>`** and **`/solve --deep <task>`** commands implementing faithful per-task **Harness²** (`arXiv:2610.14224v1` §§2.2–2.3): runs a reference execution, dual scoped invariant (`inv`) and domain (`dom`) editors grounded in verified workspace facts, candidate probes, budget-aware composition, automatic mechanical fallback (`F10`), and Experience Library updates — showing the unified diff and asking once before applying changes to your folder.
 - Added **`/adapt <task>`** implementing fast Figure 7 task-conditioned adaptation: a single bounded editor selects and adapts relevant skills/scripts from your Experience Library for the current task before running once.
