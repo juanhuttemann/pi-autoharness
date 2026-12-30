@@ -115,7 +115,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("learn", {
 		description: "Learn from this session in the background and propose a better pi harness (asks before applying)",
 		getArgumentCompletions: (prefix) => {
-			const items = ["undo", "stop", "model", "help"].filter((x) => x.startsWith(prefix));
+			const items = ["undo", "stop", "model", "library", "help"].filter((x) => x.startsWith(prefix));
 			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
 		},
 		handler: async (raw, ctx) => {
@@ -143,6 +143,56 @@ export default function (pi: ExtensionAPI) {
 				const ok = await ctx.ui.confirm("Undo the last applied change?", "Your pi files are restored from the backup taken before it was applied.");
 				if (ok) ctx.ui.notify(`${undo(p)} Run /reload to load it.`, "info");
 				return;
+			}
+			if (args.sub === "library") {
+				const lib = new Library(join(p.state, "library"));
+				if (args.libraryAction === "retire") {
+					const target = args.libraryTarget!;
+					if (!lib.entries().includes(target)) {
+						return void ctx.ui.notify(`No active library entry named "${target}". Run "/learn library" to see active entries.`, "warning");
+					}
+					const ok = await ctx.ui.confirm(`Retire library entry "${target}"?`, "It will move to _archive/ and stop appearing in future runs (nothing is deleted).");
+					if (ok) {
+						lib.retire(target, "retired manually via /learn library");
+						lib.writeIndex();
+						ctx.ui.notify(`Retired "${target}" to _archive/.`, "info");
+					}
+					return;
+				}
+				if (args.libraryAction === "prune") {
+					const preview = lib.upkeep({ dryRun: true });
+					if (!preview.pruned.length && !preview.consolidated.length) {
+						return void ctx.ui.notify(`Library is clean (${preview.activeBefore} active entr${preview.activeBefore === 1 ? "y" : "ies"}; nothing to prune or consolidate).`, "info");
+					}
+					const lines = [
+						...preview.pruned.map((x) => `- prune ${x.entry}: ${x.reason}`),
+						...preview.consolidated.map((x) => `- consolidate ${x.retired} -> ${x.kept} (${Math.round(x.overlap * 100)}% overlap)`),
+					];
+					const ok = await ctx.ui.confirm(`Clean up ${preview.pruned.length + preview.consolidated.length} library entr${preview.pruned.length + preview.consolidated.length === 1 ? "y" : "ies"}?`, lines.join("\n"));
+					if (ok) {
+						const done = lib.upkeep({ job: "manual-prune" });
+						ctx.ui.notify(
+							`Library upkeep complete: pruned ${done.pruned.length}, consolidated ${done.consolidated.length} (${done.activeBefore} -> ${done.activeAfter} active).`,
+							"info",
+						);
+					}
+					return;
+				}
+				const active = lib.entries();
+				const archived = lib.archived();
+				if (!active.length) {
+					return void ctx.ui.notify(
+						`Experience Library is empty${archived.length ? ` (${archived.length} archived in _archive/)` : ""}. Run "/learn" or "/solve <task>" to build it.`,
+						"info",
+					);
+				}
+				const preview = lib.upkeep({ dryRun: true });
+				const header = `Experience Library: ${active.length} active${archived.length ? `, ${archived.length} archived` : ""}`;
+				const hint =
+					preview.pruned.length || preview.consolidated.length
+						? `\nUpkeep available: ${preview.pruned.length} prunable, ${preview.consolidated.length} overlapping — run "/learn library prune".`
+						: "";
+				return void ctx.ui.notify(`${header}\n\n${lib.indexText().trim()}${hint}`, "info");
 			}
 			if (args.sub === "model") {
 				const config = loadConfig(p);

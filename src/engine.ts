@@ -753,8 +753,15 @@ export class Job {
 			writeText(join(ctx, "deliverables", `${lab}.diff`), v.deliverable);
 		}
 		// A task never sees its own entry (from an earlier /learn of the same session).
-		if (lib) lib.exportTo(join(ctx, "library"), [task.id]);
-		else writeText(join(ctx, "library", "INDEX.md"), "# Library index\n\n(empty)\n");
+		// When the library grows past `libraryMaxExport`, mount only the top-K task-relevant entries
+		// while keeping the full catalog visible in INDEX.md (Paper Appendix G).
+		if (lib) {
+			lib.exportTo(join(ctx, "library"), {
+				exclude: [task.id],
+				query: `${task.title}\n${task.prompt}`,
+				maxEntries: this.d.config.libraryMaxExport ?? 8,
+			});
+		} else writeText(join(ctx, "library", "INDEX.md"), "# Library index\n\n(empty)\n");
 	}
 
 	// ------------------------------------------------------------ task-level recursion (k >= 1)
@@ -1392,8 +1399,27 @@ export class Job {
 				lib.add(task.id, adopted, refl.experience, names, this.id, task.id);
 				summary.library = true;
 			}
+			let upkeepReport: ReturnType<Library["upkeep"]> | undefined;
+			const maxExport = this.d.config.libraryMaxExport ?? 8;
+			if (this.d.config.libraryAutoUpkeep !== false && lib.entries().length > maxExport) {
+				upkeepReport = lib.upkeep({ job: this.id });
+				for (const p of upkeepReport.pruned) summary.retired.push(p.entry);
+				for (const c of upkeepReport.consolidated) summary.retired.push(c.retired);
+			}
 			lib.writeIndex();
-			this.ledger({ stage: "library", task: task.id, used: used.map((u) => u.entry), revised: summary.revised, retired: summary.retired, added: summary.library, editsRecorded: refl.edits.length, adoptedHash: treeHash(adopted) });
+			this.ledger({
+				stage: "library",
+				task: task.id,
+				used: used.map((u) => u.entry),
+				revised: summary.revised,
+				retired: summary.retired,
+				added: summary.library,
+				editsRecorded: refl.edits.length,
+				...(upkeepReport && (upkeepReport.pruned.length || upkeepReport.consolidated.length)
+					? { upkeepPruned: upkeepReport.pruned.length, upkeepConsolidated: upkeepReport.consolidated.length }
+					: {}),
+				adoptedHash: treeHash(adopted),
+			});
 		}
 		return summary;
 	}
@@ -1462,7 +1488,11 @@ export class Job {
 					mkdirp(ctx);
 					writeText(join(ctx, "task.md"), task.prompt);
 					await task.sourceForEditors(join(ctx, "source"));
-					lib.exportTo(join(ctx, "library"), [task.id]);
+					lib.exportTo(join(ctx, "library"), {
+						exclude: [task.id],
+						query: `${task.title}\n${task.prompt}`,
+						maxEntries: this.d.config.libraryMaxExport ?? 8,
+					});
 				},
 				H,
 				task.hiddenMarkers,

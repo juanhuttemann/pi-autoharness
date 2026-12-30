@@ -62,6 +62,10 @@ export interface Config {
 	adaptiveMaxProbes?: number;
 	/** Max turns for `adaptiveBudget` clean-reference fast-exit (default 5). */
 	adaptiveFastExitMaxTurns?: number;
+	/** Max full library entries exported into editor context (INDEX.md still lists all; default 8). */
+	libraryMaxExport?: number;
+	/** Auto-run evidence-driven library pruning & consolidation once active entries exceed `libraryMaxExport` (default true). */
+	libraryAutoUpkeep?: boolean;
 }
 
 export const DEFAULTS: Config = {
@@ -81,6 +85,8 @@ export const DEFAULTS: Config = {
 	adaptiveMaxK: 2,
 	adaptiveMaxProbes: 1,
 	adaptiveFastExitMaxTurns: 5,
+	libraryMaxExport: 8,
+	libraryAutoUpkeep: true,
 };
 
 export interface Paths {

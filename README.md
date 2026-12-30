@@ -13,6 +13,7 @@
 | `/adapt <task>` | **Fast library mode (1 run):** selects and adapts matching skills/scripts from your Experience Library for this task in one quick pass, runs once, shows the diff, and asks before applying. |
 | `/learn` | Learns from your current finished session in the background, saves verified lessons and components to your Experience Library, and asks once before updating your Pi config. |
 | `/learn model` | Change the worker or improver model. |
+| `/learn library` | Inspect your Experience Library (`/learn library prune` cleans up stale/overlapping entries; `/learn library retire <entry>` archives one). |
 | `/learn undo` | Restore your Pi config to before the last `/learn` apply. |
 | `/learn stop` | Cancel a running `/learn`, `/solve`, or `/adapt` job. |
 

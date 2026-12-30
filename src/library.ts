@@ -65,6 +65,48 @@ export interface ComponentEditSummary {
 	tasks: string[];
 }
 
+export interface ExportOpts {
+	exclude?: string[];
+	/** Task prompt/title used to rank entries when the library exceeds `maxEntries`. */
+	query?: string;
+	/** Maximum number of full entry trees to export (INDEX.md still lists all active entries). */
+	maxEntries?: number;
+}
+
+export interface RetrievedEntry {
+	entry: string;
+	score: number;
+}
+
+export interface OverlapPair {
+	kept: string;
+	retired: string;
+	overlap: number;
+	sharedComponents: string[];
+}
+
+export interface UpkeepReport {
+	activeBefore: number;
+	activeAfter: number;
+	pruned: Array<{ entry: string; reason: string }>;
+	consolidated: OverlapPair[];
+}
+
+const STOP_WORDS = new Set([
+	"the", "and", "for", "with", "that", "this", "from", "into", "have", "your", "when", "what",
+	"only", "must", "will", "not", "are", "was", "were", "has", "had", "can", "use", "using",
+	"all", "any", "each", "also", "more", "than", "then", "them", "they", "their", "there",
+	"here", "where", "which", "should", "would", "could", "about", "after", "before", "under",
+	"file", "files", "code", "task", "tasks", "work", "make", "need", "needs", "keep", "run",
+]);
+
+function tokenize(text: string): string[] {
+	return text
+		.toLowerCase()
+		.split(/[^a-z0-9]+/)
+		.filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
 const VALID_VERDICTS = new Set<ReflectEditRow["verdict"]>(["helped", "hurt", "no observed effect", "confounded"]);
 
 /**
@@ -323,20 +365,27 @@ export class Library {
 	}
 
 	/** One line per active entry, grouped by domain, with its reuse history and edit track record. */
-	indexText(exclude: string[] = []): string {
+	indexText(exclude: string[] = [], mounted?: Set<string>): string {
 		const rows = this.entries()
 			.filter((e) => !exclude.includes(e))
 			.map((e) => ({ e, s: this.stats(e) }));
 		const domains = [...new Set(rows.map((r) => r.s.domain))].sort();
 		const out = ["# Library index", ""];
 		if (!rows.length) out.push("(empty)", "");
+		else if (mounted && mounted.size < rows.length) {
+			out.push(
+				`_${mounted.size} of ${rows.length} active entries are mounted in this directory (most relevant to this task); entries marked \`index-only\` are listed for awareness._`,
+				"",
+			);
+		}
 		for (const d of domains) {
 			out.push(`## ${d}`, "");
 			for (const { e, s } of rows.filter((r) => r.s.domain === d)) {
 				const reused = s.uses.length;
 				const kept = s.uses.filter((u) => u.kept).length;
 				const hist = reused ? `reused ${reused}×, kept after probing ${kept}×` : "not reused yet";
-				out.push(`- \`${e}/\`: ${cueOf(this.experience(e))}  _(${hist}${s.revisions.length ? `; revised ${s.revisions.length}×` : ""})_`);
+				const mountTag = mounted && mounted.size < rows.length ? (mounted.has(e) ? "mounted; " : "index-only; ") : "";
+				out.push(`- \`${e}/\`: ${cueOf(this.experience(e))}  _(${mountTag}${hist}${s.revisions.length ? `; revised ${s.revisions.length}×` : ""})_`);
 			}
 			out.push("");
 		}
@@ -369,16 +418,223 @@ export class Library {
 		writeText(join(this.dir, "INDEX.md"), this.indexText());
 	}
 
-	/** What a model session gets: active entries (harness + EXPERIENCE.md), index, and edit history. */
-	exportTo(dst: string, exclude: string[] = []): void {
+	/**
+	 * Task-conditioned retrieval (Paper Appendix G): ranks active entries by lexical TF-IDF overlap
+	 * against `query` (domain, EXPERIENCE.md, and harness paths) plus behavioral track-record boost.
+	 */
+	retrieve(query: string, opts: { exclude?: string[]; limit?: number } = {}): RetrievedEntry[] {
+		const exclude = opts.exclude ?? [];
+		const active = this.entries().filter((e) => !exclude.includes(e));
+		if (!active.length) return [];
+
+		const qTokens = [...new Set(tokenize(query))];
+		const editByComp = new Map(this.editStats(exclude).map((s) => [s.component, s]));
+		const docs = active.map((e) => {
+			const s = this.stats(e);
+			const h = this.harness(e);
+			const docText = `${e} ${s.domain} ${this.experience(e)} ${Object.keys(h).join(" ")}`;
+			const freq = new Map<string, number>();
+			for (const t of tokenize(docText)) freq.set(t, (freq.get(t) ?? 0) + 1);
+			return { e, s, h, freq };
+		});
+
+		// Document frequency for IDF weighting across the library.
+		const df = new Map<string, number>();
+		for (const d of docs) {
+			for (const t of d.freq.keys()) df.set(t, (df.get(t) ?? 0) + 1);
+		}
+		const N = docs.length;
+
+		const ranked = docs.map((d) => {
+			let lex = 0;
+			for (const qt of qTokens) {
+				const tf = d.freq.get(qt) ?? 0;
+				if (!tf) continue;
+				const idf = Math.log(1 + (N + 1) / ((df.get(qt) ?? 0) + 1));
+				lex += (1 + Math.log(tf)) * idf;
+			}
+			// Mild behavioral track-record boost (survival on past reuse; penalty for net-hurt components).
+			const uses = d.s.uses.length;
+			const kept = d.s.uses.filter((u) => u.kept).length;
+			const trackBoost = uses > 0 ? 0.3 * (kept / uses) - (kept === 0 && uses >= 2 ? 0.25 : 0) : 0;
+			let hurtPenalty = 0;
+			for (const comp of Object.keys(d.h)) {
+				if (comp === "APPEND_SYSTEM.md") continue;
+				const es = editByComp.get(comp);
+				if (es && es.hurt > es.helped) hurtPenalty += 0.2;
+			}
+			const score = Math.round((lex + trackBoost - hurtPenalty) * 1000) / 1000;
+			return { entry: d.e, score, created: d.s.created };
+		});
+
+		ranked.sort((a, b) => b.score - a.score || b.created.localeCompare(a.created) || a.entry.localeCompare(b.entry));
+		const limit = opts.limit && opts.limit > 0 ? opts.limit : ranked.length;
+		return ranked.slice(0, limit).map(({ entry, score }) => ({ entry, score }));
+	}
+
+	/** What a model session gets: INDEX.md, EDITS.md (when present), and active (or top-K retrieved) entries. */
+	exportTo(dst: string, excludeOrOpts: string[] | ExportOpts = []): void {
+		const opts: ExportOpts = Array.isArray(excludeOrOpts) ? { exclude: excludeOrOpts } : excludeOrOpts;
+		const exclude = opts.exclude ?? [];
 		mkdirp(dst);
-		writeText(join(dst, "INDEX.md"), this.indexText(exclude));
+		const active = this.entries().filter((x) => !exclude.includes(x));
+		const chosen =
+			opts.maxEntries && opts.maxEntries > 0 && active.length > opts.maxEntries
+				? this.retrieve(opts.query ?? "", { exclude, limit: opts.maxEntries }).map((r) => r.entry)
+				: active;
+		const mounted = new Set(chosen);
+		writeText(join(dst, "INDEX.md"), this.indexText(exclude, mounted));
 		const editsMd = this.editsText(exclude);
 		if (editsMd) writeText(join(dst, "EDITS.md"), editsMd);
-		for (const e of this.entries().filter((x) => !exclude.includes(x))) {
+		for (const e of chosen) {
 			writeTree(this.harness(e), join(dst, e, "harness"));
 			writeText(join(dst, e, "EXPERIENCE.md"), this.experience(e));
 		}
+	}
+
+	/** Retired entry names stored under `_archive/`. */
+	archived(): string[] {
+		const a = join(this.dir, ARCHIVE);
+		if (!existsSync(a)) return [];
+		return readdirSync(a)
+			.filter((e) => existsSync(join(a, e, "EXPERIENCE.md")))
+			.sort();
+	}
+
+	/**
+	 * Evidence-driven auto-pruning (Paper Appendix G): retires entries that were repeatedly
+	 * reused yet never survived probing (`uses >= minUses && kept === 0`), or whose dedicated
+	 * components repeatedly hurt (`hurt >= minHurt && helped === 0`). Nothing is deleted.
+	 */
+	prune(opts: { minUses?: number; minHurt?: number; dryRun?: boolean } = {}): Array<{ entry: string; reason: string }> {
+		const minUses = opts.minUses ?? 3;
+		const minHurt = opts.minHurt ?? 2;
+		const editByComp = new Map(this.editStats().map((s) => [s.component, s]));
+		const pruned: Array<{ entry: string; reason: string }> = [];
+
+		for (const e of this.entries()) {
+			const s = this.stats(e);
+			const reused = s.uses.length;
+			const kept = s.uses.filter((u) => u.kept).length;
+			let reason: string | null = null;
+			if (reused >= minUses && kept === 0) {
+				reason = `auto-pruned: reused ${reused}×, kept after probing 0×`;
+			} else {
+				const h = this.harness(e);
+				const dedicated = Object.keys(h).filter((k) => k !== "APPEND_SYSTEM.md");
+				if (dedicated.length > 0) {
+					const bad = dedicated.filter((k) => {
+						const es = editByComp.get(k);
+						return es && es.hurt >= minHurt && es.helped === 0;
+					});
+					if (bad.length === dedicated.length) {
+						reason = `auto-pruned: component(s) ${bad.join(", ")} marked hurt >=${minHurt}× with 0 helped`;
+					}
+				}
+			}
+			if (reason) {
+				pruned.push({ entry: e, reason });
+				if (!opts.dryRun) this.retire(e, reason);
+			}
+		}
+		if (!opts.dryRun && pruned.length) this.writeIndex();
+		return pruned;
+	}
+
+	/**
+	 * Find overlapping same-domain library entries (Paper Appendix G) based on shared component
+	 * paths or high line containment (>= threshold). Newer / higher-kept entry is the survivor.
+	 */
+	findOverlaps(threshold = 0.75): OverlapPair[] {
+		const active = this.entries();
+		const meta = active.map((e) => ({ e, s: this.stats(e), h: this.harness(e) }));
+		const out: OverlapPair[] = [];
+		const claimed = new Set<string>();
+
+		const rankEntry = (m: (typeof meta)[number]) => {
+			const kept = m.s.uses.filter((u) => u.kept).length;
+			return kept * 1000 + m.s.revisions.length * 10;
+		};
+
+		for (let i = 0; i < meta.length; i++) {
+			const a = meta[i];
+			if (claimed.has(a.e)) continue;
+			for (let j = i + 1; j < meta.length; j++) {
+				const b = meta[j];
+				if (claimed.has(b.e)) continue;
+				if (a.s.domain !== b.s.domain) continue;
+				const aText = Object.values(a.h).join("\n");
+				const bText = Object.values(b.h).join("\n");
+				if (!aText.trim() || !bText.trim()) continue;
+				const aInB = containment(aText, "", bText);
+				const bInA = containment(bText, "", aText);
+				const sharedPaths = Object.keys(a.h).filter((k) => k !== "APPEND_SYSTEM.md" && k in b.h);
+				const overlap = Math.max(aInB, bInA);
+				if (overlap < threshold && !sharedPaths.length) continue;
+
+				// Prefer higher proven survival, breaking ties in favor of the newer entry (b).
+				const aWins = rankEntry(a) > rankEntry(b) || (rankEntry(a) === rankEntry(b) && bInA > aInB + 0.05);
+				const survivor = aWins ? a : b;
+				const retired = aWins ? b : a;
+				out.push({
+					kept: survivor.e,
+					retired: retired.e,
+					overlap: Math.round(overlap * 1000) / 1000,
+					sharedComponents: sharedPaths.sort(),
+				});
+				claimed.add(retired.e);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Consolidate overlapping same-domain entries (Paper Appendix G): merges unique non-conflicting
+	 * components (skills, scripts, MEMORY.md lines) into the surviving entry, records provenance in
+	 * its EXPERIENCE.md, and retires the superseded entry into `_archive/`.
+	 */
+	consolidateOverlaps(opts: { threshold?: number; dryRun?: boolean; job?: string } = {}): OverlapPair[] {
+		const pairs = this.findOverlaps(opts.threshold ?? 0.75);
+		if (opts.dryRun || !pairs.length) return pairs;
+		for (const p of pairs) {
+			const keptH = { ...this.harness(p.kept) };
+			const oldH = this.harness(p.retired);
+			let mergedAny = false;
+			for (const [rel, text] of Object.entries(oldH)) {
+				if (rel === "MEMORY.md" && keptH["MEMORY.md"]) {
+					const curLines = new Set(keptH["MEMORY.md"].split("\n").map(norm));
+					const extra = text.split("\n").filter((l) => l.trim() && !curLines.has(norm(l)));
+					if (extra.length) {
+						keptH["MEMORY.md"] = `${keptH["MEMORY.md"].trimEnd()}\n${extra.join("\n")}\n`;
+						mergedAny = true;
+					}
+				} else if (!(rel in keptH)) {
+					keptH[rel] = text;
+					mergedAny = true;
+				}
+			}
+			if (mergedAny) writeTree(keptH, join(this.dir, p.kept, "harness"));
+			const curExp = this.experience(p.kept).trimEnd();
+			const note = `- consolidated \`${p.retired}\` (overlap ${(p.overlap * 100).toFixed(0)}%${p.sharedComponents.length ? `; shared: ${p.sharedComponents.join(", ")}` : ""})`;
+			const nextExp = /^##\s*History\b/im.test(curExp) ? `${curExp}\n${note}\n` : `${curExp}\n\n## History\n${note}\n`;
+			this.revise(p.kept, nextExp, opts.job ?? "upkeep", p.retired, `consolidated overlapping entry ${p.retired}`);
+			this.retire(p.retired, `consolidated into ${p.kept} (overlap ${(p.overlap * 100).toFixed(0)}%)`);
+		}
+		this.writeIndex();
+		return pairs;
+	}
+
+	/** Run both evidence-driven pruning and overlap consolidation (Paper Appendix G upkeep). */
+	upkeep(opts: { dryRun?: boolean; minUses?: number; minHurt?: number; overlapThreshold?: number; job?: string } = {}): UpkeepReport {
+		const activeBefore = this.entries().length;
+		const pruned = this.prune({ minUses: opts.minUses, minHurt: opts.minHurt, dryRun: opts.dryRun });
+		const consolidated = this.consolidateOverlaps({
+			threshold: opts.overlapThreshold,
+			dryRun: opts.dryRun,
+			job: opts.job,
+		});
+		const activeAfter = opts.dryRun ? activeBefore - pruned.length - consolidated.length : this.entries().length;
+		return { activeBefore, activeAfter, pruned, consolidated };
 	}
 
 	/** Entries named in editor/composer notes, as `<entry>/` or the bare entry id. */

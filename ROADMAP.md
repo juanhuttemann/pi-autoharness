@@ -67,11 +67,11 @@ This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` 
 - [x] **Failure-triggered budget escalation (`src/adaptive.ts`, `src/engine.ts`):** Automatically escalates recursion depth (`k = 1 → 2` parallel, configurable `adaptiveMaxK` / `adaptiveMaxProbes`) on `budgetExceeded`, empty deliverables, extension errors, repeated tool errors, or `>= 75%` turn/output pressure.
 - [x] **Cost/accuracy frontier benchmarks ([docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md) §7):** Validated across mixed 6-task suite (`b29`, `b30`, `b33`, `b28`, `b37`, `b39`): `adaptive_k1_2` cut tokens by **52%** vs. fixed `k = 2` (`6.88M` vs. `14.24M`) and wall clock by **20%** while automatically escalating `b37` (`8.7% → 100.0%`, `+91.3 pts`, 0 regressions).
 
-### M7 — Scalable Library Management & Upkeep (Paper Appendix G)
+### M7 — Scalable Library Management & Upkeep (Paper Appendix G) *(complete)*
 *Goal: keep the Experience Library compact, high-signal, and fast as it grows across dozens of real sessions.*
-- [ ] **Task-conditioned library retrieval:** Replace full-library copying in `Library.exportTo()` with `INDEX.md` + top-K task-relevant entry mounting (or lazy on-demand inspection) so context stays bounded as `library/` scales.
-- [ ] **Component-level consolidation:** Periodically merge overlapping skills, standalone scripts, and `MEMORY.md` facts across library entries while preserving per-component provenance and `_edits/` evidence.
-- [ ] **Evidence-driven pruning & user CLI:** Combine `revise()` / `retire()` with `_edits/` verdict history to auto-retire stale or repeatedly `hurt`/`no observed effect` components, and expose `/learn library` for inspecting/pruning entries.
+- [x] **Task-conditioned library retrieval (`src/library.ts`, `src/engine.ts`):** Implemented `Library.retrieve()` (TF-IDF lexical overlap + behavioral survival/edit track-record weighting) and bounded `exportTo({ query, maxEntries })` (`libraryMaxExport = 8`), keeping the full catalog visible in `INDEX.md` while mounting only top-K task-relevant entries.
+- [x] **Component-level consolidation (`src/library.ts`):** Implemented `Library.findOverlaps()` and `Library.consolidateOverlaps()` to merge overlapping same-domain entries (preserving unique scripts, `MEMORY.md` facts, and provenance history) and retire superseded duplicates to `_archive/`.
+- [x] **Evidence-driven pruning & user CLI (`src/library.ts`, `src/args.ts`, `src/index.ts`):** Implemented `Library.prune()` / `Library.upkeep()` (auto-retiring entries reused `>= 3×` with `0` kept or with dedicated components marked `hurt >= 2×` and `0` helped) wired after reflection (`libraryAutoUpkeep`) and exposed `/learn library` (`list`, `prune`, `retire <entry>`).
 
 ### M8 — Multi-Turn Session Platform & `v0.4.0` Release
 *Goal: validate real multi-turn Pi workflows and ship `v0.4.0` on empirically validated gains.*

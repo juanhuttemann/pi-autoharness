@@ -1,5 +1,6 @@
 export const USAGE = `/learn                  learn from this session in the background; asks before applying
 /learn model            change the worker or improver model
+/learn library          inspect your Experience Library (also: prune, retire <entry>)
 /learn undo             restore your pi as it was before the last apply
 /learn stop             cancel a running /learn, /solve, or /adapt
 
@@ -13,7 +14,9 @@ export const SOLVE_USAGE = `/solve <task>           refine a custom harness for 
 export const ADAPT_USAGE = `/adapt <task>           apply relevant lessons from your library to this task in one run (asks before applying)`;
 
 export interface Args {
-	sub?: "undo" | "stop" | "help" | "model";
+	sub?: "undo" | "stop" | "help" | "model" | "library";
+	libraryAction?: "list" | "prune" | "retire";
+	libraryTarget?: string;
 	folders: string[];
 	verify?: string;
 	runs?: number;
@@ -36,7 +39,7 @@ export function parseArgs(raw: string): Args {
 	// A flag's value is the next token, and it must exist and not be another flag or a subcommand.
 	const value = (flag: string, i: number): string => {
 		const v = toks[i + 1];
-		if (v === undefined || v.startsWith("--") || v === "undo" || v === "stop" || v === "help" || v === "model") {
+		if (v === undefined || v.startsWith("--") || v === "undo" || v === "stop" || v === "help" || v === "model" || v === "library") {
 			const want = flag === "--verify" ? "a directory" : flag === "--mode" ? "parallel or sequential" : "a number >= 1";
 			throw new Error(`${flag} needs ${want}\n\n${USAGE}`);
 		}
@@ -44,7 +47,25 @@ export function parseArgs(raw: string): Args {
 	};
 	for (let i = 0; i < toks.length; i++) {
 		const t = toks[i];
-		if (i === 0 && (t === "undo" || t === "stop" || t === "help" || t === "model")) a.sub = t;
+		if (i === 0 && t === "library") {
+			a.sub = "library";
+			const act = toks[1];
+			if (!act || act === "list") {
+				a.libraryAction = "list";
+				return a;
+			}
+			if (act === "prune") {
+				a.libraryAction = "prune";
+				return a;
+			}
+			if (act === "retire") {
+				if (!toks[2]) throw new Error(`/learn library retire needs an entry name\n\n${USAGE}`);
+				a.libraryAction = "retire";
+				a.libraryTarget = toks[2];
+				return a;
+			}
+			throw new Error(`unknown library action ${act} (use: list, prune, retire <entry>)\n\n${USAGE}`);
+		} else if (i === 0 && (t === "undo" || t === "stop" || t === "help" || t === "model")) a.sub = t;
 		else if (t === "--verify") a.verify = value("--verify", i++);
 		else if (t === "--runs") {
 			const n = Number(value("--runs", i++));
