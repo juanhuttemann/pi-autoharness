@@ -165,7 +165,10 @@ const EDITS_DIR = "_edits";
 
 export function domainOf(experience: string): string {
 	const m = /^##\s*Domain\s*\n+\s*([^\n]+)/im.exec(experience);
-	return (m?.[1] ?? "general").trim().replace(/[`*]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "general";
+	const line = (m?.[1] ?? "general").trim();
+	const backticked = /`([^`]+)`/.exec(line)?.[1];
+	const head = (backticked ?? line.replace(/\s*(?:\(|—|–|:\s|\s-\s).*$/, "")).trim();
+	return head.replace(/[`*]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "general";
 }
 
 /** "## Status\nretired: <reason>" retires an entry. */

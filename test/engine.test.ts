@@ -52,6 +52,8 @@ test("library units: containment, provenance, domain, retirement", () => {
 	assert.equal(containment("keep\nRun the program before saying done.\n", "keep\n", "Run the program before saying done.\n"), 1);
 	assert.equal(containment("A brand new and different line here.\n", "", "Run the program before saying done.\n"), 0);
 	assert.equal(domainOf("## Domain\nPython CLI tools\n"), "python-cli-tools");
+	assert.equal(domainOf("## Domain\n`spec-conformance` (same domain as library entry `t6`; extra note)\n"), "spec-conformance");
+	assert.equal(domainOf("## Domain\ngreenfield-stdlib-module-spec — new label\n"), "greenfield-stdlib-module-spec");
 	assert.equal(domainOf("no domain"), "general");
 	assert.equal(retiredReason("## Status\nretired: contradicted by t9\n"), "contradicted by t9");
 	assert.equal(retiredReason("## Status\nactive\n"), null);

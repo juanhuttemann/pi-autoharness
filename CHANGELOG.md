@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.4] - 2026-12-30
+
+### Fixed
+- **Extract clean domain slug in `domainOf()` (`src/library.ts`):** Prefer the backticked label or strip trailing parenthetical/dash notes on the `## Domain` line so entries with explanatory notes group under their actual domain (e.g. `spec-conformance`) in `INDEX.md` instead of slugifying the entire sentence.
+
 ## [0.4.3] - 2026-12-30
 
 ### Fixed
