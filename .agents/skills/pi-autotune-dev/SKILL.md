@@ -3,13 +3,44 @@ name: pi-autotune-dev
 description: Repo-local development skill for running disciplined autoresearch studies on pi-autotune using research/PROGRAM.md and the frozen research/evaluate.ts harness. Use only when developing or evaluating pi-autotune itself (never shipped to end users).
 ---
 
-# pi-autotune-dev (Development Skill)
+# pi-autotune-dev (Development-Only Skill)
 
-This skill governs development and empirical evaluation of `pi-autotune` itself. It is **not** shipped in the npm package (end users pick any Pi-configured model via `/model` or `/learn model`).
+> **DEVELOPMENT ONLY:** This skill is for developing, debugging, and validating `pi-autotune` itself. It is **not** shipped in the npm package (`package.json` `"files"` excludes `.agents/`) and is **not** for end users.
 
-## Authoritative specification
+## 1. Interactive `/learn` Dogfooding Loop (Infinite Improvement Cycle)
 
-Follow [`research/PROGRAM.md`](../../../research/PROGRAM.md) in full. It overrides any older notes in `ROADMAP.md` or `review/REVIEW.md`.
+Use this continuous, **fully unattended** loop whenever testing or improving `pi-autotune` — the developer only invokes this skill, and the agent generates/reuses prompts autonomously:
+
+1. **Refresh against the paper (mandatory first step).**
+   - Check [`research/references/paper-method.md`](../../../research/references/paper-method.md) and Harness² ([arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) before diagnosing behavior.
+   - Verify whether an observed outcome is a **bug** or **intended Harness² design** (e.g., §2.2.2 harness-blind deliverable selection, Propose–Probe–Compose, per-task Experience Library reflection, no static global overlay).
+2. **Generate a prompt and run it with `pi` (baseline).**
+   - **Autonomously pick or generate** a realistic, self-contained task prompt with clear edge-case contracts and a runnable check (rotating across domains: greenfield module + tests, CLI tool, bug-fix suite, spec-conformance, refactoring, or multi-turn steered recovery). Do not wait for the developer to supply a prompt.
+   - Run `pi` in a clean scratch workspace with an isolated `--session-dir` (never your live workspace or `~/.pi/agent` config).
+   - Observe tool calls, errors, test runtime, and whether steering was required.
+3. **Run `/learn` (`Job.trainTask`) on the session.**
+   - Run `pi-autotune` in an isolated `work`/`state` directory (optionally seeding a copy of `library/`), with `piCommand: ["pi"]`.
+4. **Inspect what `/learn` produced.**
+   - Check `tasks/<id>/train/final_label.json` (`finalLabel` vs `refLabel`), `tasks/<id>/train/adopted.json`, `tasks/<id>/runs/*/meta.json` (`rc`, `secs`, `toolErrors`, `zeroSettle`, `budgetExceeded`), and `tasks/<id>/edits/reflect/result.json` + `events.jsonl`.
+5. **Verify or diagnose & fix:**
+   - **If a candidate was produced (`finalLabel !== refLabel` or `adopted.json` has edits):**
+     Test by **reusing the exact Step 2 prompt** **with** the generated candidate in a fresh workspace and isolated `--agent-dir` (base config + `adopted.json` overlay), and optionally run a **held-out variant prompt** in the same domain to check generalization. Confirm:
+     1. The candidate fires as intended (e.g., skill read early, guardrail followed).
+     2. All tests/checks pass with no steering needed.
+     3. It improves over the baseline (fewer turns/events, fewer tool errors, or bugs avoided).
+   - **If no candidate was produced (`KEEP_BASE` / `experience: null`):**
+     Diagnose the root cause from the artifacts:
+     - False unusable run (`rc: null`, `zeroSettle`, `timeout`, `budgetExceeded`)?
+     - `reflect()` aborted early (`maxTurns`, `maxTotalTokens`)?
+     - Multi-turn user steering rescued `ref1` before blind deliverable selection?
+     - `propose` / `compose` / validator rejected a valid edit?
+     Fix the root cause in `src/` or `prompts/`, run the test suite (`npm run typecheck && npm test` or `node --test "test/*.test.ts"`), and re-run from Step 3 (or Step 2).
+6. **Repeat (infinite unattended loop).**
+   - Generate a fresh random prompt in a different domain/shape (or a multi-turn steered session) and repeat Steps 1–5 without stopping for developer input.
+
+## 2. Offline Benchmark / Autoresearch Studies
+
+For formal benchmark evaluation and statistical gating, follow [`research/PROGRAM.md`](../../../research/PROGRAM.md) in full. It overrides any older notes in `ROADMAP.md` or `review/REVIEW.md`.
 
 ## Non-negotiable rules
 

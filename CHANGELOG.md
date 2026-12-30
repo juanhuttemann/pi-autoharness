@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.2] - 2026-12-30
+
+### Changed
+- **Repo-local dev skill (`.agents/skills/pi-autotune-dev/SKILL.md`):** Added the unattended interactive `/learn` dogfooding loop (paper check → autonomous prompt generation → `pi` baseline → `/learn` → candidate verification or root-cause fix → infinite loop). Not shipped in the npm package.
+
 ## [0.4.1] - 2026-12-30
 
 ### Fixed
