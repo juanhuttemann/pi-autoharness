@@ -1,14 +1,37 @@
 # pi-autotune
 
-`pi-autotune` is a [Pi](https://docs.earendil.com/pi/latest/) extension that adds `/learn`. Finish a task, run `/learn`, and keep working. In the background, it replays the session from a saved snapshot of your folder, looks at where the run struggled, and proposes edits to your Pi harness: system-prompt additions, skills and helper scripts, prompt templates, runtime settings, and Pi extensions. Model weights stay frozen.
+`pi-autotune` is a [Pi](https://docs.earendil.com/pi/latest/) extension implementing **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)). Model weights stay frozen; `pi-autotune` evolves the harness around your model (prompt rules, skills, helper scripts, templates, runtime settings, and extensions) and builds a reusable Experience Library across tasks.
 
-The loop follows *Harness²: recursive agent-harness optimization* (arXiv:2610.14224). A bounded editor on an improver model proposes workflow and domain harness edits from the recorded trajectory. Your Pi replays the task under each candidate in an isolated copy of your folder, and a composer keeps only the edits backed by moments in those transcripts. No grader score guides training. Supported lessons go into an experience library that later runs read and revise, and a consolidator merges the library into one overlay. When the job finishes, it shows the diff and evidence, then asks once before changing your Pi config.
+## Commands
 
-![How /learn works — Harness² loop](docs/learn-flow.svg)
+| Command | What it does |
+|---|---|
+| `/solve <task>` | **True Harness² test-time solver** on your current folder: runs an initial attempt, proposes targeted workflow + domain harness edits (using your Experience Library), probes them, composes the best harness with automatic regression fallback, shows the diff, and asks once before applying changes. |
+| `/solve --deep <task>` | Same as `/solve`, with deeper parallel exploration and an anonymized selector for harder tasks (`k=2`). |
+| `/adapt <task>` | **Fast library mode (1 run):** selects and adapts matching skills/scripts from your Experience Library for this task in one quick pass, runs once, shows the diff, and asks before applying. |
+| `/learn` | Learns from your current finished session in the background, saves verified lessons and components to your Experience Library, and asks once before updating your Pi config. |
+| `/learn model` | Change the worker or improver model. |
+| `/learn undo` | Restore your Pi config to before the last `/learn` apply. |
+| `/learn stop` | Cancel a running `/learn`, `/solve`, or `/adapt` job. |
+
+![How Harness² works](docs/learn-flow.svg)
+
+## Validated Results (Local `qwen4-35b-a3b`, Same Model for Worker & Improver)
+
+All evaluations strip graders during solve/adapt and score afterward inside a network-less `bubblewrap` sandbox (full tables in [docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md)):
+
+- **Full 9-task `DEV` sweep (`35`-turn cap):**
+  - Bare model: **84.86%** (21.0 avg turns)
+  - **`/solve` (`k=1`):** **94.86%** (**+10.00 pts**, 19.2 avg turns)
+  - **Fast `/adapt` (leave-one-out):** **93.87%** (**+9.01 pts**, **17.4 avg turns**, 1/9 budget cutoffs)
+- **20 paired confirmation runs on the 4 hardest tasks (`b13-cron`, `b17-template`, `b28-event-sourcing-migration`, `b29-go-dag-scheduler`):**
+  - `/solve` (`k=1`, `R=3`, 12 runs): **57.45% → 64.54%** (**+7.08 pts**, `3/9/0` W/T/L, avg turns `28.9 → 24.4`)
+  - `/solve --deep` (`k=2`, `R=2`, 8 runs): **53.65% → 75.98%** (**+22.33 pts**, `4/4/0` W/T/L, avg turns `31.4 → 18.1`, budget cutoffs `5/8 → 1/8`)
+  - **Combined (`n=20`):** **55.93% → 69.11%** (**+13.18 pts**, **`7/13/0` W/T/L — zero regressions**, exact paired sign-flip **`p = 0.0078`**; tool errors `70 → 40`, −43%)
 
 ## Install
 
-Requires Node `>= 22.19.0`. Sandboxed replays and extension checks also need Linux with `bubblewrap`; on other platforms, prompt and skill editors still work and extensions are skipped.
+Requires Node `>= 22.19.0`. Sandboxed runs and extension checks also need Linux with `bubblewrap`; on other platforms, prompt and skill editors still work and extensions are skipped.
 
 ```bash
 pi install npm:pi-autotune
@@ -20,54 +43,24 @@ To try it for a single session without installing:
 pi -e npm:pi-autotune
 ```
 
-On the first `/learn`, it asks once which model should act as the improver. Progress shows in a widget above the editor.
-
-```
-/learn                       learn from the current session in the background
-/learn undo                  restore your Pi config to before the last apply
-/learn stop                  cancel a running job
-/learn model                 change the worker or improver model
-/learn <task-folder>...      learn from task folders (task.md + workspace/)
-/learn ... --verify <dir>    benchmark the proposal on held-out tasks
-/learn ... --k <n>           task-level recursion budget (default 1)
-/learn ... --mode <m>        parallel (default) or sequential when k > 1
-/learn ... --probes <n>      probe runs per candidate and reference (default 1)
-```
+On the first run, it asks once which model should act as the improver. Progress shows in a live widget above the editor.
 
 ## What it edits
 
 | Surface | Role in Pi |
 |---|---|
-| `APPEND_SYSTEM.md` | Managed block (`<!-- pi-autotune:begin -->` ... `end`); your own text stays untouched |
+| `APPEND_SYSTEM.md` | Concise working rules (managed block `<!-- pi-autotune:begin -->` ... `end` when installed globally; your own text stays untouched) |
 | `skills/<name>/SKILL.md` + `scripts/` | On-demand skills and bundled helper scripts |
 | `prompts/<name>.md` | Reusable slash-command prompt templates |
 | `settings.overlay.json` | Allowlisted runtime tuning (`defaultTools` deltas, `defaultThinkingLevel`, `compaction`) merged into `settings.json` |
 | `extensions/<name>.ts` + `.check.json` | Custom tools, hooks, and finish checks verified offline in Pi with a scripted model |
 
-A validator rejects off-surface files, broken scripts, colliding skills, failing extensions, and references tied to training workspace names.
-
 ## Safety and configuration
 
-- Live `~/.pi/agent` files are never modified while a job runs. Replays execute in a throwaway copy of the starting state, sandboxed with `bubblewrap` on Linux so writes outside the copy are discarded.
-- Nothing installs until you approve the diff. Every apply backs up changed files, and `/learn undo` restores them.
+- Your working folder and `~/.pi/agent` files are **never modified while a job runs**. Every run executes in an isolated snapshot, sandboxed with `bubblewrap --unshare-pid` on Linux so writes outside the scratch copy are discarded and detached child processes are reaped on exit.
+- Nothing applies until you inspect the diff and approve. `/learn undo` reverts global config changes, and `/solve` / `/adapt` only copy non-heavy changed files (never touching `.git` or `node_modules`).
 - A local proxy caps in-flight requests per provider (1 for local servers, 4 for cloud APIs) across all spawned Pi processes and subagents.
-- Optional config lives in `~/.pi/agent/pi-autotune/config.json` (`worker`, `improver`, `concurrency`, `verifyRuns`, `workerTimeoutSec`, `editorTimeoutSec`, `alwaysOnMax`, `sandbox`). State and backups live in `~/.pi/agent/pi-autotune/`; run records go in `~/.cache/pi-autotune/`.
-
-## Project state
-
-Current version: `0.1.2`, working toward `0.2.0`.
-
-| Area | Status | Notes |
-|---|---|---|
-| Core `/learn` pipeline (`k=1`) | Working | Snapshots, throwaway replays, unified bounded editor (~60% fewer `/learn` tokens than `0.1.1`), composer, experience library, consolidator, `--verify` ablation, and `/learn undo`. |
-| Pi surface & RPC replay | Working | Prompt templates, `settings.overlay.json`, SDK subagent and memory patterns, and turn-by-turn RPC session replay. |
-| Sandbox & grading isolation | Shipped (`0.1.2`) | `bubblewrap` uses `--unshare-pid` (reaps detached grandchildren on exit) and masks graders, sibling jobs, ledger, sessions, and `/mnt`/`/media`; task graders run network-less with an authenticated score channel. |
-| Frozen autoresearch harness | Shipped (`eval-v1` / `eval-v2`) | Disjoint `TRAIN` / `DEV` (9) / `CORE` (7) splits, live turn/output/learn token caps, A/A-calibrated thresholds, checkpointed resume (`--checkpoint-dir`), and two-stage SHA-256-verified evaluator ([research/evaluate.ts](research/evaluate.ts)). |
-| Editor reliability | Shipped | Sandboxed editors, per-editor turn/token caps (`15` turns / `1M` tokens), `rollout_evidence` canary checks, and live RPC loop breaking (`LoopGuard`). |
-| Recursion (`k > 1`) & multi-probes | Wired & smoke-tested | Parallel composers with anonymized selector and sequential chaining pass fake-Pi tests; equal-budget live ablation on `DEV` is queued under [research/PROGRAM.md](research/PROGRAM.md). |
-| Active work | In progress | `study-v1` and `study-v2` validated a ~60% `/learn` token reduction with zero budget burnouts; `study-v3` targets structural accuracy lifts (`F11`, `F10`, diversified training tasks, multi-probe/recursion) to beat the bare model before `0.2.0`. |
-
-Full logs and tracking live in [ROADMAP.md](ROADMAP.md), [research/PROGRAM.md](research/PROGRAM.md), [CHANGELOG.md](CHANGELOG.md), [review/PROGRESS.md](review/PROGRESS.md), and [review/REVIEW.md](review/REVIEW.md).
+- Optional config lives in `~/.pi/agent/pi-autotune/config.json`. State, Experience Library, and backups live in `~/.pi/agent/pi-autotune/`; run records go in `~/.cache/pi-autotune/`.
 
 ## Development
 
@@ -76,5 +69,6 @@ npm install
 pi -e ./src/index.ts  # run from a local checkout
 npm test              # unit tests, no model calls
 npm run typecheck
-npm run report        # regenerate charts and review/PROGRESS.md
 ```
+
+Empirical logs and research methodology live in [docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md), [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), and [research/PROGRAM.md](research/PROGRAM.md).

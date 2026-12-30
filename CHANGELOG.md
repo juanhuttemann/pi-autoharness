@@ -6,6 +6,20 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 
 ## [Unreleased]
 
+### Added
+- Added **`/solve <task>`** and **`/solve --deep <task>`** commands implementing faithful per-task **Harness²** (`arXiv:2610.14224v1` §§2.2–2.3): runs a reference execution, dual scoped invariant (`inv`) and domain (`dom`) editors grounded in verified workspace facts, candidate probes, budget-aware composition, automatic mechanical fallback (`F10`), and Experience Library updates — showing the unified diff and asking once before applying changes to your folder.
+- Added **`/adapt <task>`** implementing fast Figure 7 task-conditioned adaptation: a single bounded editor selects and adapts relevant skills/scripts from your Experience Library for the current task before running once.
+- Added mechanical reference-vs-probe telemetry summary (`context/SUMMARY.md`) for composers and anonymized selectors, plus `F11` unusable-run filtering and single-retry recovery for broken/timed-out/leaked probes (`src/engine.ts`).
+- Added checkpointed True Harness² benchmark runner (`research/eval_harness2.ts`) and empirical validation report (`docs/HARNESS2_VALIDATION.md`: `+13.18 pts` across 20 paired hard-task confirmation runs, `7/13/0` W/T/L, `p = 0.0078`, and `+9.01 pts` for fast leave-one-out `/adapt`).
+
+### Changed
+- Restored dual `inv` + `dom` scoped proposal editors (`SCOPES = ["inv", "dom"]`, `prompts/propose_dom.md`) per Harness² Table 3 while keeping bounded per-editor turn/token caps (`15` turns / `1M` tokens).
+- Simplified end-user slash-command UX: stripped research-only flags from `/learn` autocomplete and kept `/solve` minimal (`--deep` only) and `/adapt` flag-free, with plain-English notifications and reports.
+
+### Fixed
+- Fixed a `k > 1` parallel recursion crash (`ENOENT` on unprobed `comp_1`) when multiple composers yielded a single unique novel composition (`src/engine.ts`).
+- Fixed `F10` regression risk on merged compositions by automatically falling back to the cleanest non-capped probe or reference run when a merged `final1` run crashes or hits a turn/output budget cap.
+
 ## [0.1.2] - 2026-12-29
 
 ### Added
