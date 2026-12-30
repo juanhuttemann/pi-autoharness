@@ -11,7 +11,9 @@ Express knowledge as checkable rules the agent can apply:
   consistency and practical use.
 - **Decision rule:** state the trigger, supporting evidence, and conflicts to resolve.
 - **Form:** a skill (`skills/<name>/SKILL.md` + trigger line in `APPEND_SYSTEM.md`) is the
-  default home for domain procedures or contracts with a recognizable trigger.
+  default home for domain procedures or contracts with a recognizable trigger; use
+  `GUARDRAILS.md` for short, hard operational/shape invariants and `MEMORY.md` for durable
+  domain facts.
 
 Hard rules:
 - Never invent an authority, identifier, standard, or citation. Ground workspace facts in

@@ -55,6 +55,16 @@ export interface ReflectEditRow {
 	verdict: "helped" | "hurt" | "no observed effect" | "confounded";
 }
 
+export interface ComponentEditSummary {
+	component: string;
+	helped: number;
+	hurt: number;
+	noEffect: number;
+	confounded: number;
+	total: number;
+	tasks: string[];
+}
+
 const VALID_VERDICTS = new Set<ReflectEditRow["verdict"]>(["helped", "hurt", "no observed effect", "confounded"]);
 
 /**
@@ -136,10 +146,93 @@ export class Library {
 		const prev = readJson<Array<{ job: string; at: string; rows: ReflectEditRow[] }>>(p, []);
 		prev.push({ job, at: new Date().toISOString(), rows });
 		writeJson(p, prev);
+		this.writeIndex();
 	}
 
 	editsFor(task: string): Array<{ job: string; at: string; rows: ReflectEditRow[] }> {
 		return readJson<Array<{ job: string; at: string; rows: ReflectEditRow[] }>>(join(this.dir, EDITS_DIR, `${task}.json`), []);
+	}
+
+	/** All persisted `<edits>` records across tasks, excluding any task IDs in `exclude` (leave-one-out safe). */
+	allEdits(exclude: string[] = []): Array<{ task: string; job: string; at: string; rows: ReflectEditRow[] }> {
+		const dir = join(this.dir, EDITS_DIR);
+		if (!existsSync(dir)) return [];
+		const out: Array<{ task: string; job: string; at: string; rows: ReflectEditRow[] }> = [];
+		for (const f of readdirSync(dir).sort()) {
+			if (!f.endsWith(".json")) continue;
+			const task = f.slice(0, -5);
+			if (exclude.includes(task)) continue;
+			const records = readJson<Array<{ job: string; at: string; rows: ReflectEditRow[] }>>(join(dir, f), []);
+			for (const rec of records) {
+				if (Array.isArray(rec.rows) && rec.rows.length) {
+					out.push({ task, job: rec.job ?? "", at: rec.at ?? "", rows: rec.rows });
+				}
+			}
+		}
+		return out.sort((a, b) => a.at.localeCompare(b.at) || a.task.localeCompare(b.task));
+	}
+
+	/** Aggregate per-component verdict counts across past reflections (Paper App. H). */
+	editStats(exclude: string[] = []): ComponentEditSummary[] {
+		const byComp = new Map<string, { helped: number; hurt: number; noEffect: number; confounded: number; total: number; tasks: Set<string> }>();
+		for (const rec of this.allEdits(exclude)) {
+			for (const row of rec.rows) {
+				const comp = row.component.trim();
+				if (!comp) continue;
+				let agg = byComp.get(comp);
+				if (!agg) {
+					agg = { helped: 0, hurt: 0, noEffect: 0, confounded: 0, total: 0, tasks: new Set() };
+					byComp.set(comp, agg);
+				}
+				agg.total++;
+				agg.tasks.add(rec.task);
+				if (row.verdict === "helped") agg.helped++;
+				else if (row.verdict === "hurt") agg.hurt++;
+				else if (row.verdict === "no observed effect") agg.noEffect++;
+				else agg.confounded++;
+			}
+		}
+		return [...byComp.entries()]
+			.map(([component, agg]) => ({
+				component,
+				helped: agg.helped,
+				hurt: agg.hurt,
+				noEffect: agg.noEffect,
+				confounded: agg.confounded,
+				total: agg.total,
+				tasks: [...agg.tasks].sort(),
+			}))
+			.sort(
+				(a, b) =>
+					b.hurt + b.helped - (a.hurt + a.helped) ||
+					b.hurt - a.hurt ||
+					b.total - a.total ||
+					a.component.localeCompare(b.component),
+			);
+	}
+
+	/** Detailed recent `<edits>` observations rendered as `EDITS.md` for on-demand inspection. */
+	editsText(exclude: string[] = [], maxRows = 60): string {
+		const recs = this.allEdits(exclude);
+		if (!recs.length) return "";
+		const flat: Array<{ task: string; at: string; row: ReflectEditRow }> = [];
+		for (const rec of recs) {
+			for (const row of rec.rows) flat.push({ task: rec.task, at: rec.at, row });
+		}
+		if (!flat.length) return "";
+		const recent = flat.slice(-maxRows).reverse();
+		const out = [
+			"# Component edit history",
+			"",
+			"Per-component edit verdicts from earlier reflections (newest first). Avoid repeating edits marked `hurt` or `no observed effect` unless this task's rollouts show a distinct cause.",
+			"",
+		];
+		for (const { task, row } of recent) {
+			out.push(
+				`- **${row.verdict}** \`${row.component}\` _(${task})_: ${row.change || "(no change summary)"}${row.observed ? ` — observed: ${row.observed}` : ""}`,
+			);
+		}
+		return `${out.join("\n").trimEnd()}\n`;
 	}
 
 	experience(e: string): string {
@@ -224,14 +317,14 @@ export class Library {
 		renameSync(join(this.dir, e), join(this.dir, ARCHIVE, e));
 	}
 
-	/** One line per active entry, grouped by domain, with its reuse history. */
+	/** One line per active entry, grouped by domain, with its reuse history and edit track record. */
 	indexText(exclude: string[] = []): string {
 		const rows = this.entries()
 			.filter((e) => !exclude.includes(e))
 			.map((e) => ({ e, s: this.stats(e) }));
 		const domains = [...new Set(rows.map((r) => r.s.domain))].sort();
 		const out = ["# Library index", ""];
-		if (!rows.length) out.push("(empty)");
+		if (!rows.length) out.push("(empty)", "");
 		for (const d of domains) {
 			out.push(`## ${d}`, "");
 			for (const { e, s } of rows.filter((r) => r.s.domain === d)) {
@@ -242,6 +335,27 @@ export class Library {
 			}
 			out.push("");
 		}
+		const stats = this.editStats(exclude);
+		if (stats.length) {
+			const taskCount = new Set(stats.flatMap((s) => s.tasks)).size;
+			out.push(
+				"## Component edit track record",
+				"",
+				`Aggregated from past reflections across ${taskCount} task${taskCount === 1 ? "" : "s"} (inspect \`EDITS.md\` for rollout observations):`,
+				"",
+			);
+			const cap = 20;
+			for (const s of stats.slice(0, cap)) {
+				const parts: string[] = [];
+				if (s.helped) parts.push(`${s.helped} helped`);
+				if (s.hurt) parts.push(`${s.hurt} hurt`);
+				if (s.noEffect) parts.push(`${s.noEffect} no observed effect`);
+				if (s.confounded) parts.push(`${s.confounded} confounded`);
+				out.push(`- \`${s.component}\`: ${parts.join(", ")} _(${s.tasks.length} task${s.tasks.length === 1 ? "" : "s"})_`);
+			}
+			if (stats.length > cap) out.push(`- _...and ${stats.length - cap} more component(s) in \`EDITS.md\`_`);
+			out.push("");
+		}
 		return `${out.join("\n").trimEnd()}\n`;
 	}
 
@@ -250,10 +364,12 @@ export class Library {
 		writeText(join(this.dir, "INDEX.md"), this.indexText());
 	}
 
-	/** What a model session gets: active entries (harness + EXPERIENCE.md) and the index. */
+	/** What a model session gets: active entries (harness + EXPERIENCE.md), index, and edit history. */
 	exportTo(dst: string, exclude: string[] = []): void {
 		mkdirp(dst);
 		writeText(join(dst, "INDEX.md"), this.indexText(exclude));
+		const editsMd = this.editsText(exclude);
+		if (editsMd) writeText(join(dst, "EDITS.md"), editsMd);
 		for (const e of this.entries().filter((x) => !exclude.includes(x))) {
 			writeTree(this.harness(e), join(dst, e, "harness"));
 			writeText(join(dst, e, "EXPERIENCE.md"), this.experience(e));

@@ -43,6 +43,13 @@ export interface Config {
 	editorThinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	/** Opt-in: allow editors to author Pi extensions (`extensions/*.ts` + `.check.json`) and mount Pi docs/patterns. */
 	enableExtensions?: boolean;
+	/**
+	 * Harness-blind Final Selection guard at k=1 (Paper §2.2.2 & App. E.6):
+	 * - "novel" (default): blindly compare `[ref1, final1]` when a novel merged harness survives F10
+	 * - "always": blindly compare `[ref1, finalLabel]` whenever k=1 adopts any non-base harness
+	 * - "off": skip blind selection at k=1 (rely on F10 mechanical fallback only)
+	 */
+	finalSelectAtK1?: "off" | "novel" | "always";
 }
 
 export const DEFAULTS: Config = {
@@ -57,6 +64,7 @@ export const DEFAULTS: Config = {
 	editorLoopGuard: true,
 	editorThinkingLevel: "low",
 	enableExtensions: false,
+	finalSelectAtK1: "novel",
 };
 
 export interface Paths {

@@ -45,6 +45,13 @@ const editorTimeoutSec = Math.max(60, Number(opt("--editor-timeout", "900")));
 const outageBackoffSec = Math.max(0, Number(opt("--outage-backoff-sec", "60")));
 const withAdapt = flag("--with-adapt");
 const noLibrary = flag("--no-library");
+const enableExtensions = flag("--enable-extensions");
+const finalSelectAtK1Raw = opt("--final-select-k1", DEFAULTS.finalSelectAtK1 ?? "novel") ?? "novel";
+if (!["off", "novel", "always"].includes(finalSelectAtK1Raw)) {
+	console.error("eval_harness2: --final-select-k1 must be off, novel, or always");
+	process.exit(2);
+}
+const finalSelectAtK1 = finalSelectAtK1Raw as "off" | "novel" | "always";
 const sourceAgentDir = opt("--source-agent-dir") ?? (process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent"));
 
 const piCmdStr =
@@ -208,6 +215,8 @@ const config = {
 	recursionK: k,
 	recursionMode: mode,
 	probes,
+	enableExtensions,
+	finalSelectAtK1,
 	piCommand: piCmd,
 };
 
@@ -239,7 +248,7 @@ const adaptRows: AdaptRow[] = [];
 try {
 	await job.init();
 	console.log(
-		`=== True Harness² Benchmark (${split}, ${fullTasks.length} tasks, k=${k}, mode=${mode}, probes=${probes}, maxTurns=${maxTurns}, maxOut=${maxOutputTokens}, lib=${!noLibrary}) ===`,
+		`=== True Harness² Benchmark (${split}, ${fullTasks.length} tasks, k=${k}, mode=${mode}, probes=${probes}, k1sel=${finalSelectAtK1}, ext=${enableExtensions}, maxTurns=${maxTurns}, maxOut=${maxOutputTokens}, lib=${!noLibrary}) ===`,
 	);
 
 	for (const [idx, fullTask] of fullTasks.entries()) {

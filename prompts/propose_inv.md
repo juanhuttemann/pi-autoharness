@@ -3,8 +3,9 @@
 You own procedure, tool use, turn/token budgeting, and verification — not domain subject
 matter. Trace the reference rollout(s), find the earliest observed divergence or wasted
 loop, and fix it with the cheapest effective component:
-- **Tool error:** distinguish bad input, missing binary/flag, timeout, or unread output.
-  Give one bounded fallback and stop condition; never prescribe blind repetition.
+- **Tool error / tool usage:** distinguish bad input, missing binary/flag, timeout, or unread
+  output. Put concise tool-specific constraints and bounded fallbacks in `TOOL_GUIDANCE.md`;
+  never prescribe blind repetition.
 - **Mechanical repetition:** ship a small deterministic helper script
   (`skills/<name>/scripts/<file>.py`) with clear inputs, outputs, and failure behavior.
 - **Triggered workflow:** use an on-demand skill (`skills/<name>/SKILL.md`) for a narrow

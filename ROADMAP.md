@@ -47,11 +47,12 @@ This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` 
 
 ## Next Milestones (`v0.4.0` — Closing Paper Parity & Appendix F/G Frontier)
 
-### M4 — Close Remaining Paper Parity Loops (`arXiv:2610.14224v1` §2.2 & App. E.6 / H)
+### M4 — Close Remaining Paper Parity Loops (`arXiv:2610.14224v1` §2.2 & App. E.6 / H) *(code shipped; live C8/k=1 validation next)*
 *Goal: close the remaining feedback and safety gaps between `v0.3.0` and the paper.*
-- [ ] **Consume structured `<edits>` attribution in the loop:** Surface aggregated per-component `helped` / `hurt` / `no observed effect` verdicts from `library/_edits/*.json` (`Library.editsFor()`) in `INDEX.md` and editor/reflector context so editors avoid re-proposing edits previously shown to hurt or no-op.
-- [ ] **Harness-blind Final Selection guard at `k = 1`:** Evaluate running `runFinalSelector()` on `[ref1, final1]` when `k = 1` produces a novel merged harness, catching silent deliverable regressions that pass mechanical `F10` (Paper §2.2.2 & App. E.6).
-- [ ] **Component separation & opt-in middleware validation:** Verify whether separating `C2` guardrails / `C4` tool guidance from `APPEND_SYSTEM.md` reduces always-on bloat, and achieve the first empirically validated hard-task lift from an opt-in `C8` Pi extension (`enableExtensions: true`).
+- [x] **Consume structured `<edits>` attribution in the loop:** Surface aggregated per-component `helped` / `hurt` / `no observed effect` verdicts from `library/_edits/*.json` (`Library.editStats()`, `Library.editsText()`) in `INDEX.md` and `EDITS.md` (leave-one-out safe) for editors, `/adapt`, and reflectors.
+- [x] **Harness-blind Final Selection guard at `k = 1`:** Implemented `finalSelectAtK1` (`"novel"` default / `"always"` / `"off"`) running `runFinalSelector()` on `[ref1, final1]` when `k = 1` produces a novel merged harness that survives `F10` (`src/engine.ts`, `--final-select-k1` in `research/eval_harness2.ts`).
+- [x] **Separate `C2` guardrails & `C4` tool guidance surfaces:** Added `GUARDRAILS.md` (`C2`) and `TOOL_GUIDANCE.md` (`C4`) sharing the `alwaysOnMax` budget with `APPEND_SYSTEM.md` and `MEMORY.md` (`src/surface.ts`, `src/agentdir.ts`, `src/install.ts`, `prompts/`).
+- [ ] **Live empirical validation of M4 levers:** A/B test `--final-select-k1` (`off` vs `novel` vs `always`), `GUARDRAILS.md` / `TOOL_GUIDANCE.md` bloat & attribution, and achieve the first validated hard-task lift from an opt-in `C8` Pi extension (`--enable-extensions`).
 
 ### M5 — Empirical Validation of `v0.3.0` Mechanisms (`research/eval_harness2.ts`)
 *Goal: measure every newly implemented `v0.3.0` lever on unsaturated hard tasks (`b13`, `b17`, `b28`, `b29`, `b37`–`b39`) before optimizing further.*

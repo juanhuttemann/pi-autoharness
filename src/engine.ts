@@ -1248,6 +1248,31 @@ export class Job {
 				}
 			}
 		}
+		const k1SelectMode = this.d.config.finalSelectAtK1 ?? "novel";
+		const ranNovelFinal = finalLabel === `${arm}final1`;
+		const shouldBlindSelectK1 =
+			k === 1 &&
+			!treesEqual(adopted, H) &&
+			finalLabel !== usableRefLabels[0] &&
+			(k1SelectMode === "always" || (k1SelectMode === "novel" && ranNovelFinal));
+		if (shouldBlindSelectK1) {
+			st("compose", "anonymized selector verifying deliverable against base (harness-blind)");
+			const selected = await this.runFinalSelector(
+				task,
+				scope,
+				"select_k1",
+				[
+					{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+					{ harness: adopted, runLabel: finalLabel, notes: composeSummaryNotes, isBase: false },
+				],
+				H,
+				usableRefLabels[0],
+			);
+			notes.select_k1 = selected.notes;
+			adopted = selected.tree;
+			finalLabel = selected.probe;
+			composeSummaryNotes = `${composeSummaryNotes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim();
+		}
 		writeJson(join(this.dir, scope, "adopted.json"), adopted);
 
 		// Compute library provenance AFTER any F10 fallback so `kept` and `provenance` reflect the
@@ -1442,6 +1467,8 @@ export class Job {
 			writeText(join(rec, "adopted", "rollout.md"), fin.trajectory);
 			writeText(join(rec, "adopted", "deliverable.diff"), fin.deliverable);
 			writeText(join(ws, "context", "library", "INDEX.md"), lib ? lib.indexText([task.id]) : "# Library index\n\n(empty)\n");
+			const libEditsMd = lib ? lib.editsText([task.id]) : "";
+			if (libEditsMd) writeText(join(ws, "context", "library", "EDITS.md"), libEditsMd);
 			// Entries this task reused: editable copies the reflector may revise or retire.
 			const before: Record<string, string> = {};
 			for (const u of used) {

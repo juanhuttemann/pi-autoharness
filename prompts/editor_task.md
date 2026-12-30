@@ -11,7 +11,9 @@ Read it with your tools; do not guess and do not ask questions.
   (every action, observation and error). They show BEHAVIOR, not correctness.
 - `context/deliverables/<label>.diff`: what those runs changed in the workspace.
 - `context/library/`: finished harnesses and `EXPERIENCE.md` notes from earlier tasks
-  (may be empty). Start with `INDEX.md`.
+  (may be empty). Start with `INDEX.md` (includes a component edit track record when present;
+  see `EDITS.md` for details — avoid repeating edits marked `hurt` or `no observed effect`
+  unless this task's rollouts show a distinct cause).
 - `context/installed/README.md`: the rest of the user's pi configuration.
 
 There is no rubric, grading criteria, answer key, reference solution, or score anywhere in
@@ -44,9 +46,10 @@ Write structure and procedures for the domain so they travel cleanly into the li
 
 ## Form matters (always-on prose is the expensive option)
 
-Every token in `APPEND_SYSTEM.md` and `MEMORY.md` competes with the agent's context and
-output budget on every turn — and the costliest failure is a run that burns its turn/output
-budget and fails to finish. Prefer components in this order:
+Every token in always-on files (`APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`,
+`MEMORY.md` — shared hard cap {alwaysOnMax} chars, no template braces `{{` or `{var}`)
+competes with the agent's context and output budget on every turn — and the costliest failure
+is a run that burns its turn/output budget and fails to finish. Prefer components in this order:
 1. `skills/<name>/SKILL.md` (loaded on demand when triggered): frontmatter must have
    `name: <name>` matching the folder and `description: ...`, AND `APPEND_SYSTEM.md` must
    mention `<name>` verbatim as a trigger (`Use the \`<name>\` skill when ...`).
@@ -57,14 +60,13 @@ budget and fails to finish. Prefer components in this order:
 3. `sub_agents/<name>/AGENT.md` (delegated read-only subagent invoked via the `task` tool,
    running in its own context window): frontmatter must have `mode: subagent` and
    `description: ...`. Use only for bounded big-input / small-answer investigations.
-4. `MEMORY.md` (durable domain facts, always on — shared with `APPEND_SYSTEM.md` under the
-   {alwaysOnMax} char cap; never put transient guesses here).
-5. `APPEND_SYSTEM.md` last, kept brief and high-signal (combined `APPEND_SYSTEM.md` +
-   `MEMORY.md` hard cap {alwaysOnMax} chars, no template braces `{{` or `{var}`). Never
-   prescribe heavy multi-step bureaucracy that burns turns without fixing an observed error.
-6. `prompts/<name>.md` or `settings.overlay.json` (allowlisted keys: `defaultTools`,
+4. Focused always-on files (shared {alwaysOnMax} char cap): `TOOL_GUIDANCE.md` (tool usage &
+   error recovery bounds), `GUARDRAILS.md` (hard operational/format invariants), `MEMORY.md`
+   (durable domain facts, never transient guesses), and `APPEND_SYSTEM.md` (brief top-level
+   workflow & skill triggers). Never prescribe heavy bureaucracy that burns turns.
+5. `prompts/<name>.md` or `settings.overlay.json` (allowlisted keys: `defaultTools`,
    `codemode`, `defaultThinkingLevel`, `compaction`) when appropriate.
-7. Do not write new `extensions/` files unless `context/harness/` already carries one.
+6. Do not write new `extensions/` files unless `context/harness/` already carries one.
 
 ## The deliverable's shape belongs to the request, not to you
 

@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 import { applyOverlay, BEGIN, END, liveBlock, renderAlwaysBlock, stripOwned } from "./agentdir.ts";
 import { type Installed, loadInstalled, type Paths } from "./config.ts";
 import { SUBAGENT_RUNNER_FILE } from "./subagent-runner.ts";
-import { subagentNames } from "./surface.ts";
+import { ALWAYS_ON_FILES, subagentNames } from "./surface.ts";
 import type { Tree } from "./tree.ts";
 import { mkdirp, readJson, rmrf, stamp, writeJson } from "./util.ts";
+
+const ALWAYS_ON_EXTRA = new Set<string>(ALWAYS_ON_FILES.filter((f) => f !== "APPEND_SYSTEM.md"));
 
 interface BackupManifest {
 	created: string;
@@ -18,7 +20,7 @@ function touchedPaths(...trees: Tree[]): string[] {
 	const s = new Set<string>(["APPEND_SYSTEM.md"]);
 	for (const t of trees) {
 		for (const k of Object.keys(t)) {
-			if (k === "MEMORY.md") continue;
+			if (ALWAYS_ON_EXTRA.has(k)) continue;
 			s.add(k === "settings.overlay.json" ? "settings.json" : k);
 		}
 		if (subagentNames(t).length > 0) s.add(SUBAGENT_RUNNER_FILE);

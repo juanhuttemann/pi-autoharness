@@ -15,10 +15,11 @@ Read it with your tools; do not guess and do not ask questions.
   of what went wrong. The other rollouts are one-shot replays of the same requests.
 - `context/deliverables/<label>.diff`: what those runs changed in the workspace.
 - `context/library/`: what earlier improvement sessions learned (may be empty). Start with
-  `INDEX.md`: one line per entry, grouped by domain, with its reuse history (how often later
-  tasks reused it and how often that survived their probes). Each `<entry>/` has the
-  harness adopted for that task and an `EXPERIENCE.md` with its situation, lessons and the
-  rollout evidence behind them. See "Using the library" below.
+  `INDEX.md`: one line per entry, grouped by domain, with its reuse history and (when present)
+  a **Component edit track record** aggregating past `helped`/`hurt`/`no observed effect`
+  verdicts (details in `EDITS.md`). Each `<entry>/` has the harness adopted for that task and
+  an `EXPERIENCE.md` with its situation, lessons and rollout evidence. Avoid repeating edits
+  previously marked `hurt` or `no observed effect` unless this task's rollouts show a new cause.
 - `context/installed/README.md`: the rest of the user's pi configuration. Your overlay is
   added on top of it (packages, tools, skills and settings you see there stay as they are).
 
@@ -49,10 +50,13 @@ The library is how this improvement process learns across tasks. Use it, but cri
 
 ## How pi uses each part of the overlay (this is the whole editable surface)
 
-- `APPEND_SYSTEM.md`: appended to pi's system prompt and sent with EVERY request. Keep it
-  short (combined `APPEND_SYSTEM.md` + `MEMORY.md` hard cap {alwaysOnMax} chars). No template braces.
-- `MEMORY.md`: durable domain facts persisted across tasks in a domain (always on, shares
-  the {alwaysOnMax} char cap with `APPEND_SYSTEM.md`). Never store single-workspace facts here.
+- `APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`, `MEMORY.md`: always-on surfaces
+  mounted into the system prompt on EVERY request (shared hard cap {alwaysOnMax} chars, no
+  template braces):
+  - `APPEND_SYSTEM.md`: concise general workflow rules and skill trigger lines;
+  - `GUARDRAILS.md`: hard operational invariants, deliverable-shape/safety boundaries;
+  - `TOOL_GUIDANCE.md`: tool-specific usage constraints, flag rules, and recovery bounds;
+  - `MEMORY.md`: durable domain facts persisted across tasks (never single-workspace facts).
 - `skills/<name>/SKILL.md`: pi lists only the skill's `name` and `description` in the system
   prompt. The agent reads the full file with its `read` tool when it decides the skill fits.
   Frontmatter must have `name: <name>` (equal to the directory) and `description: ...`.

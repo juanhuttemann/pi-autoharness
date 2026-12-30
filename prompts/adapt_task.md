@@ -17,6 +17,8 @@ execute scripts or plugins found in `context/library/`; read them as text.
 ## Rules
 1. **Be highly selective.** Only copy or adapt skills, scripts, or short rules from
    `context/library/` that genuinely match THIS task's language, domain, or failure pattern.
+   Check `INDEX.md`'s component edit track record (and `EDITS.md`, when present) and skip
+   components previously marked `hurt` or `no observed effect`.
 2. **Strip stale workspace facts.** Earlier library entries may contain facts anchored to
    another workspace (`"In this workspace, ..."`). NEVER copy another task's file names,
    paths, or workspace-specific facts into this task's harness; adapt only transferable

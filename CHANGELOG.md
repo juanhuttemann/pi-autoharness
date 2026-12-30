@@ -6,6 +6,11 @@ Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](re
 
 ## [Unreleased]
 
+### Added
+- **Component edit feedback loop (`src/library.ts`, `src/engine.ts`):** Aggregates persisted Reflector `<edits>` verdicts (`helped`, `hurt`, `no observed effect`, `confounded`) into a `## Component edit track record` section in `INDEX.md` and exports detailed per-task observations to `EDITS.md` (with strict leave-one-out exclusion) for editors, `/adapt`, and reflectors.
+- **Harness-blind Final Selection guard at `k = 1` (`src/engine.ts`, `src/config.ts`):** Adds `finalSelectAtK1` (`"novel"` default, `"always"`, or `"off"`) so novel merged `final1` harnesses that survive `F10` are blindly verified against the unmodified base deliverable before adoption; exposed in `research/eval_harness2.ts` via `--final-select-k1` alongside `--enable-extensions`.
+- **Dedicated `C2` (`GUARDRAILS.md`) and `C4` (`TOOL_GUIDANCE.md`) surfaces (`src/surface.ts`, `src/agentdir.ts`, `src/install.ts`):** Separates hard operational/shape invariants (`GUARDRAILS.md`) and tool-specific constraints/recovery bounds (`TOOL_GUIDANCE.md`) from `APPEND_SYSTEM.md` under the same shared `alwaysOnMax` budget, reducing `inv`/`dom` merge collisions and sharpening `<edits>` attribution.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

@@ -3,9 +3,11 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve as resolvePath, sep } from "node:path";
 import type { Limiter } from "./proxy.ts";
 import { SUBAGENT_RUNNER_EXTENSION, SUBAGENT_RUNNER_FILE } from "./subagent-runner.ts";
-import { standaloneScripts, subagentNames } from "./surface.ts";
+import { ALWAYS_ON_FILES, standaloneScripts, subagentNames } from "./surface.ts";
 import { type Tree, writeTree } from "./tree.ts";
 import { mkdirp, rmrf, runProc, sha256, writeJson } from "./util.ts";
+
+const ALWAYS_ON_SET = new Set<string>(ALWAYS_ON_FILES);
 
 export const STATE_DIR_NAME = "pi-autotune";
 export const BEGIN = "<!-- pi-autotune:begin -->";
@@ -54,7 +56,7 @@ export function stripOwned(dir: string, owned: Tree): void {
 	const subagentDirs = new Set<string>();
 	let hadSubagents = false;
 	for (const rel of Object.keys(owned)) {
-		if (rel === "APPEND_SYSTEM.md" || rel === "MEMORY.md") continue;
+		if (ALWAYS_ON_SET.has(rel)) continue;
 		if (rel === "settings.overlay.json") {
 			stripSettingsOverlay(dir, owned[rel]);
 			rmrf(join(dir, rel));
@@ -142,6 +144,10 @@ export function renderAlwaysBlock(dir: string, overlay: Tree): string {
 	const alwaysParts: string[] = [];
 	const app = overlay["APPEND_SYSTEM.md"]?.trim();
 	if (app) alwaysParts.push(app);
+	const guard = overlay["GUARDRAILS.md"]?.trim();
+	if (guard) alwaysParts.push(`## Guardrails\n${guard}`);
+	const tools = overlay["TOOL_GUIDANCE.md"]?.trim();
+	if (tools) alwaysParts.push(`## Tool Guidance\n${tools}`);
 	const mem = overlay["MEMORY.md"]?.trim();
 	if (mem) alwaysParts.push(`## Domain Memory\n${mem}`);
 	const scripts = standaloneScripts(overlay);
@@ -152,7 +158,7 @@ export function renderAlwaysBlock(dir: string, overlay: Tree): string {
 	return alwaysParts.join("\n\n");
 }
 
-/** Add an overlay exactly as a real install would: APPEND_SYSTEM.md (+ MEMORY.md + script paths) gets a marked block. */
+/** Add an overlay exactly as a real install would: always-on surfaces + script paths go in a marked block. */
 export function applyOverlay(dir: string, overlay: Tree): void {
 	const block = renderAlwaysBlock(dir, overlay);
 	if (block) {
@@ -161,7 +167,7 @@ export function applyOverlay(dir: string, overlay: Tree): void {
 		writeFileSync(p, `${cur.trim() ? `${cur.trimEnd()}\n\n` : ""}${BEGIN}\n${block}\n${END}\n`);
 	}
 	for (const [rel, text] of Object.entries(overlay)) {
-		if (rel === "APPEND_SYSTEM.md" || rel === "MEMORY.md") continue;
+		if (ALWAYS_ON_SET.has(rel)) continue;
 		if (rel === "settings.overlay.json") {
 			mergeSettingsOverlay(dir, text);
 		} else {

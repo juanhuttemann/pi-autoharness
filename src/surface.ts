@@ -18,8 +18,13 @@ import { escapeRe, rmrf, runProc } from "./util.ts";
  *                             (or extensions/<n>/index.ts with more .ts files next to it)
  *   extensions/<n>.check.json scripted runs that show the extension working (extcheck.ts)
  */
+/** Always-on markdown surfaces rendered together inside the managed `APPEND_SYSTEM.md` block. */
+export const ALWAYS_ON_FILES = ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md", "MEMORY.md"] as const;
+
 const SURFACE = [
 	/^APPEND_SYSTEM\.md$/,
+	/^GUARDRAILS\.md$/,
+	/^TOOL_GUIDANCE\.md$/,
 	/^MEMORY\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/SKILL\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/,
@@ -155,21 +160,26 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 	const errs: string[] = [];
 	for (const rel of Object.keys(tree)) {
 		if (!SURFACE.some((r) => r.test(rel)))
-			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, MEMORY.md, skills/<name>/..., scripts/<file>, sub_agents/<name>/AGENT.md, prompts/<name>.md, settings.overlay.json, extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
+			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, GUARDRAILS.md, TOOL_GUIDANCE.md, MEMORY.md, skills/<name>/..., scripts/<file>, sub_agents/<name>/AGENT.md, prompts/<name>.md, settings.overlay.json, extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
 	}
 	const always = tree["APPEND_SYSTEM.md"] ?? "";
-	const memory = tree["MEMORY.md"] ?? "";
-	if (always.length + memory.length > o.alwaysOnMax)
-		errs.push(`APPEND_SYSTEM.md + MEMORY.md is ${always.length + memory.length} chars; cap ${o.alwaysOnMax} (both are sent with every request)`);
-	if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(always)) errs.push("APPEND_SYSTEM.md contains template braces");
-	if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(memory)) errs.push("MEMORY.md contains template braces");
-	if (/pi-autotune:(begin|end)/.test(always) || /pi-autotune:(begin|end)/.test(memory)) errs.push("APPEND_SYSTEM.md/MEMORY.md must not contain pi-autotune markers");
+	const alwaysOnTotal = ALWAYS_ON_FILES.reduce((sum, f) => sum + (tree[f] ?? "").length, 0);
+	if (alwaysOnTotal > o.alwaysOnMax)
+		errs.push(`always-on files (${ALWAYS_ON_FILES.filter((f) => (tree[f] ?? "").length > 0).join(" + ")}) total ${alwaysOnTotal} chars; cap ${o.alwaysOnMax} (all are sent with every request)`);
+	for (const f of ALWAYS_ON_FILES) {
+		const txt = tree[f] ?? "";
+		if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(txt)) errs.push(`${f} contains template braces`);
+		if (/pi-autotune:(begin|end)/.test(txt)) errs.push(`${f} must not contain pi-autotune markers`);
+	}
 	if (!o.allowWorkspaceFacts) {
-		for (const m of always.matchAll(PATH_REF)) {
-			if (m[1].startsWith("scripts/") && m[1] in tree) continue; // shipped standalone script (C7)
-			errs.push(`APPEND_SYSTEM.md references \`${m[1]}\`: bundle files inside a skill (or ship at scripts/<file>) and reference them from its SKILL.md`);
+		for (const f of ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md"] as const) {
+			for (const m of (tree[f] ?? "").matchAll(PATH_REF)) {
+				if (m[1].startsWith("scripts/") && m[1] in tree) continue; // shipped standalone script (C7)
+				errs.push(`${f} references \`${m[1]}\`: bundle files inside a skill (or ship at scripts/<file>) and reference them from its SKILL.md`);
+			}
 		}
 	}
+	const triggerText = `${always}\n${tree["TOOL_GUIDANCE.md"] ?? ""}\n${tree["GUARDRAILS.md"] ?? ""}`;
 	const skills = skillNames(tree);
 	for (const name of skills) {
 		const text = tree[`skills/${name}/SKILL.md`];
@@ -181,7 +191,7 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 		if (!new RegExp(`^name:\\s*['"]?${escapeRe(name)}['"]?\\s*$`, "m").test(fm[1]))
 			errs.push(`skills/${name}/SKILL.md: frontmatter \`name:\` must be \`${name}\``);
 		if (!/^description:\s*\S/m.test(fm[1])) errs.push(`skills/${name}/SKILL.md: frontmatter needs \`description:\``);
-		if (!always.includes(name)) errs.push(`skill \`${name}\` has no trigger line in APPEND_SYSTEM.md, so it would rarely be used`);
+		if (!triggerText.includes(name)) errs.push(`skill \`${name}\` has no trigger line in APPEND_SYSTEM.md, so it would rarely be used`);
 		if (o.existingSkills.has(name) && !o.ownedSkills?.has(name))
 			errs.push(`skill \`${name}\` collides with a skill the user's pi already has`);
 		for (const m of new Set([...text.matchAll(PATH_REF)].map((x) => x[1])))

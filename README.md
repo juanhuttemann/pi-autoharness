@@ -49,7 +49,9 @@ On the first run, it asks once which model should act as the improver. Progress 
 
 | Surface | Role in Pi |
 |---|---|
-| `APPEND_SYSTEM.md` | Concise working rules (managed block `<!-- pi-autotune:begin -->` ... `end` when installed globally; your own text stays untouched) |
+| `APPEND_SYSTEM.md` | Concise working rules and skill triggers (managed block `<!-- pi-autotune:begin -->` ... `end` when installed globally; your own text stays untouched) |
+| `GUARDRAILS.md` | Hard operational invariants and deliverable-shape boundaries (mounted inside the managed always-on block, sharing the always-on char cap) |
+| `TOOL_GUIDANCE.md` | Tool-specific usage constraints, flag rules, and error-recovery bounds (mounted inside the managed always-on block) |
 | `MEMORY.md` | Durable domain memory persisted across tasks in a domain (mounted inside the managed always-on block) |
 | `skills/<name>/SKILL.md` + `scripts/` | On-demand skills and bundled helper scripts |
 | `scripts/<file>` | Standalone deterministic helper scripts (shebang + syntax checked, run via `bash`) |
