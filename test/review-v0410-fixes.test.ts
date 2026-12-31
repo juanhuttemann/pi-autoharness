@@ -681,7 +681,7 @@ function handle(prompt) {
     for (const f of readdirSync(dir).sort()) {
       if (readFileSync(join(dir, f), "utf8").includes("GOOD_SOLUTION")) winner = f.replace(/\\.md$/, "");
     }
-    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", []);
+    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", [{ name: "read", args: { path: "context/candidates/" + winner + ".md" } }]);
   } else {
     const n = existsSync(countFile) ? Number(readFileSync(countFile, "utf8")) : 0;
     writeFileSync(countFile, String(n + 1));
@@ -790,7 +790,7 @@ function handle(prompt) {
     for (const f of readdirSync(dir).sort()) {
       if (readFileSync(join(dir, f), "utf8").includes("COMPLETE_DOM_DELIVERABLE")) winner = f.replace(/\\.md$/, "");
     }
-    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", []);
+    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", [{ name: "read", args: { path: "context/candidates/" + winner + ".md" } }]);
   } else if (prompt.includes("INVARIANT editor")) {
     writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "Inv concise rule.\\n");
     msgEnd("<notes>inv rule</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
@@ -993,7 +993,7 @@ function handle(prompt) {
     for (const f of readdirSync(dir).sort()) {
       if (readFileSync(join(dir, f), "utf8").includes("WINNER")) winner = f.replace(/\\.md$/, "");
     }
-    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", []);
+    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", [{ name: "read", args: { path: "context/candidates/" + winner + ".md" } }]);
   } else {
     const idx = existsSync(join(cwd, ".idx")) ? 2 : 1;
     writeFileSync(join(cwd, "ans.txt"), prompt.includes("BON") ? (process.cwd().includes("try2") ? "WINNER\\n" : "LOSER\\n") : "OK\\n");

@@ -200,8 +200,8 @@ export const EDITOR_MAX_TURNS = 15;
 export const REFLECT_MAX_TURNS = 30;
 export const EDITOR_MAX_TOKENS = 1_000_000;
 export const REFLECT_MAX_TOKENS = 2_000_000;
-/** Tries an editor gets to satisfy the validator. Code needs more rounds than prose. */
-const TRIES = 2;
+/** Tries an editor gets to satisfy the validator (initial try + up to 2 surgical fix passes; extensions get 4). */
+const TRIES = 3;
 const TRIES_WITH_EXTENSIONS = 4;
 /** Raw tool-call markup leaked into text/thinking (e.g. Harmony or XML tool-call parser glitches). */
 const RAW_TOOL_LEAK = /<tool_call>|<function=|<\|channel\|>|<\|call\|>|<\/assistant\s+to=/i;
@@ -814,7 +814,7 @@ export class Job {
 				this.d.log(`editor ${label}: validator rejected ${errs.length} issue(s); try ${attempts.length + 1}`);
 				const fix = opts?.blindSelector
 					? `${text}\n\n## Your previous reply did not contain a valid selection\n${errs.map((e) => `- ${e}`).join("\n")}\nOutput your concise reasoning and final fenced \`\`\`choice block now without re-reading every file.`
-					: `${text}\n\n## Your previous edit was REJECTED by the validator\n${errs.map((e) => `- ${e}`).join("\n")}\nYour edits are still in context/harness/. Fix them and reply again with <notes>.`;
+					: `${text}\n\n## Your previous edit was REJECTED by the validator\n${errs.map((e) => `- ${e}`).join("\n")}\nYour edits are still in context/harness/. Fix EVERY listed issue across all files in context/harness/ (check with grep if replacing forbidden workspace names), then reply again with <notes>.`;
 				r = await go(fix, attempts.length + 1);
 				cost += r.cost;
 				tokens += r.totalTokens;
