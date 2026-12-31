@@ -7,9 +7,9 @@ Read it with your tools; do not guess and do not ask questions.
   commit the user was on), exactly as the agent received them. Read-only.
 - `context/harness/`: the CURRENT harness overlay (what earlier improvement installed; it
   may be empty). Edit these files IN PLACE. This is your output.
-- `context/digests/<label>.md`: compact structured digests of each run (tool histogram, top
-  errors with `@step` indices, earliest divergence, and duplicate-call rework). Read these
-  FIRST before grepping the full rollouts.
+- `context/digests/INDEX.md` and `context/digests/<label>.md`: compact structured digests of
+  each run (tool histogram, top errors with `@step` indices, earliest divergence, and
+  duplicate-call rework). Read `INDEX.md` + the digests FIRST before grepping full rollouts.
 - `context/rollouts/<label>.md`: full trajectories of the agent under the current harness
   (every action, observation and error). They show BEHAVIOR, not correctness.
 - `context/rollouts/original-session.md` (when present): the user's real, interactive

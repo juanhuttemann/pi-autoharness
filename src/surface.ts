@@ -174,6 +174,21 @@ export function hasSkillTrigger(triggerText: string, skillName: string): boolean
 	return new RegExp(`(?<![\\w-])${escapeRe(skillName)}(?![\\w-])`, "i").test(triggerText);
 }
 
+const PHANTOM_SKILL_PATTERNS: readonly RegExp[] = [
+	/\b(?:use|load|read|follow|consult|invoke)\s+(?:the\s+)?`([a-z0-9][a-z0-9-]*)`\s+skill\b/gi,
+	/\b(?:use|load|read|follow|consult|invoke)\s+the\s+([a-z0-9]+-[a-z0-9-]+)\s+skill\b/gi,
+	/\bskills\/([a-z0-9][a-z0-9-]*)\/SKILL\.md\b/g,
+];
+
+/** Skill names explicitly instructed/referenced in prose (backticked, hyphenated, or SKILL.md path). */
+export function referencedSkillNames(text: string): string[] {
+	const found = new Set<string>();
+	for (const re of PHANTOM_SKILL_PATTERNS) {
+		for (const m of text.matchAll(re)) found.add(m[1].toLowerCase());
+	}
+	return [...found].sort();
+}
+
 /** Prompt template names (`prompts/<name>.md`) in this tree. */
 export function promptNames(tree: Tree): string[] {
 	return Object.keys(tree)
@@ -341,6 +356,19 @@ function collectValidationIssues(tree: Tree, o: Omit<ValidateOpts, "base">): Val
 	for (const rel of Object.keys(tree)) {
 		if (rel.startsWith("skills/") && !skills.includes(rel.split("/")[1]))
 			push(`skill-orphan:${rel}`, `${rel}: skill directory without SKILL.md`);
+	}
+	const knownSkills = new Set<string>([...skills, ...o.existingSkills, ...(o.ownedSkills ?? [])]);
+	for (const f of ["APPEND_SYSTEM.md", "TOOL_GUIDANCE.md", "GUARDRAILS.md"] as const) {
+		const txt = tree[f] ?? "";
+		if (!txt) continue;
+		for (const ref of referencedSkillNames(txt)) {
+			if (!knownSkills.has(ref)) {
+				push(
+					`phantom-skill:${f}:${ref}`,
+					`${f}: tells the agent to use skill \`${ref}\`, which does not exist at skills/${ref}/SKILL.md — either create skills/${ref}/SKILL.md or remove the skill reference`,
+				);
+			}
+		}
 	}
 	for (const name of subagentNames(tree)) {
 		const text = tree[`sub_agents/${name}/AGENT.md`];

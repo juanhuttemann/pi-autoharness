@@ -13,7 +13,7 @@ import { Library } from "../src/library.ts";
 import { acquireJobLock, activeJobLock, clearStopSentinel, hasStopSentinel, lockFilePath, writeStopSentinel } from "../src/lock.ts";
 import { Limiter } from "../src/proxy.ts";
 import { retrieveForPrompt } from "../src/retrieve.ts";
-import { hasSkillTrigger, scanGraderGaming, scanScriptSafety, validate } from "../src/surface.ts";
+import { hasSkillTrigger, referencedSkillNames, scanGraderGaming, scanScriptSafety, validate } from "../src/surface.ts";
 import { loadFolderTasks } from "../src/tasks.ts";
 import { rmrf } from "../src/util.ts";
 
@@ -516,4 +516,47 @@ test("engine: isBehavioralTimeout distinguishes real hung work from zero-call st
 	assert.equal(shouldRetryRun({ ...baseMeta, toolCalls: 0, zeroSettle: true }), true);
 	assert.equal(isBehavioralTimeout({ ...baseMeta, modelErrors: ["502"] }), false);
 	assert.equal(shouldRetryRun({ ...baseMeta, modelErrors: ["502"] }), true);
+});
+
+test("surface: rejects phantom skill references in always-on files without false positives", () => {
+	assert.deepEqual(
+		referencedSkillNames(
+			"Use the cache-concurrency skill when building caches. Also follow `wal-check` skill and read skills/foo/SKILL.md. Use the right skill for the job.",
+		),
+		["cache-concurrency", "foo", "wal-check"],
+	);
+	const bad = validate(
+		{
+			"APPEND_SYSTEM.md": "Use the cache-concurrency skill when implementing a concurrent cache.\n",
+		},
+		{ forbidden: new Set(), existingSkills: new Set(), alwaysOnMax: 4000 },
+	);
+	assert.equal(bad.some((e) => e.includes("cache-concurrency") && e.includes("does not exist")), true);
+
+	// Allowed when the skill exists in the overlay, existingSkills, or ownedSkills
+	assert.deepEqual(
+		validate(
+			{
+				"APPEND_SYSTEM.md": "Use the cache-concurrency skill when implementing a concurrent cache.\n",
+				"skills/cache-concurrency/SKILL.md": "---\nname: cache-concurrency\ndescription: concurrent cache checks\n---\nCheck races.\n",
+			},
+			{ forbidden: new Set(), existingSkills: new Set(), alwaysOnMax: 4000 },
+		),
+		[],
+	);
+	assert.deepEqual(
+		validate(
+			{ "APPEND_SYSTEM.md": "Use the cache-concurrency skill when implementing a concurrent cache.\n" },
+			{ forbidden: new Set(), existingSkills: new Set(["cache-concurrency"]), alwaysOnMax: 4000 },
+		),
+		[],
+	);
+	// Generic English prose ("use the right skill") must not false-positive
+	assert.deepEqual(
+		validate(
+			{ "APPEND_SYSTEM.md": "Use the right skill when available.\n" },
+			{ forbidden: new Set(), existingSkills: new Set(), alwaysOnMax: 4000 },
+		),
+		[],
+	);
 });

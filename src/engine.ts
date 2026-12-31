@@ -939,12 +939,20 @@ export class Job {
 		writeText(join(ctx, "task.md"), task.prompt);
 		if (task.original) writeText(join(ctx, "rollouts", "original-session.md"), formatRolloutForEditor(task.original, "original-session"));
 		await task.sourceForEditors(join(ctx, "source"));
+		const digestRows: string[] = [];
 		for (const lab of refs) {
 			const v = this.view(task, lab);
 			writeText(join(ctx, "rollouts", `${lab}.md`), formatRolloutForEditor(v.trajectory, lab));
 			writeText(join(ctx, "deliverables", `${lab}.diff`), v.deliverable);
 			this.writeRolloutDigest(task, join(ctx, "digests", `${lab}.md`), lab, `context/rollouts/${lab}.md`);
+			const meta = this.summaryEntry(task, lab).meta;
+			const stats = meta ? `rc=${meta.rc}, ${meta.secs}s, ${meta.toolCalls} calls, ${meta.toolErrors} err` : "see digest";
+			digestRows.push(`- \`context/digests/${lab}.md\` (${stats}) — full transcript: \`context/rollouts/${lab}.md\``);
 		}
+		writeText(
+			join(ctx, "digests", "INDEX.md"),
+			`# Reference run digests\n\n${digestRows.length ? digestRows.join("\n") : "(none)"}\n`,
+		);
 		// A task never sees its own entry (from an earlier /learn of the same session).
 		// When the library grows past `libraryMaxExport` or `libraryMaxChars`, mount only the
 		// top-K task-relevant entries that fit whole while keeping the full catalog visible in INDEX.md.
