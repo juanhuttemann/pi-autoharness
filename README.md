@@ -92,42 +92,23 @@ Each entry under `~/.pi/agent/pi-autotune/library/<entry>/harness/` can store re
 | `settings.overlay.json` | Selected changes to default tools, thinking level, and context compaction. |
 | `extensions/<name>.ts` and `extensions/<name>.check.json` | Custom tools, hooks, and completion checks (requires `enableExtensions: true` and offline canary checks in Pi). |
 
-## Empirical Results
+## Validation
 
-In earlier versions (`v0.1.x`), consolidating lessons into one permanent global `~/.pi/agent/APPEND_SYSTEM.md` overlay regressed scores by 2.7 to 3.8 points on unseen tasks (matching Figure 7 of the Harness² paper). That is why `pi-autotune` saves lessons to a per-task Experience Library and only injects entries when a prompt matches.
+Earlier versions (`v0.1.x`) consolidated lessons into one permanent global `~/.pi/agent/APPEND_SYSTEM.md`, which regressed unseen tasks by 2.7–3.8 points (matching Figure 7 of the Harness² paper). That is why `pi-autotune` saves lessons to a per-task Experience Library and only injects entries when a prompt matches.
 
-The benchmark tables below evaluated the underlying Harness² engine (`research/eval_harness2.ts`) on isolated tasks without grader access (scored afterward in a network-less `bubblewrap` sandbox). They measure offline per-task refinement (`solveTask`) and single-pass task-conditioned library reuse (`adaptTask`), not the interactive `/learn` UI directly.
+We benchmarked the actual end-to-end `/learn` → auto-retrieve flow (`research/eval_learn_flow.ts`) on `openrouter/deepseek/deepseek-v4.1-flash-1214` (same model as worker and improver, `bubblewrap`-sandboxed, graders stripped during `/learn` and run afterward):
 
-### Nine tasks on a local model
+- **Restraint on clean sessions:** On 4 clean tasks (`b24`, `b30`, `b32`, `b36`), `/learn` kept the base harness on 4/4 and wrote **0 library entries** ($0.07 total).
+- **Learning from a real failure:** On 4 harder tasks (`b37`, `b28`, `b38`, `b39`, $0.18 total), `/learn` diagnosed `b37`'s giant-heredoc abort and saved `APPEND_SYSTEM.md` + `TOOL_GUIDANCE.md` without grader access.
+- **Single-pass live retrieval (`pi -e ./src/index.ts`, zero extra LLM calls, 32 interleaved runs, $0.26 total):**
 
-The same `qwen4-35b-a3b-unlocked` model did the work and reviewed it. For each single-pass reuse run, the evaluation excluded the task's own entry from the library.
+| Group | Runs/arm | Injected | Bare mean | With library |
+| --- | ---: | :---: | ---: | ---: |
+| Recurring hard task (`b37`) | 3 | 3/3 | 8.7% | **97.1%** |
+| Related held-out tasks (`b30`, `b38`, `b39`) | 9 | 9/9 | 89.1% | 89.1% |
+| Unrelated control tasks (`b12`, `b14`, `b26`, `b29`) | 4 | **0/4** | 100.0% | 96.4% |
 
-| Mode | Mean score | Change from baseline |
-| --- | ---: | ---: |
-| First attempt | 84.86% | — |
-| Per-task refinement (`k = 1`) | 94.86% | +10.00 points |
-| Single-pass library reuse (LOO) | 93.87% | +9.01 points |
-
-The Go scheduler task accounted for most of the gain. Both modes took it from 0% to 100%. Per-task refinement scored lower on one task, and single-pass reuse scored lower on three.
-
-### Repeated runs on four hard tasks
-
-Across 20 paired runs with the local model, the mean score rose from 55.93% to 69.11%. Seven runs improved, 13 tied, and none scored lower. Tool errors fell from 70 to 40, and the exact paired sign-flip permutation test gave `p = 0.0078` one-sided (`p = 0.0156` two-sided).
-
-*Methodological note:* The paired refinement arms below compare Harness² against a single first attempt (`e0`), not against a compute-matched Best-of-N plain-retry baseline using the same blind selector. Because the refined arm runs multiple worker attempts and can fall back to `e0`, extra attempts plus fallback contribute to the zero-regression rate (`research/eval_harness2.ts --best-of-n <N>` is now provided to run that control directly). By contrast, the single-pass leave-one-out library reuse and cross-model transfer rows run the worker only once with no retries or fallback.
-
-| Mode | Paired runs | First attempt | Final result | Improved / tied / lower |
-| --- | ---: | ---: | ---: | ---: |
-| Standard (`k = 1`) | 12 | 57.45% | 64.54% | 3 / 9 / 0 |
-| Parallel (`k = 2`) | 8 | 53.65% | 75.98% | 4 / 4 / 0 |
-
-### DeepSeek Flash and library reuse
-
-- **Seven configurations across four hard tasks.** With `deepseek-v4.1-flash-1214`, the mean score rose from 76.13% to 90.72% across 28 paired runs. Seven improved and 21 tied. The parallel two-approach configuration scored 100% on all four tasks.
-- **Lessons from another model.** A two-entry library built by DeepSeek Flash helped the local Qwen model raise its single-pass mean from 51.56% to 83.48% across four tasks. Three improved and one tied.
-- **Adaptive budgets.** On six mixed tasks, adaptive runs used 6.88 million tokens versus 14.24 million with two fixed parallel approaches, a 52% reduction. The adaptive runs averaged 88.12% versus 94.70% for the fixed runs. On a separate seven-task regression suite, adaptive runs stayed at 100% while cutting average turns by 25% and tool errors from seven to two.
-
-See the [Harness² validation report](docs/HARNESS2_VALIDATION.md) for individual task scores, run settings, and comparisons across configurations.
+The unrelated control tasks received zero injected prompt bytes (`6/7` on `b26` was normal single-run variance with identical prompts). See [docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md) for per-task scores, scope limits, and the command to reproduce.
 
 ## Development
 

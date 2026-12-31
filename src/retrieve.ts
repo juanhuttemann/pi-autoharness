@@ -142,12 +142,15 @@ export function retrieveForPrompt(
 		if (effLexical < minLexical || effSimilarity < minSimilarity || (effMatched < minMatched && !singleRareMatch)) continue;
 		if (Math.max(r.score, pMatch.score) <= 0) continue;
 
-		// Skip entries whose reuse history or dedicated components are net-negative.
-		const st = lib.stats(r.entry);
-		const reused = st.uses.length;
-		const kept = st.uses.filter((u) => u.kept).length;
-		if (reused >= 2 && kept === 0) continue;
+		// Skip reflection-only entries with no injectable harness files, and entries whose
+		// probed reuse history (containment > 0) or dedicated components are net-negative.
 		const h = lib.harness(r.entry);
+		if (!Object.keys(h).length) continue;
+		const st = lib.stats(r.entry);
+		const triedUses = st.uses.filter((u) => u.containment > 0);
+		const reused = triedUses.length;
+		const kept = triedUses.filter((u) => u.kept).length;
+		if (reused >= 2 && kept === 0) continue;
 		const netHurt = Object.keys(h).some((comp) => {
 			if (comp === "APPEND_SYSTEM.md") return false;
 			const es = editByComp.get(comp);
@@ -221,6 +224,8 @@ export function retrieveForPrompt(
 		const full = header + body;
 		sectionText = full.length <= maxChars ? full : `${full.slice(0, Math.max(0, maxChars - 18)).trimEnd()}\n\n…(truncated)`;
 	}
+
+	if (!skills.length && !sectionText) return empty;
 
 	return {
 		entries: picked.map((p) => p.entry),

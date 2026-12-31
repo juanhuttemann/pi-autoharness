@@ -163,6 +163,22 @@ test("retrieveForPrompt injects matching skills/guidance and stays completely si
 		applyPromptInjection(cleanOpts, unrelated);
 		assert.equal(cleanOpts.skills.length, 0);
 		assert.equal(cleanOpts.sections["pi-autotune-library"], undefined);
+
+		// 5. Reflection-only entries (empty harness) are skipped, and zero-containment prose mentions
+		// do not blacklist a valid entry from live retrieval.
+		lib.add(
+			"reflection-only-http",
+			{},
+			"## Domain\nhttp-caching\n\n## Situation\nHTTP reverse proxy cache RFC 9110 RFC 9111 Cache-Control ETag Vary.",
+			[],
+			"job-4",
+			"reflection-only-http",
+		);
+		lib.recordUse("http-cache-rfc", { job: "j4", task: "other-1", at: "2026-12-30T00:02:00Z", cited: true, containment: 0, kept: false });
+		lib.recordUse("http-cache-rfc", { job: "j5", task: "other-2", at: "2026-12-30T00:03:00Z", cited: true, containment: 0, kept: false });
+		const httpMatch = retrieveForPrompt(lib, "Implement RFC 9110 and RFC 9111 HTTP cache validation for ETag and Vary", cssRepo);
+		assert.deepEqual(httpMatch.entries, ["http-cache-rfc"]);
+		assert.ok(httpMatch.sectionText.includes("Cache-Control"));
 	} finally {
 		rmrf(root);
 	}
