@@ -99,6 +99,16 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (activeInjection && activeInjection.entries.length > 0) {
 			applyPromptInjection(event.systemPromptOptions, activeInjection);
+			// Record which library entries were injected as a non-LLM session entry so a later
+			// chained `/learn` knows `original-session.md` ran with these entries active (while ref1 runs bare).
+			try {
+				pi.appendEntry?.("pi-autotune-injected", {
+					entries: activeInjection.entries,
+					skills: activeInjection.skills.map((s) => s.name),
+				});
+			} catch {
+				/* ignore */
+			}
 			const skillPathsByEntry = new Map<string, string[]>();
 			for (const e of activeInjection.entries) {
 				const prefix = join(lib.dir, e, "harness");

@@ -1935,18 +1935,25 @@ export class Job {
 			writeText(join(ws, "context", "library", "INDEX.md"), lib ? lib.indexText([task.id]) : "# Library index\n\n(empty)\n");
 			const libEditsMd = lib ? lib.editsText([task.id]) : "";
 			if (libEditsMd) writeText(join(ws, "context", "library", "EDITS.md"), libEditsMd);
-			// Entries this task reused: editable copies the reflector may revise or retire.
+			// Entries this task reused in candidates OR had auto-injected in its original interactive session:
+			// editable copies the reflector may revise or retire based on direct bare-vs-injected contrast.
 			const before: Record<string, string> = {};
-			for (const u of used) {
-				const d = join(ws, "context", "library_used", u.entry);
-				before[u.entry] = lib!.experience(u.entry);
-				writeText(join(d, "EXPERIENCE.md"), before[u.entry]);
-				writeTree(lib!.harness(u.entry), join(d, "harness"));
+			const injectedInSession = new Set((task.sessionInjected ?? []).filter((e) => lib?.entries().includes(e) && e !== task.id));
+			const usedByEntry = new Map(used.map((u) => [u.entry, u]));
+			const inspectEntries = [...new Set([...used.map((u) => u.entry), ...injectedInSession])];
+			for (const entry of inspectEntries) {
+				const u = usedByEntry.get(entry);
+				const d = join(ws, "context", "library_used", entry);
+				before[entry] = lib!.experience(entry);
+				writeText(join(d, "EXPERIENCE.md"), before[entry]);
+				writeTree(lib!.harness(entry), join(d, "harness"));
 				writeJson(join(d, "this_task_use.json"), {
-					cited_by_an_editor: u.cited,
-					share_of_a_candidate_taken_from_it: u.containment,
-					survived_into_adopted_harness: u.kept,
-					history: lib!.stats(u.entry).uses,
+					injected_in_original_session: injectedInSession.has(entry),
+					cited_by_an_editor: u?.cited ?? false,
+					share_of_a_candidate_taken_from_it: u?.containment ?? 0,
+					survived_into_adopted_harness: u?.kept ?? false,
+					history: lib!.stats(entry).uses,
+					live_history: lib!.stats(entry).liveUses ?? [],
 				});
 			}
 			this.assertNoLeak(ws, task.hiddenMarkers);
@@ -1966,10 +1973,10 @@ export class Job {
 					thinking: editorThinking,
 					eventsPath: join(od, evName),
 					timeoutSec: this.d.config.editorTimeoutSec,
-					maxTurns: this.reflectTurnCap(used.length),
+					maxTurns: this.reflectTurnCap(inspectEntries.length),
 					wrapUpSteer:
 						"You have 2 turns left before the turn limit. Write EXPERIENCE.md now (if supported by rollout evidence) and finish with your <edits>...</edits> block.",
-					maxTotalTokens: this.reflectTokenCap(used.length),
+					maxTotalTokens: this.reflectTokenCap(inspectEntries.length),
 					flags: EDITOR_FLAGS,
 					loopGuard: this.d.config.editorLoopGuard !== false,
 					signal: this.d.signal,
@@ -1987,11 +1994,11 @@ export class Job {
 				edits = parseReflectEdits(r.final);
 			}
 			const revisions: Record<string, string> = {};
-			for (const u of used) {
-				const p = join(ws, "context", "library_used", u.entry, "EXPERIENCE.md");
+			for (const entry of inspectEntries) {
+				const p = join(ws, "context", "library_used", entry, "EXPERIENCE.md");
 				const text = existsSync(p) ? readFileSync(p, "utf8") : "";
 				// A revision must still be an experience note (or a retirement), not a wipe.
-				if (text.trim() && text !== before[u.entry] && (/^##\s*Lessons/im.test(text) || retiredReason(text))) revisions[u.entry] = text;
+				if (text.trim() && text !== before[entry] && (/^##\s*Lessons/im.test(text) || retiredReason(text))) revisions[entry] = text;
 			}
 			writeText(join(od, "trajectory.md"), r.trajectory);
 			writeJson(resPath, { experience, revisions, edits, cost: r.cost, totalTokens: r.totalTokens, final: r.final, ...(r.budgetExceeded ? { budgetExceeded: r.budgetExceeded } : {}) });

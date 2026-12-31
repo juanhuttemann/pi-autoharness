@@ -1032,3 +1032,136 @@ else {
 		rmrf(root);
 	}
 });
+
+test("Chained /learn: session records injected library entries and reflector can revise/retire them on bare-vs-injected contrast", async () => {
+	const root = tmp();
+	try {
+		// 1. readSession extracts pi-autotune-injected custom entries ONLY on the active branch and annotates trajectory.
+		const sessPath = join(root, "chained.jsonl");
+		const lines = [
+			JSON.stringify({ type: "session", version: 3, id: "s-chain", timestamp: "2026-12-31T00:00:00Z", cwd: root }),
+			JSON.stringify({ type: "custom", id: "c1", parentId: null, timestamp: "2026-12-31T00:00:01Z", customType: "pi-autotune-injected", data: { entries: ["prior-lesson"] } }),
+			JSON.stringify({ type: "message", id: "m1", parentId: "c1", timestamp: "2026-12-31T00:00:02Z", message: { role: "user", content: [{ type: "text", text: "Fix the parser bug" }] } }),
+			// Abandoned branch injecting a different entry must NOT leak into active branch:
+			JSON.stringify({ type: "custom", id: "c_dead", parentId: "m1", timestamp: "2026-12-31T00:00:03Z", customType: "pi-autotune-injected", data: { entries: ["abandoned-lesson"] } }),
+			JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-12-31T00:00:04Z", message: { role: "assistant", provider: "fake", model: "m", content: [{ type: "text", text: "done" }] } }),
+		];
+		writeFileSync(sessPath, `${lines.join("\n")}\n`);
+		const rec = readSession(sessPath);
+		assert.deepEqual(rec.injectedEntries, ["prior-lesson"]);
+		assert.match(rec.trajectory, /\[INJECTED LIBRARY ENTRIES DURING THIS SESSION: prior-lesson\]/);
+		assert.ok(!rec.trajectory.includes("abandoned-lesson"));
+
+		// 2. Reflector mounts sessionInjected entries into context/library_used/ even when candidates didn't copy them,
+		//    and applies a revision/retirement written by the reflector!
+		const agentDir = join(root, "agent");
+		const stateDir = join(agentDir, "pi-autotune");
+		const workDir = join(root, "work");
+		mkdirSync(stateDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		writeFileSync(join(agentDir, "settings.json"), "{}\n");
+		writeFileSync(join(agentDir, "models.json"), '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","models":[{"id":"m"}]}}}\n');
+		const lib = new Library(join(stateDir, "library"));
+		lib.add("prior-lesson", { "APPEND_SYSTEM.md": "Bad prior rule.\n" }, "## Domain\nparser\n## Situation\nParsing.\n## Lessons\n- Old rule.\n", [], "j1", "prior-lesson");
+
+		const fakePi = join(root, "fake-chain.mjs");
+		const seenUseFile = join(root, "seen-use.json");
+		writeFileSync(
+			fakePi,
+			`import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const isRpc = process.argv.includes("rpc");
+const cwd = process.cwd();
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const msgEnd = (text, calls = []) => {
+  const content = calls.map((c, i) => ({ type: "toolCall", id: "c" + i, name: c.name, arguments: c.args }));
+  if (text) content.push({ type: "text", text });
+  out({ type: "message_end", message: { role: "assistant", stopReason: "stop", content, usage: { input: 20, output: 10, totalTokens: 30, cost: { total: 0 } } } });
+};
+function handle(prompt) {
+  if (prompt.includes("INVARIANT editor")) {
+    writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "Fresh clean rule.\\n");
+    msgEnd("<notes>fresh rule</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (prompt.includes("DOMAIN editor")) {
+    msgEnd("<notes>KEEP_BASE</notes>", []);
+  } else if (prompt.includes("COMPOSER")) {
+    writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "Fresh clean rule.\\n");
+    msgEnd("<notes>kept -> inv1</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (prompt.includes("EXPERIENCE REFLECTOR")) {
+    const usePath = join(cwd, "context/library_used/prior-lesson/this_task_use.json");
+    if (existsSync(usePath)) {
+      writeFileSync(${JSON.stringify(seenUseFile)}, readFileSync(usePath, "utf8"));
+      writeFileSync(join(cwd, "context/library_used/prior-lesson/EXPERIENCE.md"), "## Domain\\nparser\\n## Status\\nretired: bare ref1 outperformed injected original-session\\n");
+    }
+    msgEnd("NO_EXPERIENCE", []);
+  } else {
+    writeFileSync(join(cwd, "out.txt"), "OK\\n");
+    msgEnd("done", [{ name: "write", args: { path: "out.txt" } }]);
+  }
+}
+if (!isRpc) handle(process.argv[process.argv.length - 1] ?? "");
+else {
+  let buf = "";
+  process.stdin.on("data", (c) => {
+    buf += c.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const l = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!l) continue;
+      const cmd = JSON.parse(l);
+      if (cmd.type === "prompt") {
+        out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        handle(String(cmd.message ?? ""));
+        out({ type: "agent_settled" });
+      }
+    }
+  });
+}
+`,
+		);
+		const limiter = new Limiter(() => 2);
+		await limiter.start();
+		try {
+			const job = new Job("chain-test", {
+				paths: { agentDir, state: stateDir, work: workDir },
+				config: { ...DEFAULTS, worker: "fake/m", improver: "fake/m", sandbox: false, finalSelectAtK1: "off", piCommand: [process.execPath, fakePi] },
+				worker: "fake/m",
+				improver: "fake/m",
+				limiter,
+				routes: [],
+				owned: {},
+				log: () => {},
+				signal: new AbortController().signal,
+			});
+			await job.init();
+			const summary = await job.trainTask({
+				id: "t-chain",
+				kind: "session",
+				fingerprint: () => "t-chain",
+				title: "chained task",
+				prompt: "Fix the parser bug",
+				original: rec.trajectory,
+				sessionInjected: rec.injectedEntries,
+				hiddenMarkers: [],
+				prepareWorkspace: async (ws) => {
+					mkdirSync(ws, { recursive: true });
+					return ws;
+				},
+				sourceForEditors: async (dst) => {
+					mkdirSync(dst, { recursive: true });
+				},
+				deliverable: async () => "ok",
+				names: async () => [],
+			});
+			const seenUse = JSON.parse(readFileSync(seenUseFile, "utf8")) as { injected_in_original_session?: boolean };
+			assert.equal(seenUse.injected_in_original_session, true, "reflector must see injected_in_original_session: true");
+			assert.deepEqual(summary.retired, ["prior-lesson"], "reflector must be able to retire a session-injected lesson even when editors didn't reuse it");
+			assert.ok(!job.lib.entries().includes("prior-lesson"));
+		} finally {
+			await limiter.stop();
+		}
+	} finally {
+		rmrf(root);
+	}
+});

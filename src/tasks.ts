@@ -50,6 +50,8 @@ export interface Task {
 	fingerprint(): string;
 	/** The user's original interactive session as a trajectory, when the task came from one. */
 	original?: string;
+	/** Experience Library entries that were auto-injected during the original interactive session. */
+	sessionInjected?: string[];
 }
 
 // ---------------------------------------------------------------- task folders
@@ -294,9 +296,20 @@ export interface SessionRecord {
 	edits: EditCall[];
 	writes: string[];
 	trajectory: string;
+	/** Library entries injected via before_agent_start during this session (chained /learn awareness). */
+	injectedEntries?: string[];
 }
 
-type Entry = { type?: string; id?: string; parentId?: string | null; cwd?: string; timestamp?: string; message?: Record<string, unknown> };
+type Entry = {
+	type?: string;
+	id?: string;
+	parentId?: string | null;
+	cwd?: string;
+	timestamp?: string;
+	customType?: string;
+	data?: Record<string, unknown>;
+	message?: Record<string, unknown>;
+};
 
 const KNOWN_SLASH_CMD =
 	/^\/(?:learn|model|help|clear|new|resume|compact|reload|login|logout|settings|theme|tree|fork|export|share|copy|name|session|hotkeys|changelog|quit|exit|scoped-models|skill:[a-z0-9_-]+|prompt:[a-z0-9_-]+)(?:\s|$)/i;
@@ -353,7 +366,12 @@ export function readSession(file: string, opts?: { leafId?: string | null }): Se
 	const edits: EditCall[] = [];
 	const writes: string[] = [];
 	const asEvents: string[] = [];
+	const injectedSet = new Set<string>();
 	for (const e of branch) {
+		if (e.type === "custom" && e.customType === "pi-autotune-injected" && Array.isArray(e.data?.entries)) {
+			for (const entry of e.data.entries) if (typeof entry === "string" && entry.trim()) injectedSet.add(entry.trim());
+			continue;
+		}
 		if (e.type !== "message" || !e.message) continue;
 		const m = e.message as { role?: string; content?: unknown; provider?: string; model?: string };
 		asEvents.push(JSON.stringify({ type: "message_end", message: m }));
@@ -381,6 +399,11 @@ export function readSession(file: string, opts?: { leafId?: string | null }): Se
 	let model: string | null = null;
 	let best = 0;
 	for (const [k, n] of models) if (n >= best) [model, best] = [k, n]; // ties go to the later one
+	const injectedEntries = [...injectedSet];
+	const baseTraj = parseEvents(asEvents.join("\n")).trajectory;
+	const trajectory = injectedEntries.length
+		? `[INJECTED LIBRARY ENTRIES DURING THIS SESSION: ${injectedEntries.join(", ")}]\n(Note: this original interactive session ran with these Experience Library entries auto-injected, whereas ref1 replays the task on the unmodified base harness.)\n\n${baseTraj}`
+		: baseTraj;
 	return {
 		id: String(head.id ?? basename(file)),
 		file,
@@ -390,7 +413,8 @@ export function readSession(file: string, opts?: { leafId?: string | null }): Se
 		model,
 		edits,
 		writes,
-		trajectory: parseEvents(asEvents.join("\n")).trajectory,
+		trajectory,
+		injectedEntries,
 	};
 }
 
@@ -453,6 +477,7 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 		turns: rec.prompts.length > 1 ? [...rec.prompts] : undefined,
 		hiddenMarkers: [],
 		original: rec.trajectory,
+		...(rec.injectedEntries?.length ? { sessionInjected: [...rec.injectedEntries] } : {}),
 		prepareWorkspace: prepare,
 		async sourceForEditors(dst) {
 			await prepare(dst);
