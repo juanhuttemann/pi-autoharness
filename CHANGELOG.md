@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.6] - 2026-12-30
+
+### Fixed
+- **Fix race in `run slots` test (`test/engine.test.ts`):** Replace the shared read-modify-write `inflight` counter file with per-PID marker files so concurrent test processes cannot race on the counter.
+
 ## [0.4.5] - 2026-12-30
 
 ### Added

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -123,16 +123,18 @@ test("run slots: whole runs per provider are capped at the configured concurrenc
 	writeFileSync(join(agent, "settings.json"), "{}");
 	const limiter = new Limiter((p) => (p === "fake" ? 2 : 1));
 	await limiter.start();
-	// A fake pi that lingers, so overlapping runs are observable; the parent polls the counter.
+	// A fake pi that lingers, so overlapping runs are observable; the parent polls active marker files.
+	const inflightDir = join(work, "inflight");
+	mkdirSync(inflightDir, { recursive: true });
 	const slow = join(work, "slow-pi.mjs");
 	writeFileSync(
 		slow,
 		`import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-const c = ${JSON.stringify(join(work, "inflight"))};
-const bump = (d) => { const n = (existsSync(c) ? Number(readFileSync(c, "utf8")) : 0) + d; writeFileSync(c, String(n)); };
-bump(1);
-setTimeout(() => { bump(-1); process.exit(0); }, 300);
+import { unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const marker = join(${JSON.stringify(inflightDir)}, String(process.pid));
+writeFileSync(marker, "");
+setTimeout(() => { try { unlinkSync(marker); } catch {} process.exit(0); }, 300);
 spawnSync(process.execPath, ${JSON.stringify([FAKE])}, { stdio: "inherit" });`,
 	);
 	const job = new Job("job-slots", {
@@ -149,11 +151,10 @@ spawnSync(process.execPath, ${JSON.stringify([FAKE])}, { stdio: "inherit" });`,
 	await job.init();
 	try {
 		const [t] = loadFolderTasks([task(root, "slots", "Do it.\n")]);
-		const counter = join(work, "inflight");
 		let peak = 0;
-		// Poll the counter while the runs are in flight (they overlap for ~300ms each).
+		// Poll active marker files while the runs are in flight (they overlap for ~300ms each).
 		const poll = setInterval(() => {
-			if (existsSync(counter)) peak = Math.max(peak, Number(readFileSync(counter, "utf8")));
+			peak = Math.max(peak, readdirSync(inflightDir).length);
 		}, 5);
 		await Promise.all([1, 2, 3, 4].map((i) => job.execute(t, {}, `slot_${i}`)));
 		clearInterval(poll);
