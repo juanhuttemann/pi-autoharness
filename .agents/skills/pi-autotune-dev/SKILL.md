@@ -21,7 +21,7 @@ Use this continuous, **fully unattended** loop whenever testing or improving `pi
 3. **Run `/learn` (`Job.trainTask`) on the session.**
    - Run `pi-autotune` in an isolated `work`/`state` directory (optionally seeding a copy of `library/`), with `piCommand: ["pi"]`.
 4. **Inspect what `/learn` produced.**
-   - Check `tasks/<id>/train/final_label.json` (`finalLabel` vs `refLabel`), `tasks/<id>/train/adopted.json`, `tasks/<id>/runs/*/meta.json` (`rc`, `secs`, `toolErrors`, `zeroSettle`, `budgetExceeded`), and `tasks/<id>/edits/reflect/result.json` + `events.jsonl`.
+   - Check `tasks/<id>/train/final_label.json` (`finalLabel` vs `refLabel`), `tasks/<id>/train/adopted.json`, `tasks/<id>/runs/*/meta.json` (`rc`, `secs`, `toolErrors`, `skillReads`, `zeroSettle`, `budgetExceeded`), and `tasks/<id>/edits/reflect/result.json` + `events.jsonl`. Watch for unread skills (`skillReads: 0` on skill-bearing candidates) or empty/glitched editor replies.
 5. **Verify or diagnose & fix:**
    - **If a candidate was produced (`finalLabel !== refLabel` or `adopted.json` has edits):**
      1. **Same-task check:** Re-run the **exact Step 2 prompt** **with** the generated candidate in a fresh workspace and isolated `--agent-dir` (base config + `adopted.json` overlay). Confirm the candidate fires, all checks pass without steering, and it improves over baseline.

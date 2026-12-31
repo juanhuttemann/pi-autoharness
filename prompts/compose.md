@@ -52,6 +52,11 @@ blocked or corrected call, a changed result, the agent sent back. If nothing in 
 shows it acting, drop it. A `[HARNESS ERROR]` line means it crashed: fix it or drop it. If you
 keep an extension, keep its `.check.json` with it, and update the check when you change the code.
 
+Likewise, if a candidate added a new `skills/<name>/SKILL.md` yet its probe shows
+`skillReads = 0` in `SUMMARY.md` (the agent never read the skill), do not carry the unread
+skill forward unchanged: either drop it (keeping only the proven always-on rules) or
+sharpen its `APPEND_SYSTEM.md` trigger and skill description so the agent actually reads it.
+
 Notes format, one line per decision:
 `kept|revised|dropped -> <edit> -> <rollout or deliverable moment>`
 When a kept or revised edit came from a library entry (the candidate's notes say
