@@ -2,14 +2,14 @@
 
 `pi-autotune` implements Harness² (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) for [Pi](https://docs.earendil.com/pi/latest/). It improves the harness around a frozen model without ground-truth verifiers during learning.
 
-This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` from the remaining paper parity gaps and Appendix F/G of `arXiv:2610.14224v1`. Evaluations follow [research/PROGRAM.md](research/PROGRAM.md) and [research/eval_harness2.ts](research/eval_harness2.ts).
+This roadmap records shipped milestones through `v0.4.7`. Evaluations follow [research/PROGRAM.md](research/PROGRAM.md) and [research/eval_harness2.ts](research/eval_harness2.ts).
 
-## Current Baseline (`v0.3.0`)
+## Current Baseline (`v0.4.7`)
 
-- **Shipped product (`v0.2.0` + `v0.3.0`):**
-  - Per-task test-time Harness² (`/solve`, `/solve --deep`) and fast leave-one-out library adaptation (`/adapt`), alongside background session learning (`/learn`, `/learn model`, `/learn undo`, `/learn stop`).
-  - Full `C1`–`C8` editable harness surface (`APPEND_SYSTEM.md`, `MEMORY.md`, `skills/<name>/SKILL.md` + `scripts/`, standalone `scripts/<file>`, declarative `sub_agents/<name>/AGENT.md` + auto-mounted `task` tool in `src/subagent-runner.ts`, `prompts/<name>.md`, `settings.overlay.json`, and opt-in Pi `extensions/<name>.ts` + `.check.json` canary checks).
-  - Parallel and sequential `k > 1` recursion (`src/engine.ts`, `prompts/compose_seq.md`), harness-blind Final Selection over rendered deliverables (`src/render.ts`, `prompts/select.md`), structured reflector `<edits>` attribution (`src/library.ts`, `prompts/reflect.md`), `F10` mechanical regression fallback, `F11` unusable-run filtering/retry, Linux `bubblewrap` isolation (including WSL2 DNS and isolated auth), and prompt-injection data boundaries across all improver prompts.
+- **Shipped product (`v0.4.0`–`v0.4.7`):**
+  - Library-first `/learn` (`/learn`, `/learn model`, `/learn library`, `/learn undo`, `/learn stop`) with automatic per-prompt Experience Library retrieval via `before_agent_start` (`src/retrieve.ts`); `Job.solveTask` and `Job.adaptTask` remain in `src/engine.ts` for `research/eval_harness2.ts`.
+  - Full `C1`–`C8` editable harness surface (`APPEND_SYSTEM.md`, `GUARDRAILS.md`, `MEMORY.md`, `TOOL_GUIDANCE.md`, `skills/<name>/SKILL.md` + `scripts/`, standalone `scripts/<file>`, declarative `sub_agents/<name>/AGENT.md` + auto-mounted `task` tool in `src/subagent-runner.ts`, `prompts/<name>.md`, `settings.overlay.json`, and opt-in Pi `extensions/<name>.ts` + `.check.json` canary checks).
+  - Parallel and sequential `k > 1` recursion (`src/engine.ts`, `prompts/compose_seq.md`), harness-blind Final Selection over rendered deliverables (`src/render.ts`, `prompts/select.md`), structured reflector `<edits>` attribution (`src/library.ts`, `prompts/reflect.md`), planned `reflectMaxTurns`/`reflectMaxTokens` budgets, raw `<tool_call>` retry recovery, clean-shutdown `rc` normalization, `F10` mechanical regression fallback, `F11` unusable-run filtering/retry, Linux `bubblewrap` isolation (including WSL2 DNS and isolated auth), and prompt-injection data boundaries across all improver prompts.
 - **Empirical validation ([docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md)):**
   - Local model (`qwen4-35b-a3b`, worker == improver): the 9-task `DEV` sweep rose from `84.86%` to `94.86%` (+10.00 pts) for `/solve` (`k=1`) and `93.87%` (+9.01 pts) for fast LOO `/adapt`. Across 20 paired confirmation runs on the 4 hardest unsaturated tasks (`b13`, `b17`, `b28`, `b29`), Harness² rose from `55.93%` to `69.11%` (+13.18 pts, `7/13/0` W/T/L, zero regressions, exact paired sign-flip `p = 0.0078`, tool errors −43%, budget cutoffs cut in half).
   - Frontier model (`openrouter/deepseek/deepseek-v4.1-flash-1214`, `v0.3.0`): stayed at 100% with 0 regressions on `b30`–`b36` (no over-editing on saturated tasks) and lifted the unsaturated frontier-hard suite (`b37`–`b39`) from `61.87%` to `92.31%` (+30.43 pts) for `k=2` parallel and `88.90%` (+27.02 pts) for fast LOO `/adapt`.
@@ -20,7 +20,7 @@ This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` 
 - Research studies stay on local branches (`autoresearch/<tag>`), governed by [research/PROGRAM.md](research/PROGRAM.md); the maintainer decides what merges to `main`.
 - Releases publish via tag on validated product gains. Once gains merge to `main`, promote `CHANGELOG.md` to the next version heading, bump `package.json` / `package-lock.json` (`npm version minor|patch --no-git-tag-version`), verify `npm run typecheck && npm test`, commit and create an annotated tag (`git tag -a v<version> -m "v<version>"`), and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
 
-## Shipped Milestones (`v0.1.0`–`v0.3.0`)
+## Shipped Milestones (`v0.1.0`–`v0.4.7`)
 
 ### M1: Loop governance, frozen evaluation, and telemetry *(complete, `v0.1.2`)*
 - [x] Autoresearch specification (`research/PROGRAM.md`), frozen two-stage evaluator (`research/evaluate.ts`), disjoint `TRAIN/DEV/CORE` splits (`research/splits.json`), A/A-calibrated thresholds (`research/thresholds.json`), and SHA-256 manifest (`eval-v1`).
@@ -37,7 +37,7 @@ This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` 
 - [x] Implemented parallel and sequential `k > 1` recursion (`src/engine.ts`, `prompts/compose_seq.md`) and harness-blind Final Selection over rendered deliverables (`src/render.ts`, `prompts/select.md`).
 - [x] Added structured Reflector `<edits>` attribution persistence (`library/_edits/<task>.json`), prompt-injection data boundaries, WSL2 `bwrap` DNS/auth fixes, isolated test harness (`review/pi-isolated.mjs`), and frontier bench tasks `b30`–`b39`; published `v0.3.0`.
 
-## Next Milestones (`v0.4.0`: paper parity and Appendix F/G)
+## Shipped `v0.4.x` Milestones (paper parity, Appendix F/G, and dogfooding fixes)
 
 ### M4: Close remaining paper parity loops (`arXiv:2610.14224v1` §2.2 and App. E.6/H) *(complete)*
 *Goal: close the remaining feedback and safety gaps between `v0.3.0` and the paper.*
@@ -71,3 +71,9 @@ This roadmap records shipped milestones through `v0.3.0` and sequences `v0.4.0` 
 - [x] **Library-first `/learn` and automatic per-prompt retrieval (`src/retrieve.ts`, `src/index.ts`, `src/install.ts`):** Removed `/solve` and `/adapt` from Pi, replaced global `APPEND_SYSTEM.md` overwrites with staged Experience Library saves, and hooked `before_agent_start` to inject matching skills/guidance only when a prompt matches (zero overhead on unrelated prompts).
 - [x] **Pre-release `CORE` gate and docs:** Verified `100.00% → 100.00%` (0 regressions, turns −25%, tool errors −71%) across all 7 `CORE` tasks, updated [docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md) and [CHANGELOG.md](CHANGELOG.md), and rewrote [README.md](README.md).
 - [x] **Tag and publish `v0.4.0`:** Promoted `CHANGELOG.md` to `[0.4.0]`, bumped `package.json`, tagged `v0.4.0`, and pushed to publish.
+
+### M9: Dogfooding reliability & reflector planning *(complete — `v0.4.1`–`v0.4.7`)*
+- [x] **Planned reflector budgets (`src/config.ts`, `src/engine.ts`):** Added `reflectMaxTurns` and `reflectMaxTokens` with dynamic scaling from reused library entries (`30`–`45` turns, `2M`–`4M` tokens), plus early-stop logging.
+- [x] **Clean-shutdown `rc` normalization (`src/pi.ts`, `src/util.ts`):** Preserved `runProc().code === null` on `settle` kill while normalizing settled `runPi()` / clean `runPiRpc()` exits to `rc = 0`.
+- [x] **Domain slugging & `<tool_call>` recovery (`src/library.ts`, `src/engine.ts`, `test/engine.test.ts`):** Fixed `domainOf()` to extract backticked/leading domain labels instead of slugifying explanatory notes, added a 1-retry guard in `reflect()` on raw `<tool_call>` text leaks, and eliminated the `run slots` counter race.
+- [x] **Repo-local dogfooding skill (`.agents/skills/pi-autotune-dev/SKILL.md`):** Added the unattended `/learn` dogfooding loop with autonomous prompt generation, root-cause recovery, and unseen-task variance checks.
