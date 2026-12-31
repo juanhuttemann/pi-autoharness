@@ -543,8 +543,13 @@ export class Library {
 		const docs = active.map((e) => {
 			const s = this.stats(e);
 			const h = this.harness(e);
-			// Exclude `## Unsupported` from indexing so rejected/unverified notes do not match or bloat doc norm.
-			const activeExp = this.experience(e).replace(/^##\s*Unsupported\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/im, "");
+			// Exclude `## Unsupported`, `## History`, and `## Status` from indexing so rejected notes
+			// and cross-domain revision history lines never bloat doc norm or turn old entries into
+			// vocabulary black holes that match unrelated future domains.
+			const activeExp = this.experience(e).replace(
+				/^##\s*(?:Unsupported|History|Status)\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/gim,
+				"",
+			);
 			const docText = `${e} ${s.domain} ${activeExp} ${Object.keys(h).join(" ")}`;
 			const freq = new Map<string, number>();
 			for (const t of tokenize(docText)) freq.set(t, (freq.get(t) ?? 0) + 1);

@@ -120,15 +120,16 @@ export function retrieveForPrompt(
 
 	const wsCtx = workspaceContextTokens(cwd);
 	const query = wsCtx ? `${cleanPrompt}\n${wsCtx}` : cleanPrompt;
-	const ranked = lib.retrieve(query, { limit: Math.max(maxEntries * 2, 4) });
+	// Score ALL active entries before filtering so verbose off-domain entries that fail
+	// similarity/injectability gates never push a crisp, high-similarity match out of top-K.
+	const ranked = lib.retrieve(query);
 	// Also score the prompt alone so workspace filenames can boost a real match,
 	// never trigger a false positive when the prompt itself is unrelated (e.g. "fix README typo").
 	const promptOnly = new Map(lib.retrieve(cleanPrompt).map((r) => [r.entry, r]));
 
 	const editByComp = new Map(lib.editStats().map((s) => [s.component, s]));
-	const picked: RetrievedEntry[] = [];
+	const candidates: Array<{ r: RetrievedEntry; effSimilarity: number; effScore: number }> = [];
 	for (const r of ranked) {
-		if (picked.length >= maxEntries) break;
 		const pMatch = promptOnly.get(r.entry);
 		if (!pMatch || pMatch.matchedTokens < 1) continue;
 		if (pMatch.lexical < minLexical * 0.45) continue;
@@ -136,11 +137,12 @@ export function retrieveForPrompt(
 		const effLexical = Math.max(r.lexical, pMatch.lexical);
 		const effSimilarity = Math.max(r.similarity, pMatch.similarity);
 		const effMatched = Math.max(r.matchedTokens, pMatch.matchedTokens);
+		const effScore = Math.max(r.score, pMatch.score);
 		// Strict precision gate: require real length-normalized lexical overlap and cosine
 		// similarity, never track-record boost or long-prompt word accumulation alone.
 		const singleRareMatch = effMatched === 1 && effLexical >= minLexical * 1.35;
 		if (effLexical < minLexical || effSimilarity < minSimilarity || (effMatched < minMatched && !singleRareMatch)) continue;
-		if (Math.max(r.score, pMatch.score) <= 0) continue;
+		if (effScore <= 0) continue;
 
 		// Skip reflection-only entries with no injectable harness components, and entries whose
 		// probed reuse history (containment > 0) or dedicated components are net-negative.
@@ -161,8 +163,12 @@ export function retrieveForPrompt(
 		});
 		if (netHurt) continue;
 
-		picked.push(r);
+		candidates.push({ r, effSimilarity, effScore });
 	}
+	// Rank passing matches by cosine similarity first (length-invariant across terse vs verbose
+	// EXPERIENCE.md files), breaking ties by lexical+track score.
+	candidates.sort((a, b) => b.effSimilarity - a.effSimilarity || b.effScore - a.effScore);
+	const picked = candidates.slice(0, maxEntries).map((c) => c.r);
 
 	if (!picked.length) return empty;
 

@@ -1717,3 +1717,64 @@ verdict: confounded
 	assert.ok(summary.includes("| ref1 | 0 | 17 | 16 | 2 | 200 | 300 | no | 0 | 120 | 0 |"));
 	assert.ok(summary.includes("| inv1 (probe) | 0 | 33 | 32 | 7 | 400 | 500 | no | 0 | 180 | 6 |"));
 });
+
+test("retrieve ignores ## History cross-domain bloat and does not truncate high-similarity matches before filtering", () => {
+	const root = tmp();
+	try {
+		const lib = new Library(join(root, "lib"));
+		// 4 verbose off-domain entries (including one whose ## History mentions TypeScript diff/patch!)
+		lib.add(
+			"cookie-jar",
+			{ "APPEND_SYSTEM.md": "- Check cookie RFC rules.\n" },
+			[
+				"# EXPERIENCE: HTTP cookie jar",
+				"## Domain\nhttp-spec",
+				"## Situation\nImplementing an RFC 6265 HTTP cookie jar in Python.",
+				"## Lessons\n1. Validate cookie attributes and domain matching strictly.",
+				"## Components\n- APPEND_SYSTEM.md",
+				"## History\n- diffpatch task: confirmed unified diff patch CLI Node-native TypeScript ESM node:test describe it round-trip reverse.",
+			].join("\n\n"),
+			[],
+			"cookie jar",
+			"test/m",
+		);
+		for (let i = 1; i <= 4; i++) {
+			lib.add(
+				`verbose-other-${i}`,
+				{ "APPEND_SYSTEM.md": `- Generic rule ${i}.\n` },
+				[
+					`# EXPERIENCE: Other domain ${i}`,
+					"## Domain\nother",
+					"## Situation\nGeneral multi-file spec verification with tests, errors, files, output, lines, exit codes, and CLI flags.",
+					"## Lessons\n1. Check files, lines, errors, tests, output, exit codes, flags, and strict behavior across multiple cases.",
+					"## Components\n- APPEND_SYSTEM.md",
+				].join("\n\n"),
+				[],
+				`other ${i}`,
+				"test/m",
+			);
+		}
+		// 5th entry: crisp, concise exact match for Node-native TS diff/patch CLI!
+		lib.add(
+			"ts-diffpatch",
+			{ "APPEND_SYSTEM.md": "- Import describe/it from node:test in Node-native TS.\n" },
+			[
+				"## Domain\nspec-implementation",
+				"## Situation\nA request asks for a strict line-based unified diff/patch transformer and CLI in Node-native TypeScript with node:test.",
+				"## Lessons\n1. Import describe/it explicitly from node:test and keep ESM imports.",
+				"## Components\n- APPEND_SYSTEM.md",
+			].join("\n\n"),
+			[],
+			"diffpatch",
+			"test/m",
+		);
+
+		const q =
+			"Implement a strict GNU unified diff generator and unified patch applier with reverse mode and CLI in Node-native TypeScript tested with node:test.";
+		const res = retrieveForPrompt(lib, q, root);
+		assert.equal(res.entries[0], "ts-diffpatch", `expected ts-diffpatch ranked #1, got ${JSON.stringify(res.entries)}`);
+		assert.ok(!res.entries.includes("cookie-jar"), "cookie-jar must not match via its ## History section");
+	} finally {
+		rmrf(root);
+	}
+});
