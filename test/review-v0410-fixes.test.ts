@@ -1499,3 +1499,108 @@ process.stdin.on("end", () => process.exit(0));
 		rmrf(root);
 	}
 });
+
+test("reflect retries once when candidates exist but attempt 1 returns 0 parsed <edits> rows", async () => {
+	const root = tmp();
+	try {
+		const agentDir = join(root, "agent");
+		const stateDir = join(agentDir, "pi-autotune");
+		const workDir = join(root, "work");
+		mkdirSync(stateDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		writeFileSync(join(agentDir, "settings.json"), "{}\n");
+		writeFileSync(join(agentDir, "models.json"), '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","models":[{"id":"m"}]}}}\n');
+		const reflTries = join(root, "refl-tries.txt");
+		const fakePi = join(root, "fake-refl-retry.mjs");
+		writeFileSync(
+			fakePi,
+			`import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const reflTries = ${JSON.stringify(reflTries)};
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const emit = (text, calls = []) => {
+  const content = calls.map((c, i) => ({ type: "toolCall", id: "c" + i, name: c.name, arguments: c.args }));
+  if (text) content.push({ type: "text", text });
+  out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30, cost: { total: 0 } }, content } });
+};
+function handle(p) {
+  if (p.includes("EXPERIENCE REFLECTOR")) {
+    const n = existsSync(reflTries) ? Number(readFileSync(reflTries, "utf8")) : 0;
+    writeFileSync(reflTries, String(n + 1));
+    if (n === 0) {
+      // Lazy try 1: outputs <edits>NO_EXPERIENCE</edits> with 0 parsed rows!
+      emit("<edits>\\nNO_EXPERIENCE\\n</edits>", [{ name: "read", args: { path: "context/record/task.md" } }]);
+    } else {
+      // Retry 2: emits valid 5-line <edits> row
+      emit("<edits>\\ncomponent: APPEND_SYSTEM.md\\ncandidates: inv1\\nchange: added check rule\\nobserved: probe ran check\\nverdict: helped\\n</edits>\\n\\nNO_EXPERIENCE", [{ name: "read", args: { path: "context/record/adopted/diff.patch" } }]);
+    }
+  } else if (p.includes("Your scope: the INVARIANT editor")) {
+    writeFileSync(join(process.cwd(), "context/harness/APPEND_SYSTEM.md"), "- Always run tests.\\n");
+    emit("<notes>added rule</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (p.includes("Your scope: the DOMAIN editor")) {
+    emit("<notes>KEEP_BASE -> nothing</notes>", [{ name: "read", args: { path: "context/task.md" } }]);
+  } else if (p.includes("Your role: COMPOSER")) {
+    writeFileSync(join(process.cwd(), "context/harness/APPEND_SYSTEM.md"), "- Always run tests.\\n");
+    emit("<notes>kept -> rule -> probe ran tests</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else {
+    writeFileSync(join(process.cwd(), "out.txt"), "ok\\n");
+    emit("done", [{ name: "write", args: { path: "out.txt" } }]);
+  }
+}
+if (!process.argv.includes("rpc")) {
+  handle(process.argv[process.argv.length - 1] ?? "");
+} else {
+  let buf = "";
+  process.stdin.on("data", (c) => {
+    buf += c.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const l = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!l) continue;
+      const cmd = JSON.parse(l);
+      if (cmd.type === "prompt") {
+        out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        handle(String(cmd.message ?? ""));
+        out({ type: "agent_settled" });
+      }
+    }
+  });
+}
+`,
+		);
+		const limiter = new Limiter(() => 2);
+		await limiter.start();
+		try {
+			const job = new Job("refl-retry", {
+				paths: { agentDir, state: stateDir, work: workDir },
+				config: { ...DEFAULTS, worker: "fake/m", improver: "fake/m", sandbox: false, allowUnsandboxed: true, finalSelectAtK1: "off", piCommand: [process.execPath, fakePi] },
+				worker: "fake/m",
+				improver: "fake/m",
+				limiter,
+				routes: [],
+				owned: {},
+				log: () => {},
+				signal: new AbortController().signal,
+			});
+			await job.init();
+			await job.trainTask({
+				id: "t-refl-retry",
+				kind: "folder",
+				fingerprint: () => "t-refl-retry",
+				title: "refl retry",
+				prompt: "Do work",
+				hiddenMarkers: [],
+				prepareWorkspace: async (ws) => { mkdirSync(ws, { recursive: true }); return ws; },
+				sourceForEditors: async (dst) => { mkdirSync(dst, { recursive: true }); },
+				deliverable: async () => "ok",
+				names: async () => [],
+			});
+			assert.equal(readFileSync(reflTries, "utf8"), "2", "reflector must retry once when candidates exist but try 1 parsed 0 <edits> rows");
+		} finally {
+			await limiter.stop();
+		}
+	} finally {
+		rmrf(root);
+	}
+});

@@ -1995,12 +1995,12 @@ export class Job {
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			mkdirp(od);
 			this.d.log(`[${task.id}] reflector: working`);
-			const runReflectPi = (evName: string) =>
+			const runReflectPi = (evName: string, extraPrompt = "") =>
 				runPi({
 					agentDir: join(wd, "agent"),
 					...(sandboxed ? { sandbox: { writable: [wd, auth], hidden: this.sandboxHidden(task.hiddenPaths), roBind: this.d.roBindPaths, network: true } } : {}),
 					cwd: ws,
-					prompt: prompt("reflect"),
+					prompt: extraPrompt ? `${prompt("reflect")}\n\n${extraPrompt}` : prompt("reflect"),
 					model: this.d.improver,
 					thinking: editorThinking,
 					eventsPath: join(od, evName),
@@ -2020,15 +2020,18 @@ export class Job {
 			const f = join(ws, "EXPERIENCE.md");
 			let experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
 			let edits = parseReflectEdits(r.final);
+			const missingRequiredEdits = cands.length > 0 && edits.length === 0;
 			if (
 				experience === null &&
 				edits.length === 0 &&
 				!r.budgetExceeded &&
 				r.rc !== "timeout" &&
-				(r.toolCalls === 0 || RAW_TOOL_LEAK.test(r.final) || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)) || !r.final.trim())
+				(missingRequiredEdits || r.toolCalls === 0 || RAW_TOOL_LEAK.test(r.final) || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)) || !r.final.trim())
 			) {
-				this.d.log(`[${task.id}] reflector made zero tool calls or emitted empty/raw tool-call text; retrying once`);
-				const r2 = await runReflectPi("events_retry.jsonl");
+				this.d.log(`[${task.id}] reflector returned 0 edit rows or glitched; retrying once`);
+				const retryHint =
+					"## Retry notice\nYour previous reply produced 0 parsed `<edits>` rows. Inspect `context/record/adopted/diff.patch`, `context/record/compose/compose1.notes.md`, `context/record/candidates/*/diff.patch`, and targeted slices of the rollouts, then emit one 5-line `<edits>` entry (`component:`, `candidates:`, `change:`, `observed:`, `verdict:`) for each changed component (plus `./EXPERIENCE.md` if rollout contrasts support a lesson, or `NO_EXPERIENCE` after `</edits>`).";
+				const r2 = await runReflectPi("events_retry.jsonl", retryHint);
 				r = { ...r2, cost: r.cost + r2.cost, totalTokens: r.totalTokens + r2.totalTokens };
 				experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
 				edits = parseReflectEdits(r.final);

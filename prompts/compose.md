@@ -25,6 +25,10 @@ Judge downside as heavily as upside:
   higher `toolErrors`, or a sharp jump in `turns` / `outputTokens` without fixing a clear
   bug or missed requirement in the deliverable as a **regression**: strip the added
   overhead or choose `KEEP_BASE`.
+- Do **not** reward fewer `turns`, `toolCalls`, or `toolErrors` alone: a much shorter run
+  with a smaller deliverable (`diffLines`) may have skipped requirements or omitted tests.
+  Always compare `context/pool/<id>/deliverable.diff` against `context/deliverables/` and
+  `context/task.md` before adopting.
 - **IF ANY ROLLOUT ASSOCIATED WITH AN EDIT PRODUCED NOTHING (empty deliverable / failed run)**,
   say so explicitly in `<notes>` and treat that edit as **UNSAFE** unless the rest of the
   evidence is overwhelming. Never merge an edit from a non-delivering rollout without stating why.
