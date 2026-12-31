@@ -8,12 +8,15 @@ import test from "node:test";
 import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, type Paths } from "../src/config.ts";
 import { Job, SandboxRequiredError } from "../src/engine.ts";
+import { formatRolloutForEditor } from "../src/events.ts";
+import { LoopGuard } from "../src/loopguard.ts";
 import extension, { estimateLearnWork, fenceFor, summarizeLiveMessages } from "../src/index.ts";
 import { commitLibrary } from "../src/install.ts";
 import { Library } from "../src/library.ts";
 import { runPi } from "../src/pi.ts";
 import { Limiter } from "../src/proxy.ts";
 import { retrieveForPrompt } from "../src/retrieve.ts";
+import { validate } from "../src/surface.ts";
 import { sandboxProblem } from "../src/sandbox.ts";
 import { captureStart } from "../src/snapshot.ts";
 import { learnTask, readSession } from "../src/tasks.ts";
@@ -1300,6 +1303,159 @@ process.stdin.on("end", () => process.exit(0));
 			command: [process.execPath, fakeRunaway],
 		});
 		assert.match(run2.budgetExceeded ?? "", /^maxTotalTokens \(1202000\/1000000\)$/);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("formatRolloutForEditor frames worker trajectories with [WORKER_*] tags, omits [THINKING], and summarizes huge writes", () => {
+	const raw = [
+		"[TASK]\nImplement a SQL engine in src/engine.ts.",
+		`[THINKING]\nNow adjust imports in parser.ts. Let's edit lexer.ts.\n${"x".repeat(600)}`,
+		`[ACTION] write ${JSON.stringify({ path: "src/parser.ts", content: "y".repeat(800) })}`,
+		"[OBSERVATION] (write)\nSuccessfully wrote to src/parser.ts",
+		"[ERROR] (edit)\nFound 2 occurrences of the text in src/engine.ts.",
+		"[ASSISTANT]\nDone.",
+	].join("\n\n");
+	const formatted = formatRolloutForEditor(raw, "ref1");
+	assert.ok(formatted.includes("READ-ONLY WORKER ROLLOUT LOG: ref1"));
+	assert.ok(formatted.includes("[WORKER_PROMPT]\nImplement a SQL engine"));
+	assert.ok(formatted.includes("[WORKER_ACTION] write "));
+	assert.ok(formatted.includes("800 chars written; see context/deliverables/*.diff"));
+	assert.ok(formatted.includes("[WORKER_OBSERVATION] (write)"));
+	assert.ok(formatted.includes("[WORKER_ERROR] (edit)"));
+	assert.ok(formatted.includes("[WORKER_ASSISTANT]\nDone."));
+	assert.ok(!formatted.includes("\n[ACTION]"), "raw [ACTION] tag must be relabeled to [WORKER_ACTION]");
+	assert.ok(!formatted.includes("Now adjust imports in parser.ts"), "first-person worker [THINKING] monologue must be omitted");
+
+	// LoopGuard allowedWritePrefix immediately steers off-target edits outside context/harness/
+	const guard = new LoopGuard({ allowedWritePrefix: "context/harness/", commitNudge: { afterCalls: 5 } });
+	const bad = guard.observe("edit", { path: "context/source/src/parser.ts" });
+	assert.equal(bad.kind, "steer");
+	assert.ok(bad.kind === "steer" && bad.message.includes("OUTSIDE context/harness/"));
+	assert.equal(guard.stats.hasWritten, false, "off-target write must NOT satisfy harness write check");
+	const good = guard.observe("write", { path: "context/harness/APPEND_SYSTEM.md" });
+	assert.equal(good.kind, "ok");
+	assert.equal(guard.stats.hasWritten, true);
+});
+
+test("retrieveForPrompt default minSimilarity (0.12) blocks cross-domain false positives on shared generic terms", () => {
+	const root = tmp();
+	try {
+		const lib = new Library(join(root, "lib"));
+		lib.add(
+			"go-dag-runner",
+			{ "APPEND_SYSTEM.md": "# Go concurrency\n- Run go test -race after each edit.\n" },
+			[
+				"# EXPERIENCE: Go concurrent DAG runner",
+				"## Domain\ngo-concurrency",
+				"## Situation\nImplementing a concurrent Go DAG scheduler with goroutines, mutex locks, priority queues, FakeClock, and go test -race verification.",
+				"## Lessons\n1. Use go vet and go test -race between edits; avoid time.Sleep in fake-clock tests and verify order and error handling carefully.",
+				"## Components\n- APPEND_SYSTEM.md",
+			].join("\n\n"),
+			[],
+			"Go DAG runner",
+			"test/m",
+		);
+		// Cross-domain TypeScript SQL prompt shares generic words ("order", "error", "verify", "tests")
+		// but has completely different domain vocabulary -> must NOT trigger Go DAG entry.
+		const sqlPrompt =
+			"Implement a multi-file in-memory SQL query engine in TypeScript with lexer, parser, SELECT DISTINCT, WHERE three-valued NULL logic, LEFT JOIN, GROUP BY, HAVING, ORDER BY NULLS LAST, and unit tests verifying error handling.";
+		const sqlRes = retrieveForPrompt(lib, sqlPrompt, root);
+		assert.deepEqual(sqlRes.entries, [], `expected no cross-domain injection for SQL prompt, got ${JSON.stringify(sqlRes.scores)}`);
+
+		// True domain match (Go concurrency + FakeClock + -race) MUST still match!
+		const goPrompt =
+			"Implement a concurrent race-free Go circuit breaker with mutex state transitions, FakeClock cooldowns, goroutine probe limits, and go test -race unit tests.";
+		const goRes = retrieveForPrompt(lib, goPrompt, root);
+		assert.deepEqual(goRes.entries, ["go-dag-runner"]);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("validate gives actionable kebab-case rename guidance for underscored skill/prompt/sub_agent names", () => {
+	const errs = validate(
+		{
+			"APPEND_SYSTEM.md": "Use the `typescript_style` skill when editing TypeScript.\n",
+			"skills/typescript_style/SKILL.md": "---\nname: typescript_style\ndescription: Style rules\n---\nBody\n",
+		},
+		{ forbidden: new Set(), existingSkills: new Set(), alwaysOnMax: 4000 },
+	);
+	assert.ok(
+		errs.some((e) => e.includes('invalid skills name "typescript_style"') && e.includes('rename to "typescript-style"')),
+		`expected actionable kebab-case error, got: ${JSON.stringify(errs)}`,
+	);
+});
+
+test("editor retries automatically when a model exits with an empty reply or Harmony raw tool-call glitch", async () => {
+	const root = tmp();
+	try {
+		const agentDir = join(root, "agent");
+		const stateDir = join(agentDir, "pi-autotune");
+		const workDir = join(root, "work");
+		mkdirSync(stateDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		writeFileSync(join(agentDir, "settings.json"), "{}\n");
+		writeFileSync(join(agentDir, "models.json"), '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","models":[{"id":"m"}]}}}\n');
+		const tryFile = join(root, "tries.txt");
+		const fakePi = join(root, "fake-harmony-glitch.mjs");
+		writeFileSync(
+			fakePi,
+			`import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const tryFile = ${JSON.stringify(tryFile)};
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+process.stdin.on("data", (c) => {
+  buf += c.toString("utf8");
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const l = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!l) continue;
+    const cmd = JSON.parse(l);
+    if (cmd.type === "prompt") {
+      out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      const n = existsSync(tryFile) ? Number(readFileSync(tryFile, "utf8")) : 0;
+      writeFileSync(tryFile, String(n + 1));
+      if (n === 0) {
+        // Attempt 1: Harmony raw tool-call leak inside thinking + empty text reply!
+        out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30, cost: { total: 0 } }, content: [{ type: "thinking", thinking: "Read rollout.</assistant to=functions.read<|channel|>commentary<|message|>{}" }] } });
+      } else {
+        // Attempt 2: writes real harness rule and emits <notes>
+        writeFileSync(join(process.cwd(), "context/harness/APPEND_SYSTEM.md"), "- Run tests after each edit.\\n");
+        out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30, cost: { total: 0 } }, content: [{ type: "text", text: "<notes>\\nadded test rule -> worker skipped tests\\n</notes>" }] } });
+      }
+      out({ type: "agent_settled" });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+		);
+		const limiter = new Limiter(() => 2);
+		await limiter.start();
+		try {
+			const job = new Job("harmony-retry", {
+				paths: { agentDir, state: stateDir, work: workDir },
+				config: { ...DEFAULTS, worker: "fake/m", improver: "fake/m", sandbox: false, allowUnsandboxed: true, piCommand: [process.execPath, fakePi] },
+				worker: "fake/m",
+				improver: "fake/m",
+				limiter,
+				routes: [],
+				owned: {},
+				log: () => {},
+				signal: new AbortController().signal,
+			});
+			await job.init();
+			const res = await job.editor("s", "inv1", "Inspect and edit.", async (ctx) => { mkdirSync(ctx, { recursive: true }); }, {}, []);
+			assert.equal(readFileSync(tryFile, "utf8"), "2", "editor must retry after empty/Harmony-glitch reply");
+			assert.equal(res.fellBack, false);
+			assert.ok(res.tree["APPEND_SYSTEM.md"]?.includes("Run tests after each edit"));
+		} finally {
+			await limiter.stop();
+		}
 	} finally {
 		rmrf(root);
 	}

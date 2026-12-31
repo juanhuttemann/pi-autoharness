@@ -31,6 +31,8 @@ export interface LoopGuardOpts {
 	maxSteers?: number;
 	/** Optional one-shot steer if the editor explores too long without writing anything. */
 	commitNudge?: CommitNudgeOpts;
+	/** Optional relative path prefix (e.g. "context/harness/") restricting where write/edit calls belong. */
+	allowedWritePrefix?: string;
 	/** Clock override for deterministic tests. */
 	now?: () => number;
 }
@@ -53,8 +55,27 @@ function stableKey(name: string, args: unknown): string {
 	return `${name}:${JSON.stringify(norm(args ?? {}))}`;
 }
 
-function looksLikeHarnessWrite(name: string, args: unknown, writeTools: Set<string>): boolean {
-	if (writeTools.has(name)) return true;
+function writeTargetPath(args: unknown): string | null {
+	if (!args || typeof args !== "object") return null;
+	const o = args as Record<string, unknown>;
+	for (const k of ["path", "file_path", "filePath"]) {
+		if (typeof o[k] === "string" && o[k]) return o[k];
+	}
+	return null;
+}
+
+function isWithinAllowedPrefix(p: string, prefix: string): boolean {
+	const norm = p.replace(/\\/g, "/").replace(/^\.\//, "");
+	const pref = prefix.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/?$/, "/");
+	return norm.startsWith(pref) || norm.includes(`/${pref}`);
+}
+
+function looksLikeHarnessWrite(name: string, args: unknown, writeTools: Set<string>, allowedWritePrefix?: string): boolean {
+	if (writeTools.has(name)) {
+		if (!allowedWritePrefix) return true;
+		const p = writeTargetPath(args);
+		return p !== null && isWithinAllowedPrefix(p, allowedWritePrefix);
+	}
 	if (name === "bash" && args && typeof args === "object") {
 		const cmd = String((args as { command?: unknown }).command ?? "");
 		if (/\bharness\b/.test(cmd) && /(?:>|tee\b|cp\b|mv\b|cat\s*<<|python3?\b.*open\()/.test(cmd)) return true;
@@ -71,6 +92,7 @@ export class LoopGuard {
 	private readonly nudgeAfterCalls: number | null;
 	private readonly nudgeAfterMs: number | null;
 	private readonly writeTools: Set<string>;
+	private readonly allowedWritePrefix: string | null;
 	private readonly now: () => number;
 	private readonly startedAt: number;
 
@@ -78,6 +100,7 @@ export class LoopGuard {
 	private lastSig = "";
 	private consecutive = 0;
 	private steersSent = 0;
+	private offTargetSteers = 0;
 	private callsSinceSteer = 0;
 	private totalCalls = 0;
 	private hasWritten = false;
@@ -93,6 +116,7 @@ export class LoopGuard {
 		this.nudgeAfterCalls = o.commitNudge ? (o.commitNudge.afterCalls ?? 25) : null;
 		this.nudgeAfterMs = o.commitNudge?.afterMs ?? null;
 		this.writeTools = new Set(o.commitNudge?.writeTools ?? ["write", "edit"]);
+		this.allowedWritePrefix = o.allowedWritePrefix ?? null;
 		this.now = o.now ?? Date.now;
 		this.startedAt = this.now();
 	}
@@ -122,7 +146,25 @@ export class LoopGuard {
 	observe(name: string, args: unknown): LoopAction {
 		if (this.aborted) return { kind: "ok" };
 		this.totalCalls++;
-		if (!this.hasWritten && looksLikeHarnessWrite(name, args, this.writeTools)) this.hasWritten = true;
+		if (this.allowedWritePrefix && this.writeTools.has(name)) {
+			const target = writeTargetPath(args);
+			if (target && !isWithinAllowedPrefix(target, this.allowedWritePrefix)) {
+				this.offTargetSteers++;
+				if (this.offTargetSteers <= 2) {
+					return {
+						kind: "steer",
+						signature: `off-target-write:${target}`,
+						count: this.offTargetSteers,
+						reason: `attempted ${name} outside ${this.allowedWritePrefix} (${target})`,
+						message:
+							`STOP: you called ${name} on "${target}", which is OUTSIDE ${this.allowedWritePrefix}. ` +
+							`You are the HARNESS editor, NOT the worker solving the task — do NOT edit repository source files. ` +
+							`Only create or edit harness files inside ${this.allowedWritePrefix} (e.g. APPEND_SYSTEM.md, TOOL_GUIDANCE.md, GUARDRAILS.md, skills/<name>/SKILL.md) to prevent the errors visible in context/rollouts/ and context/deliverables/.`,
+					};
+				}
+			}
+		}
+		if (!this.hasWritten && looksLikeHarnessWrite(name, args, this.writeTools, this.allowedWritePrefix ?? undefined)) this.hasWritten = true;
 
 		const sig = stableKey(name, args);
 		this.window.push(sig);

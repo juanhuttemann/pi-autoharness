@@ -159,8 +159,18 @@ export function standaloneScripts(tree: Tree): string[] {
 export function validate(tree: Tree, o: ValidateOpts): string[] {
 	const errs: string[] = [];
 	for (const rel of Object.keys(tree)) {
-		if (!SURFACE.some((r) => r.test(rel)))
-			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, GUARDRAILS.md, TOOL_GUIDANCE.md, MEMORY.md, skills/<name>/..., scripts/<file>, sub_agents/<name>/AGENT.md, prompts/<name>.md, settings.overlay.json, extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
+		if (!SURFACE.some((r) => r.test(rel))) {
+			const km = /^(skills|sub_agents|prompts|extensions)\/([^/]+)/.exec(rel);
+			const rawName = km ? (km[1] === "prompts" ? km[2].replace(/\.md$/, "") : km[1] === "extensions" ? km[2].replace(/\.(?:ts|check\.json)$/, "") : km[2]) : "";
+			if (km && rawName && !/^[a-z0-9][a-z0-9-]*$/.test(rawName)) {
+				const suggested = rawName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "my-name";
+				errs.push(
+					`off-surface path: ${rel} — invalid ${km[1]} name "${rawName}" (must be lowercase kebab-case [a-z0-9-] with hyphens, not underscores or uppercase; rename to "${suggested}")`,
+				);
+			} else {
+				errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, GUARDRAILS.md, TOOL_GUIDANCE.md, MEMORY.md, skills/<kebab-name>/..., scripts/<file>, sub_agents/<kebab-name>/AGENT.md, prompts/<kebab-name>.md, settings.overlay.json, extensions/<kebab-name>.ts, extensions/<kebab-name>/*.ts, extensions/<kebab-name>.check.json)`);
+			}
+		}
 	}
 	const always = tree["APPEND_SYSTEM.md"] ?? "";
 	const alwaysOnTotal = ALWAYS_ON_FILES.reduce((sum, f) => sum + (tree[f] ?? "").length, 0);

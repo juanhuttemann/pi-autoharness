@@ -115,7 +115,7 @@ export function retrieveForPrompt(
 	const maxEntries = opts.maxEntries ?? 2;
 	const minLexical = opts.minLexicalScore ?? 1.8;
 	const minMatched = opts.minMatchedTokens ?? 2;
-	const minSimilarity = opts.minSimilarity ?? 0.08;
+	const minSimilarity = opts.minSimilarity ?? 0.12;
 	const maxChars = opts.maxChars ?? 4000;
 
 	const wsCtx = workspaceContextTokens(cwd);

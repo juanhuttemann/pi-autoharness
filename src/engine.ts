@@ -6,7 +6,7 @@ import { type AdaptiveDecision, decideAdaptiveBudget, DEFAULT_ADAPTIVE_POLICY, i
 import { configHash, makeEditorAgent, makeProbeAgent, type Route, routeModels, snapshot } from "./agentdir.ts";
 import type { Config, Paths } from "./config.ts";
 import { checkExtensions, extensionErrorsIn, type PiReference, REFERENCE_DOCS } from "./extcheck.ts";
-import { leakHits } from "./events.ts";
+import { formatRolloutForEditor, leakHits } from "./events.ts";
 import { Library, parseReflectEdits, provenance, type ReflectEditRow, retiredReason } from "./library.ts";
 import { type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
@@ -202,6 +202,8 @@ export const REFLECT_MAX_TOKENS = 2_000_000;
 /** Tries an editor gets to satisfy the validator. Code needs more rounds than prose. */
 const TRIES = 2;
 const TRIES_WITH_EXTENSIONS = 4;
+/** Raw tool-call markup leaked into text/thinking (e.g. Harmony or XML tool-call parser glitches). */
+const RAW_TOOL_LEAK = /<tool_call>|<function=|<\|channel\|>|<\|call\|>|<\/assistant\s+to=/i;
 
 /** The steps of one /learn, in order, for progress display. */
 export const STAGES = ["reference", "propose", "probe", "compose", "check", "reflect", "merge", "verify"] as const;
@@ -609,7 +611,7 @@ export class Job {
 			`- other skills already available: ${[...this.existingSkills].filter((s) => !skillNames(this.d.owned).includes(s)).sort().join(", ") || "none"}`,
 			`- the user's own APPEND_SYSTEM.md: ${existsSync(join(this.snap, "APPEND_SYSTEM.md")) ? "yes, copied here as APPEND_SYSTEM.md" : "none"}`,
 			"",
-			"The tools the agent actually had are visible in the rollouts' [ACTION] lines.",
+			"The tools the agent actually had are visible in the rollouts' [WORKER_ACTION] lines.",
 		];
 		writeText(join(ctx, "installed", "README.md"), `${lines.join("\n")}\n`);
 		if (existsSync(join(this.snap, "APPEND_SYSTEM.md"))) cpSync(join(this.snap, "APPEND_SYSTEM.md"), join(ctx, "installed", "APPEND_SYSTEM.md"));
@@ -715,6 +717,7 @@ export class Job {
 				? opts?.blindSelector
 					? {}
 					: {
+							allowedWritePrefix: "context/harness/",
 							commitNudge: {
 								afterCalls: 8,
 								afterMs: Math.max(45_000, Math.round(this.d.config.editorTimeoutSec * 250)),
@@ -770,6 +773,18 @@ export class Job {
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
 			const check = async () => {
 				if (opts?.blindSelector) return checkNotes?.(notesOf(notes), tree) ?? [];
+				const loopAbortedNow = loopInterventions.some((x) => x.startsWith("abort:"));
+				if (
+					treesEqual(tree, start) &&
+					!r.budgetExceeded &&
+					r.rc !== "timeout" &&
+					!loopAbortedNow &&
+					(!notes.trim() || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)))
+				) {
+					return [
+						"empty reply or malformed tool-call output — continue inspecting context/ and either edit context/harness/ or reply with a <notes>...</notes> block",
+					];
+				}
 				const e = [
 					...this.validateTree(tree, { allowWorkspaceFacts: opts?.allowWorkspaceFacts }),
 					...(await checkScripts(tree)),
@@ -829,11 +844,11 @@ export class Job {
 	private async baseContext(task: Task, ctx: string, refs: string[], lib: Library | null): Promise<void> {
 		mkdirp(ctx);
 		writeText(join(ctx, "task.md"), task.prompt);
-		if (task.original) writeText(join(ctx, "rollouts", "original-session.md"), task.original);
+		if (task.original) writeText(join(ctx, "rollouts", "original-session.md"), formatRolloutForEditor(task.original, "original-session"));
 		await task.sourceForEditors(join(ctx, "source"));
 		for (const lab of refs) {
 			const v = this.view(task, lab);
-			writeText(join(ctx, "rollouts", `${lab}.md`), v.trajectory);
+			writeText(join(ctx, "rollouts", `${lab}.md`), formatRolloutForEditor(v.trajectory, lab));
 			writeText(join(ctx, "deliverables", `${lab}.diff`), v.deliverable);
 		}
 		// A task never sees its own entry (from an earlier /learn of the same session).
@@ -858,7 +873,7 @@ export class Job {
 		for (const [idx, lab] of labels.entries()) {
 			const v = this.view(task, lab);
 			const suf = idx === 0 ? "" : `_${idx + 1}`;
-			writeText(join(pd, `rollout${suf}.md`), v.trajectory);
+			writeText(join(pd, `rollout${suf}.md`), formatRolloutForEditor(v.trajectory, lab));
 			writeText(join(pd, `deliverable${suf}.diff`), v.deliverable);
 		}
 	}
@@ -968,7 +983,7 @@ export class Job {
 				const v = this.view(task, rd.checkpoint.label);
 				writeTree(rd.checkpoint.harness, join(cp, "harness"));
 				writeText(join(cp, "notes.md"), rd.checkpoint.notes);
-				writeText(join(cp, "rollout.md"), v.trajectory);
+				writeText(join(cp, "rollout.md"), formatRolloutForEditor(v.trajectory, rd.checkpoint.label));
 				writeText(join(cp, "deliverable.diff"), v.deliverable);
 			}
 		}
@@ -1910,9 +1925,9 @@ export class Job {
 			const ws = join(wd, "ws");
 			const rec = join(ws, "context", "record");
 			writeText(join(rec, "task.md"), task.prompt);
-			if (task.original) writeText(join(rec, "reference", "original-session.md"), task.original);
+			if (task.original) writeText(join(rec, "reference", "original-session.md"), formatRolloutForEditor(task.original, "original-session"));
 			const ref = this.view(task, primaryRefLabel);
-			writeText(join(rec, "reference", `${primaryRefLabel}.rollout.md`), ref.trajectory);
+			writeText(join(rec, "reference", `${primaryRefLabel}.rollout.md`), formatRolloutForEditor(ref.trajectory, primaryRefLabel));
 			writeText(join(rec, "reference", `${primaryRefLabel}.deliverable.diff`), ref.deliverable);
 			for (const c of cands) {
 				const labels = c.probeLabels?.length ? c.probeLabels : [c.probe];
@@ -1927,14 +1942,14 @@ export class Job {
 				const v = this.view(task, cp.label);
 				writeTree(cp.harness, join(cpd, "harness"));
 				writeText(join(cpd, "diff.patch"), treeDiff(H, cp.harness) || "(no change)");
-				writeText(join(cpd, "rollout.md"), v.trajectory);
+				writeText(join(cpd, "rollout.md"), formatRolloutForEditor(v.trajectory, cp.label));
 				writeText(join(cpd, "deliverable.diff"), v.deliverable);
 			}
 			writeText(join(rec, "compose", "compose1.notes.md"), composeNotes);
 			const fin = this.view(task, finalLabel);
 			writeTree(adopted, join(rec, "adopted", "harness"));
 			writeText(join(rec, "adopted", "diff.patch"), treeDiff(H, adopted) || "(no change: the starting harness was kept)");
-			writeText(join(rec, "adopted", "rollout.md"), fin.trajectory);
+			writeText(join(rec, "adopted", "rollout.md"), formatRolloutForEditor(fin.trajectory, finalLabel));
 			writeText(join(rec, "adopted", "deliverable.diff"), fin.deliverable);
 			writeText(join(ws, "context", "library", "INDEX.md"), lib ? lib.indexText([task.id]) : "# Library index\n\n(empty)\n");
 			const libEditsMd = lib ? lib.editsText([task.id]) : "";
@@ -1992,8 +2007,14 @@ export class Job {
 			const f = join(ws, "EXPERIENCE.md");
 			let experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
 			let edits = parseReflectEdits(r.final);
-			if (experience === null && edits.length === 0 && /<tool_call>|<function=/i.test(r.final)) {
-				this.d.log(`[${task.id}] reflector emitted raw <tool_call> text; retrying once`);
+			if (
+				experience === null &&
+				edits.length === 0 &&
+				!r.budgetExceeded &&
+				r.rc !== "timeout" &&
+				(RAW_TOOL_LEAK.test(r.final) || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)) || !r.final.trim())
+			) {
+				this.d.log(`[${task.id}] reflector emitted empty reply or raw tool-call text; retrying once`);
 				const r2 = await runReflectPi("events_retry.jsonl");
 				r = { ...r2, cost: r.cost + r2.cost, totalTokens: r.totalTokens + r2.totalTokens };
 				experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
