@@ -28,6 +28,22 @@ On future prompts, `pi-autotune` checks your library automatically before Pi sta
 
 You do not need to run `/reload`. Replays require `bubblewrap` sandboxing on Linux by default so replayed prompts cannot touch your real project files (see Safety and Isolation below).
 
+### Worker vs. Improver Models
+
+Following Harness², `pi-autotune` separates the **worker** (the frozen model that solves your tasks) from the **improver** (the model that reads trajectories and diffs, proposes and composes harness edits, chooses among deliverables blindly, and updates the Experience Library). Both setups work:
+
+- **Same model for both (`worker == improver`):** Works well when your daily model is strong at careful code review and diff auditing (Harness² demonstrates self-improvement with no stronger-editor requirement).
+- **Split worker + improver:** Often the best cost/quality trade-off when you code with a fast, inexpensive, or local model — keep that fast model as `worker`, and pick a sharper reasoning model as `improver` so rollout audits, blind deliverable selection, and reflection stay thorough while everyday work stays fast and cheap.
+
+Switch either model anytime with `/learn model`, or set them in `~/.pi/agent/pi-autotune/config.json`:
+
+```json
+{
+  "worker": "openrouter/openai/gpt-oss-120b",
+  "improver": "openrouter/openai/gpt-5.4-mini"
+}
+```
+
 ## Housekeeping
 
 | Command | What it does |
