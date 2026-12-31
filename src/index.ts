@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { configHash } from "./agentdir.ts";
 import { type Args, parseArgs, USAGE } from "./args.ts";
 import { type Config, loadConfig, loadInstalled, paths, saveConfig } from "./config.ts";
-import { Job, STAGES, type TaskSummary } from "./engine.ts";
+import { EDITOR_MAX_TOKENS, Job, REFLECT_MAX_TOKENS, SCOPES, STAGES, type TaskSummary } from "./engine.ts";
 import { activeOverlay, commitLibrary, lastLibraryBackup, undo, undoLibrary } from "./install.ts";
 import { familiarModels, resolveModelId, searchModels, validateModelChoice } from "./pick.ts";
 import { type PickerState, rankModels, renderPicker, stepPickerInput } from "./picker.ts";
@@ -12,6 +12,7 @@ import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
 import { Limiter, looksLocal } from "./proxy.ts";
 import { applyPromptInjection, type PromptInjection, retrieveForPrompt } from "./retrieve.ts";
+import { sandboxProblem } from "./sandbox.ts";
 import { captureStart, loadSnap, reconstructStart } from "./snapshot.ts";
 import { learnTask, loadFolderTasks, readSession, type Task } from "./tasks.ts";
 import { type Tree } from "./tree.ts";
@@ -28,12 +29,21 @@ export default function (pi: ExtensionAPI) {
 	let starting = false;
 	let snapping: Promise<unknown> | undefined;
 	let activeInjection: PromptInjection | null = null;
+	let pendingLiveTurn: {
+		entries: string[];
+		skillPathsByEntry: Map<string, string[]>;
+		sessionId?: string;
+		toolCalls: number;
+		toolErrors: number;
+		readPaths: string[];
+	} | null = null;
 	const prog: Progress = { task: "", taskNo: 0, tasks: 0, steps: [], stage: "", detail: "", started: 0, stageStarted: 0, state: "running" };
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
 	pi.on("session_start", (_e, ctx) => {
 		ui = ctx;
 		activeInjection = null;
+		pendingLiveTurn = null;
 		try {
 			ctx.ui.setStatus("autotune-lib", undefined);
 		} catch {
@@ -89,17 +99,65 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (activeInjection && activeInjection.entries.length > 0) {
 			applyPromptInjection(event.systemPromptOptions, activeInjection);
+			const skillPathsByEntry = new Map<string, string[]>();
+			for (const e of activeInjection.entries) {
+				const prefix = join(lib.dir, e, "harness");
+				skillPathsByEntry.set(
+					e,
+					activeInjection.skills.map((s) => s.filePath).filter((fp) => fp.startsWith(prefix)),
+				);
+			}
+			pendingLiveTurn = {
+				entries: [...activeInjection.entries],
+				skillPathsByEntry,
+				sessionId: ctx.sessionManager.getSessionId() || undefined,
+				toolCalls: 0,
+				toolErrors: 0,
+				readPaths: [],
+			};
 			try {
 				ctx.ui.setStatus("autotune-lib", `library: ${activeInjection.entries.join(", ")}`);
 			} catch {
 				/* ignore */
 			}
 		} else {
+			pendingLiveTurn = null;
 			try {
 				ctx.ui.setStatus("autotune-lib", undefined);
 			} catch {
 				/* ignore */
 			}
+		}
+	});
+	pi.on("agent_end", (event) => {
+		if (!pendingLiveTurn) return;
+		const stats = summarizeLiveMessages(event.messages as Array<Record<string, unknown>>);
+		pendingLiveTurn.toolCalls = stats.toolCalls;
+		pendingLiveTurn.toolErrors = stats.toolErrors;
+		pendingLiveTurn.readPaths = stats.readPaths;
+	});
+	pi.on("agent_settled", (event) => {
+		if (!pendingLiveTurn) return;
+		const turn = pendingLiveTurn;
+		pendingLiveTurn = null;
+		try {
+			const lib = new Library(join(paths(getAgentDir()).state, "library"));
+			const at = new Date().toISOString();
+			for (const entry of turn.entries) {
+				const pathsForEntry = turn.skillPathsByEntry.get(entry) ?? [];
+				const skillRead = pathsForEntry.some((sp) => turn.readPaths.some((rp) => rp === sp || rp.endsWith(sp.slice(-40))));
+				lib.recordLiveUse(entry, {
+					at,
+					sessionId: turn.sessionId,
+					toolCalls: turn.toolCalls,
+					toolErrors: turn.toolErrors,
+					aborted: Boolean(event.aborted),
+					skillRead,
+				});
+			}
+			lib.writeIndex();
+		} catch {
+			/* never disrupt the user's session */
 		}
 	});
 
@@ -252,12 +310,16 @@ export default function (pi: ExtensionAPI) {
 					);
 				}
 				const preview = lib.upkeep({ dryRun: true });
+				const liveFlags = lib.flaggedLiveEntries();
 				const header = `Experience Library: ${active.length} active${archived.length ? `, ${archived.length} archived` : ""}`;
+				const flagHint = liveFlags.length
+					? `\nFlagged from everyday use:\n${liveFlags.map((f) => `- ${f.entry}: ${f.reason} — consider "/learn library retire ${f.entry}"`).join("\n")}`
+					: "";
 				const hint =
 					preview.pruned.length || preview.consolidated.length
 						? `\nUpkeep available: ${preview.pruned.length} prunable, ${preview.consolidated.length} overlapping — run "/learn library prune".`
 						: "";
-				return void ctx.ui.notify(`${header}\n\n${lib.indexText().trim()}${hint}`, "info");
+				return void ctx.ui.notify(`${header}\n\n${lib.indexText().trim()}${flagHint}${hint}`, "info");
 			}
 			if (args.sub === "model") {
 				const config = loadConfig(p);
@@ -293,7 +355,7 @@ export default function (pi: ExtensionAPI) {
 					else {
 						const file = ctx.sessionManager.getSessionFile();
 						if (!file) return void ctx.ui.notify("This session isn't saved (--no-session), so there is nothing to learn from.", "warning");
-						const rec = readSession(file);
+						const rec = readSession(file, { leafId: ctx.sessionManager.getLeafId?.() });
 						if (!rec.prompts.length) return void ctx.ui.notify("Nothing to learn yet: give pi a task first, then /learn.", "info");
 						const snap = loadSnap(p.work, rec.id) ?? (await reconstructStart(p.work, rec.id, rec.cwd, rec.started, rec.edits, rec.writes));
 						notes = snap.notes;
@@ -326,23 +388,42 @@ export default function (pi: ExtensionAPI) {
 					...(args.k !== undefined ? { recursionK: args.k } : {}),
 					...(args.mode !== undefined ? { recursionMode: args.mode } : {}),
 					...(args.probes !== undefined ? { probes: args.probes } : {}),
+					...(args.allowUnsandboxed ? { allowUnsandboxed: true } : {}),
 				};
+				const sbxProb = effectiveConfig.sandbox === false ? "disabled in config.json" : await sandboxProblem();
+				const isSandboxed = effectiveConfig.sandbox !== false && !sbxProb;
+				if (!isSandboxed && effectiveConfig.sandbox !== false && !effectiveConfig.allowUnsandboxed) {
+					return void ctx.ui.notify(
+						[
+							`Refusing to run /learn without a sandbox (${sbxProb}).`,
+							"Prompts are replayed verbatim (including absolute file paths), so without bubblewrap a replay can overwrite real files outside the scratch copy.",
+							'On Linux, install bubblewrap. To opt in anyway, run "/learn --allow-unsandboxed" or set "allowUnsandboxed": true in ' + join(p.state, "config.json") + ".",
+						].join("\n"),
+						"warning",
+					);
+				}
 				const k = effectiveConfig.recursionK ?? 1;
 				const probes = effectiveConfig.probes ?? 1;
-				// Learning: per task (1 + up to 3 candidates + check) × probes × k.
 				const libEntries = new Library(join(p.state, "library")).entries().length;
-				const learnRuns = tasks.length * 5 * probes * k;
-				const workerRuns = learnRuns + verifyTasks.length * (runs * 2 + (libEntries ? 9 + runs * 2 : 0));
+				const est = estimateLearnWork(tasks.length, effectiveConfig, verifyTasks.length, runs, libEntries);
+				const sandboxLine = isSandboxed
+					? "Sandbox: bubblewrap (writes outside scratch discarded)."
+					: `WARNING: running UNSANDBOXED (${sbxProb}) — replayed prompts naming real paths may touch project files.`;
+				const capLabel = effectiveConfig.learnMaxTokens
+					? `${(effectiveConfig.learnMaxTokens / 1_000_000).toFixed(1)}M token job cap`
+					: `up to ~${(est.improverTokenCap / 1_000_000).toFixed(1)}M improver tokens cap`;
 				const jobId = `job-${stamp()}`;
 				const abort = new AbortController();
-				// A held-out check with a populated library is expensive (two improvement passes plus
-				// 2 × runs per task, on the worker model). Say so, once, before spending.
-				if (verifyTasks.length && !args.yes) {
+				if (!args.yes) {
 					const ok = await ctx.ui.confirm(
-						"Run the held-out check?",
+						verifyTasks.length ? "Run /learn with held-out check?" : "Start /learn in the background?",
 						[
-							`Up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify${libEntries ? `, including the library ablation` : ""}).`,
-							"That is real model time on your worker. /learn ... --yes skips this question.",
+							verifyTasks.length
+								? `Worker (${workerModel}): up to ${est.workerRuns} runs (${est.learnWorkerRuns} to learn, ${est.workerRuns - est.learnWorkerRuns} to verify${libEntries ? ", including library ablation" : ""}).`
+								: `Worker (${workerModel}): up to ${est.workerRuns} runs (k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""}.`,
+							`Improver (${improver}): up to ${est.improverSessions} sessions (${capLabel}).`,
+							sandboxLine,
+							"/learn ... --yes skips this confirmation.",
 						].join("\n"),
 					);
 					if (!ok) return;
@@ -351,14 +432,15 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(
 					[
 						verifyTasks.length
-							? `Learning in the background: up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify), studied by ${improver}.`
-							: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""}, studied by ${improver}.`,
+							? `Learning in the background: up to ${est.workerRuns} worker runs (${workerModel}; ${est.learnWorkerRuns} to learn, ${est.workerRuns - est.learnWorkerRuns} to verify) + up to ${est.improverSessions} improver sessions (${improver}, ${capLabel}).`
+							: `Learning in the background: up to ${est.workerRuns} worker runs (${workerModel}; k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""} + up to ${est.improverSessions} improver sessions (${improver}, ${capLabel}).`,
+						sandboxLine,
 						`Requests at once: ${Object.entries(config.concurrency).map(([k, v]) => `${k} ${v}`).join(", ")} (change in ${join(p.state, "config.json")}).`,
-						"Keep working. Nothing in your pi changes until you say yes at the end.",
+						"Keep working. Nothing in your Experience Library changes until you say yes at the end.",
 						'To cancel: "/learn stop"',
 						...notes.map((n) => `Note: ${n}`),
 					].join("\n"),
-					"info",
+					isSandboxed ? "info" : "warning",
 				);
 				const frozen = Object.fromEntries(verifyTasks.map((t) => [t.id, t.fingerprint()]));
 				void runJob({ jobId, p, config: effectiveConfig, worker: workerModel, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
@@ -473,11 +555,17 @@ export default function (pi: ExtensionAPI) {
 			show();
 			await job.init();
 
-			// Stage library updates so nothing in ~/.pi/agent/pi-autotune/library changes until confirmed.
+			// Stage library updates alongside a read-only base snapshot so commitLibrary merges
+			// only this job's changes without undoing mid-job retirements or concurrent additions.
 			const liveLibDir = join(o.p.state, "library");
+			const baseLibDir = join(job.dir, "library_base");
 			const stagingLibDir = join(job.dir, "library_staging");
+			rmrf(baseLibDir);
 			rmrf(stagingLibDir);
-			if (existsSync(liveLibDir)) cpSync(liveLibDir, stagingLibDir, { recursive: true });
+			if (existsSync(liveLibDir)) {
+				cpSync(liveLibDir, baseLibDir, { recursive: true });
+				cpSync(liveLibDir, stagingLibDir, { recursive: true });
+			}
 			const stagingLib = new Library(stagingLibDir);
 
 			const summaries: TaskSummary[] = [];
@@ -528,11 +616,12 @@ export default function (pi: ExtensionAPI) {
 			].filter(Boolean);
 			const yes = await ui?.ui.confirm(
 				"Save these lessons to your Experience Library?",
-				`${summaryParts.join(", ")}. Matching prompts will load them automatically.\nA backup is kept: "/learn undo" restores it.`,
+				`${summaryParts.join(", ")}. Matching prompts will load them automatically.\nFull report & staged text: ${reportPath}\nA backup is kept: "/learn undo" restores it.`,
 			);
 			if (yes) {
-				commitLibrary(o.p, stagingLibDir, o.jobId);
-				say("Saved to your Experience Library. Matching prompts will load these lessons automatically. /learn undo reverts.");
+				const committed = commitLibrary(o.p, stagingLibDir, o.jobId, { baseDir: baseLibDir });
+				const warnNote = committed.warnings?.length ? `\nNote: ${committed.warnings.join("; ")}.` : "";
+				say(`Saved to your Experience Library. Matching prompts will load these lessons automatically. /learn undo reverts.${warnNote}`);
 			} else say("Not saved. The report stays in the transcript.");
 		} catch (e) {
 			say(o.abort.signal.aborted ? "/learn stopped. Nothing was changed." : `/learn failed: ${(e as Error).message}`, o.abort.signal.aborted ? "info" : "error");
@@ -598,20 +687,25 @@ function buildReport(
 
 	const previewEntries = [...new Set([...addedEntries, ...revisedEntries])].filter((e) => lib.entries().includes(e));
 	if (previewEntries.length) {
-		out.push("## Proposed library entries", "");
+		out.push("## Proposed library entries (full staged content)", "");
 		for (const e of previewEntries) {
 			const h = lib.harness(e);
 			const files = Object.keys(h).sort();
+			const entryDir = join(lib.dir, e);
 			out.push(`### \`${e}\` (${lib.stats(e).domain})`, "");
 			if (files.length) {
 				out.push(`Components: ${files.map((f) => `\`${f}\``).join(", ")}`, "");
 				for (const f of files) {
 					const body = h[f].trim();
 					if (!body) continue;
-					out.push(`<details><summary><code>${f}</code></summary>`, "", "```", body.slice(0, 800), "```", "</details>", "");
+					const fence = fenceFor(body);
+					const stagedFile = join(entryDir, "harness", f);
+					out.push(`<details><summary><code>${f}</code> (${body.length} chars · <code>${stagedFile}</code>)</summary>`, "", fence, body, fence, "</details>", "");
 				}
 			}
-			out.push("```markdown", lib.experience(e).trim().slice(0, 4000), "```", "");
+			const expBody = lib.experience(e).trim();
+			const expFence = fenceFor(expBody);
+			out.push(`<details><summary><code>EXPERIENCE.md</code> (${expBody.length} chars · <code>${join(entryDir, "EXPERIENCE.md")}</code>)</summary>`, "", `${expFence}markdown`, expBody, expFence, "</details>", "");
 		}
 	} else if (retiredEntries.length) {
 		out.push("## Proposed retirements", "", ...retiredEntries.map((e) => `- \`${e}\` -> \`_archive/\``), "");
@@ -630,11 +724,75 @@ function buildReport(
 	out.push(
 		"## Cost and safety",
 		"",
-		`- Improver cost: $${job.editorCost.toFixed(4)}; worker cost: $${job.workerCost.toFixed(4)} (local models report $0).`,
+		`- Sandbox: ${job.sandboxed ? "bubblewrap (writes outside scratch discarded)" : `**UNSANDBOXED** (${job.sandboxStatus}) — replayed prompts could touch files outside scratch`}.`,
+		`- Improver: $${job.editorCost.toFixed(4)} (${(job.editorTokens / 1_000_000).toFixed(2)}M tokens); worker: $${job.workerCost.toFixed(4)} (${(job.workerTokens / 1_000_000).toFixed(2)}M tokens) (local models report $0).`,
 		`- Your real pi config during the job: ${changed.length ? `changed outside this tool: ${changed.join(", ")} (e.g. by your own pi session)` : "unchanged"}.`,
 		`- Records: \`${job.dir}\``,
 	);
 	return `${out.join("\n")}\n`;
+}
+
+/** Choose a markdown code fence longer than any backtick run inside `text` so previews never break. */
+export function fenceFor(text: string): string {
+	let max = 2;
+	for (const m of text.matchAll(/`+/g)) if (m[0].length > max) max = m[0].length;
+	return "`".repeat(max + 1);
+}
+
+/** Estimate upper-bound worker runs, improver sessions, and improver token caps for a /learn job. */
+export function estimateLearnWork(
+	taskCount: number,
+	config: Config,
+	verifyTaskCount: number,
+	verifyRuns: number,
+	libEntries: number,
+): { learnWorkerRuns: number; workerRuns: number; improverSessions: number; improverTokenCap: number } {
+	const k = Math.max(1, config.recursionK ?? 1);
+	const probes = Math.max(1, config.probes ?? 1);
+	const mode = config.recursionMode ?? "parallel";
+	const scopes = SCOPES.length + (config.enableExtensions ? 1 : 0);
+	const perTaskWorker =
+		k === 1
+			? (1 + scopes + 1) * probes
+			: mode === "parallel"
+				? Math.max(probes, k) + scopes * k * probes + k * probes
+				: probes + k * (scopes * probes + 1);
+	const hasSelector = k > 1 || (config.finalSelectAtK1 ?? "novel") !== "off";
+	const perTaskEditors = scopes * k + k + (hasSelector ? 1 : 0);
+	const perTaskImprover = perTaskEditors + 1; // + reflect
+	const editorCap = config.editorMaxTokens ?? EDITOR_MAX_TOKENS;
+	const reflectCap = config.reflectMaxTokens ?? REFLECT_MAX_TOKENS;
+	const perTaskTokenCap = perTaskEditors * editorCap + reflectCap;
+
+	const learnWorkerRuns = taskCount * perTaskWorker;
+	const verifyWorkerRuns = verifyTaskCount * (verifyRuns * 2 + (libEntries ? perTaskWorker * 2 + verifyRuns * 2 : 0));
+	const verifyImprover = verifyTaskCount * (libEntries ? perTaskEditors * 2 : 0);
+	const improverSessions = taskCount * perTaskImprover + verifyImprover;
+	const improverTokenCap = taskCount * perTaskTokenCap + verifyImprover * editorCap;
+	return { learnWorkerRuns, workerRuns: learnWorkerRuns + verifyWorkerRuns, improverSessions, improverTokenCap };
+}
+
+/** Extract observable tool call counts, tool errors, and read paths from a live Pi turn's messages. */
+export function summarizeLiveMessages(messages: Array<Record<string, unknown>>): {
+	toolCalls: number;
+	toolErrors: number;
+	readPaths: string[];
+} {
+	let toolCalls = 0;
+	let toolErrors = 0;
+	const readPaths: string[] = [];
+	for (const m of messages ?? []) {
+		if (m?.role === "assistant" && Array.isArray(m.content)) {
+			for (const b of m.content as Array<{ type?: string; name?: string; arguments?: Record<string, unknown> }>) {
+				if (b?.type !== "toolCall") continue;
+				toolCalls++;
+				if (b.name === "read" && typeof b.arguments?.path === "string") readPaths.push(b.arguments.path);
+			}
+		} else if (m?.role === "toolResult" && m.isError) {
+			toolErrors++;
+		}
+	}
+	return { toolCalls, toolErrors, readPaths };
 }
 
 /** Not a model id (it has a space): "improve whichever model the session used". */

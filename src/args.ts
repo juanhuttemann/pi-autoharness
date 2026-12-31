@@ -1,4 +1,6 @@
 export const USAGE = `/learn                  learn reusable lessons from this session into your library (asks before saving)
+/learn --allow-unsandboxed  opt in to running without bubblewrap sandboxing (replayed prompts may touch real files)
+/learn --yes            skip the upfront run-cost confirmation
 /learn model            change the worker or improver model
 /learn library          inspect your Experience Library (also: prune, retire <entry>)
 /learn undo             restore your library (or last applied Pi config) from backup
@@ -14,8 +16,10 @@ export interface Args {
 	k?: number;
 	mode?: "parallel" | "sequential";
 	probes?: number;
-	/** Skip the "this is a lot of runs" confirmation; --yes is for scripts and the truly determined. */
+	/** Skip the upfront run-cost confirmation; --yes is for scripts and the truly determined. */
 	yes?: boolean;
+	/** Explicitly opt in to running without a sandbox when bubblewrap is unavailable. */
+	allowUnsandboxed?: boolean;
 }
 
 export function parseArgs(raw: string): Args {
@@ -69,6 +73,7 @@ export function parseArgs(raw: string): Args {
 			if (!Number.isInteger(n) || n < 1) throw new Error(`--probes needs an integer >= 1\n\n${USAGE}`);
 			a.probes = n;
 		} else if (t === "--yes") a.yes = true;
+		else if (t === "--allow-unsandboxed") a.allowUnsandboxed = true;
 		else if (t.startsWith("--")) throw new Error(`unknown option ${t}\n\n${USAGE}`);
 		else a.folders.push(t);
 	}

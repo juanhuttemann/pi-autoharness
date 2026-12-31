@@ -1,4 +1,4 @@
-import { constants, copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { mkdirp, readJson, rmrf, runProc, writeJson } from "./util.ts";
@@ -97,9 +97,29 @@ export async function captureStart(work: string, sessionId: string, cwd: string,
 		meta.root = g.root;
 		meta.head = g.head;
 		meta.sub = relative(g.root, cwd);
-		const diff = await runProc("git", ["-C", g.root, "diff", "--binary", "HEAD"], { timeoutMs: 60_000 });
-		writeFileSync(join(d, "uncommitted.patch"), diff.stdout);
-		const un = await runProc("git", ["-C", g.root, "ls-files", "--others", "--exclude-standard", "-z"], { timeoutMs: 60_000 });
+		const patchPath = join(d, "uncommitted.patch");
+		const patchOut = createWriteStream(patchPath);
+		let patchBytes = 0;
+		let patchTooLarge = false;
+		const diff = await runProc(
+			"git",
+			["-c", "diff.external=", "-c", "color.ui=never", "-C", g.root, "diff", "--no-ext-diff", "--no-color", "--binary", "HEAD"],
+			{
+				timeoutMs: 60_000,
+				maxCapture: 0,
+				stdoutFile: (chunk) => {
+					patchBytes += chunk.length;
+					if (patchBytes <= MAX_BYTES) patchOut.write(chunk);
+					else patchTooLarge = true;
+				},
+			},
+		);
+		await new Promise<void>((resolve) => patchOut.end(resolve));
+		if (diff.code !== 0 || patchTooLarge) {
+			rmrf(d);
+			return null;
+		}
+		const un = await runProc("git", ["-c", "core.quotepath=false", "-C", g.root, "ls-files", "--others", "--exclude-standard", "-z"], { timeoutMs: 60_000 });
 		let bytes = 0;
 		for (const rel of un.stdout.split("\0").filter(Boolean)) {
 			if (HEAVY.test(rel)) continue;

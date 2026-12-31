@@ -36,12 +36,33 @@ export interface Use {
 	kept: boolean;
 }
 
+/** Observable behavioral telemetry from injecting an entry during an everyday live Pi turn (no synthetic score). */
+export interface LiveUse {
+	at: string;
+	sessionId?: string;
+	toolCalls: number;
+	toolErrors: number;
+	aborted: boolean;
+	/** Whether the assistant read a skill belonging to this entry during the turn. */
+	skillRead: boolean;
+}
+
+export interface LiveFlag {
+	entry: string;
+	total: number;
+	aborted: number;
+	erroredRuns: number;
+	totalToolErrors: number;
+	reason: string;
+}
+
 export interface EntryStats {
 	domain: string;
 	created: string;
 	job: string;
 	task: string;
 	uses: Use[];
+	liveUses?: LiveUse[];
 	revisions: Array<{ job: string; task: string; at: string; summary: string }>;
 	status: "active" | "retired";
 	retiredReason?: string;
@@ -76,8 +97,10 @@ export interface ExportOpts {
 export interface RetrievedEntry {
 	entry: string;
 	score: number;
-	/** Raw TF-IDF lexical overlap before behavioral track-record adjustments. */
+	/** Query-length-normalized TF-IDF lexical relevance before behavioral track-record adjustments. */
 	lexical: number;
+	/** TF-IDF cosine similarity in [0, 1], invariant to prompt and entry length. */
+	similarity: number;
 	/** Count of distinct query tokens matched in this entry. */
 	matchedTokens: number;
 }
@@ -102,6 +125,23 @@ const STOP_WORDS = new Set([
 	"all", "any", "each", "also", "more", "than", "then", "them", "they", "their", "there",
 	"here", "where", "which", "should", "would", "could", "about", "after", "before", "under",
 	"file", "files", "code", "task", "tasks", "work", "make", "need", "needs", "keep", "run",
+	// Generic reflection / engineering boilerplate that causes false positives across unrelated domains.
+	"situation", "domain", "lesson", "lessons", "evidence", "rollout", "rollouts", "unsupported",
+	"harness", "candidate", "candidates", "probe", "probes", "verify", "verified", "check", "checks",
+	"test", "tests", "testing", "error", "errors", "fail", "fails", "failed", "failure",
+	"fix", "fixed", "bug", "bugs", "issue", "issues", "handle", "handling", "edge", "case", "cases",
+	"input", "output", "return", "returns", "value", "values", "state", "data", "line", "lines",
+	"change", "changes", "changed", "update", "updated", "ensure", "always", "never", "without",
+	"instead", "first", "last", "next", "same", "other", "current", "existing", "missing", "empty",
+	"valid", "invalid", "expected", "actual", "correct", "wrong", "still", "just", "even", "onto",
+	"over", "between", "through", "used", "makes", "made", "write", "read", "runs", "running",
+	"call", "calls", "called", "step", "steps", "turn", "turns", "tool", "tools", "path", "paths",
+	"name", "names", "type", "types", "string", "number", "list", "item", "items", "field", "fields",
+	"entry", "entries", "section", "block", "script", "scripts", "skill", "skills", "rule", "rules",
+	"prompt", "prompts", "session", "workspace", "repo", "project", "folder", "directory",
+	"command", "commands", "flag", "flags", "option", "options", "config", "default",
+	"result", "results", "status", "message", "messages", "report", "log", "logs", "print", "show",
+	"pass", "passing", "passed", "crash", "crashes", "broken", "working", "works",
 ]);
 
 function normalizeToken(w: string): string {
@@ -321,6 +361,7 @@ export class Library {
 			job: s.job ?? "",
 			task: s.task ?? e,
 			uses: s.uses ?? [],
+			liveUses: s.liveUses ?? [],
 			revisions: s.revisions ?? [],
 			status: s.status ?? "active",
 			retiredReason: s.retiredReason,
@@ -346,6 +387,7 @@ export class Library {
 			job,
 			task,
 			uses: prior?.uses ?? [],
+			liveUses: prior?.liveUses ?? [],
 			revisions: [...(prior?.revisions ?? []), ...(prior ? [{ job, task, at: new Date().toISOString(), summary: "re-learned from the same task" }] : [])],
 			status: "active",
 		});
@@ -356,6 +398,35 @@ export class Library {
 		const s = this.stats(e);
 		s.uses.push(use);
 		this.saveStats(e, s);
+	}
+
+	/** Record observable behavioral telemetry from an everyday live Pi turn where `e` was injected. */
+	recordLiveUse(e: string, use: LiveUse): void {
+		if (!existsSync(join(this.dir, e, "EXPERIENCE.md"))) return;
+		const s = this.stats(e);
+		if (s.status !== "active") return;
+		s.liveUses = [...(s.liveUses ?? []), use].slice(-50);
+		this.saveStats(e, s);
+	}
+
+	/** Active entries whose everyday live runs repeatedly coincided with user aborts or tool errors. */
+	flaggedLiveEntries(minUses = 3): LiveFlag[] {
+		const out: LiveFlag[] = [];
+		for (const e of this.entries()) {
+			const live = this.stats(e).liveUses ?? [];
+			if (live.length < minUses) continue;
+			const total = live.length;
+			const aborted = live.filter((u) => u.aborted).length;
+			const erroredRuns = live.filter((u) => u.toolErrors > 0).length;
+			const totalToolErrors = live.reduce((acc, u) => acc + u.toolErrors, 0);
+			const reasons: string[] = [];
+			if (aborted >= 2 && aborted / total >= 0.5) reasons.push(`aborted in ${aborted}/${total} live runs`);
+			if (erroredRuns / total >= 0.67 && totalToolErrors >= 4) reasons.push(`tool errors in ${erroredRuns}/${total} live runs (${totalToolErrors} errors)`);
+			if (reasons.length) {
+				out.push({ entry: e, total, aborted, erroredRuns, totalToolErrors, reason: reasons.join("; ") });
+			}
+		}
+		return out;
 	}
 
 	/** Replace an entry's EXPERIENCE.md with the reflector's revision; the old one is kept. */
@@ -398,14 +469,22 @@ export class Library {
 				"",
 			);
 		}
+		const flagged = new Map(this.flaggedLiveEntries().map((f) => [f.entry, f]));
 		for (const d of domains) {
 			out.push(`## ${d}`, "");
 			for (const { e, s } of rows.filter((r) => r.s.domain === d)) {
 				const reused = s.uses.length;
 				const kept = s.uses.filter((u) => u.kept).length;
 				const hist = reused ? `reused ${reused}×, kept after probing ${kept}×` : "not reused yet";
+				const live = s.liveUses ?? [];
+				const liveErrors = live.reduce((acc, u) => acc + u.toolErrors, 0);
+				const liveAborts = live.filter((u) => u.aborted).length;
+				const liveNote = live.length
+					? `; live ${live.length}×${liveAborts ? `, ${liveAborts} aborted` : ""}${liveErrors ? `, ${liveErrors} tool error${liveErrors === 1 ? "" : "s"}` : ""}`
+					: "";
+				const flagNote = flagged.has(e) ? `; flagged: ${flagged.get(e)!.reason}` : "";
 				const mountTag = mounted && mounted.size < rows.length ? (mounted.has(e) ? "mounted; " : "index-only; ") : "";
-				out.push(`- \`${e}/\`: ${cueOf(this.experience(e))}  _(${mountTag}${hist}${s.revisions.length ? `; revised ${s.revisions.length}×` : ""})_`);
+				out.push(`- \`${e}/\`: ${cueOf(this.experience(e))}  _(${mountTag}${hist}${s.revisions.length ? `; revised ${s.revisions.length}×` : ""}${liveNote}${flagNote})_`);
 			}
 			out.push("");
 		}
@@ -447,12 +526,16 @@ export class Library {
 		const active = this.entries().filter((e) => !exclude.includes(e));
 		if (!active.length) return [];
 
-		const qTokens = [...new Set(tokenize(query))];
+		const qFreq = new Map<string, number>();
+		for (const t of tokenize(query)) qFreq.set(t, (qFreq.get(t) ?? 0) + 1);
+		const qTokens = [...qFreq.keys()];
 		const editByComp = new Map(this.editStats(exclude).map((s) => [s.component, s]));
 		const docs = active.map((e) => {
 			const s = this.stats(e);
 			const h = this.harness(e);
-			const docText = `${e} ${s.domain} ${this.experience(e)} ${Object.keys(h).join(" ")}`;
+			// Exclude `## Unsupported` from indexing so rejected/unverified notes do not match or bloat doc norm.
+			const activeExp = this.experience(e).replace(/^##\s*Unsupported\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/im, "");
+			const docText = `${e} ${s.domain} ${activeExp} ${Object.keys(h).join(" ")}`;
 			const freq = new Map<string, number>();
 			for (const t of tokenize(docText)) freq.set(t, (freq.get(t) ?? 0) + 1);
 			return { e, s, h, freq };
@@ -464,17 +547,42 @@ export class Library {
 			for (const t of d.freq.keys()) df.set(t, (df.get(t) ?? 0) + 1);
 		}
 		const N = docs.length;
+		const idfOf = (t: string) => Math.log(1 + (N + 1) / ((df.get(t) ?? 0) + 1));
+
+		// Query norm for TF-IDF cosine similarity and query-length normalization.
+		let normQ2 = 0;
+		for (const [qt, qtf] of qFreq) {
+			const wq = (1 + Math.log(qtf)) * idfOf(qt);
+			normQ2 += wq * wq;
+		}
+		const normQ = Math.sqrt(normQ2);
+		const lenNorm = Math.sqrt(Math.max(1, qTokens.length / 4));
 
 		const ranked = docs.map((d) => {
-			let lex = 0;
+			let rawLex = 0;
+			let dot = 0;
 			let matchedTokens = 0;
-			for (const qt of qTokens) {
+			let normD2 = 0;
+			for (const [t, tf] of d.freq) {
+				const wd = (1 + Math.log(tf)) * idfOf(t);
+				normD2 += wd * wd;
+			}
+			const normD = Math.sqrt(normD2);
+			// Pivoted document norm: preserves full query-length normalization (normQ) while
+			// preventing thorough multi-paragraph EXPERIENCE.md entries from being unfairly penalized.
+			const pivotedNormD = normD > 6 ? 6 + 0.35 * (normD - 6) : normD;
+			for (const [qt, qtf] of qFreq) {
 				const tf = d.freq.get(qt) ?? 0;
 				if (!tf) continue;
 				matchedTokens++;
-				const idf = Math.log(1 + (N + 1) / ((df.get(qt) ?? 0) + 1));
-				lex += (1 + Math.log(tf)) * idf;
+				const idf = idfOf(qt);
+				const wd = (1 + Math.log(tf)) * idf;
+				const wq = (1 + Math.log(qtf)) * idf;
+				rawLex += wd;
+				dot += wq * wd;
 			}
+			const lex = rawLex / lenNorm;
+			const similarity = normQ > 0 && pivotedNormD > 0 ? Math.round((dot / (normQ * pivotedNormD)) * 1000) / 1000 : 0;
 			// Mild behavioral track-record boost (survival on past reuse; penalty for net-hurt components).
 			const uses = d.s.uses.length;
 			const kept = d.s.uses.filter((u) => u.kept).length;
@@ -487,12 +595,12 @@ export class Library {
 			}
 			const lexical = Math.round(lex * 1000) / 1000;
 			const score = Math.round((lex + trackBoost - hurtPenalty) * 1000) / 1000;
-			return { entry: d.e, score, lexical, matchedTokens, created: d.s.created };
+			return { entry: d.e, score, lexical, similarity, matchedTokens, created: d.s.created };
 		});
 
-		ranked.sort((a, b) => b.score - a.score || b.created.localeCompare(a.created) || a.entry.localeCompare(b.entry));
+		ranked.sort((a, b) => b.score - a.score || b.similarity - a.similarity || b.created.localeCompare(a.created) || a.entry.localeCompare(b.entry));
 		const limit = opts.limit && opts.limit > 0 ? opts.limit : ranked.length;
-		return ranked.slice(0, limit).map(({ entry, score, lexical, matchedTokens }) => ({ entry, score, lexical, matchedTokens }));
+		return ranked.slice(0, limit).map(({ entry, score, lexical, similarity, matchedTokens }) => ({ entry, score, lexical, similarity, matchedTokens }));
 	}
 
 	/** What a model session gets: INDEX.md, EDITS.md (when present), and active (or top-K retrieved) entries. */
@@ -593,8 +701,12 @@ export class Library {
 				const bInA = containment(bText, "", aText);
 				const alwaysOn = new Set(["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md", "MEMORY.md"]);
 				const sharedPaths = Object.keys(a.h).filter((k) => !alwaysOn.has(k) && k in b.h);
+				const sharedContentOverlap = sharedPaths.length
+					? Math.max(...sharedPaths.map((k) => Math.max(containment(a.h[k], "", b.h[k]), containment(b.h[k], "", a.h[k]))))
+					: 0;
 				const overlap = Math.max(aInB, bInA);
-				if (overlap < threshold && !sharedPaths.length) continue;
+				const sharedComponentMatch = sharedPaths.length > 0 && sharedContentOverlap >= 0.5 && overlap >= 0.35;
+				if (overlap < threshold && !sharedComponentMatch) continue;
 
 				// Prefer higher proven survival, breaking ties in favor of the newer entry (b).
 				const aWins = rankEntry(a) > rankEntry(b) || (rankEntry(a) === rankEntry(b) && bInA > aInB + 0.05);
@@ -626,7 +738,7 @@ export class Library {
 			const oldH = this.harness(p.retired);
 			let mergedAny = false;
 			for (const [rel, text] of Object.entries(oldH)) {
-				if ((rel === "MEMORY.md" || rel === "GUARDRAILS.md" || rel === "TOOL_GUIDANCE.md") && keptH[rel]) {
+				if ((rel === "APPEND_SYSTEM.md" || rel === "MEMORY.md" || rel === "GUARDRAILS.md" || rel === "TOOL_GUIDANCE.md") && keptH[rel]) {
 					const curLines = new Set(keptH[rel].split("\n").map(norm));
 					const extra = text.split("\n").filter((l) => l.trim() && !curLines.has(norm(l)));
 					if (extra.length) {

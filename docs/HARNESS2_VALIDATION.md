@@ -77,7 +77,8 @@ Win / Tie / Loss across 8 runs: 4 / 4 / 0 (tool errors `35 → 17`, −51%):
 
 - Base accuracy: `55.93%` → True Harness²: `69.11%` (+13.18 pts)
 - Win / Tie / Loss: `7 / 13 / 0` (zero regressions out of 20 paired runs)
-- Exact paired sign-flip permutation p-value: `p = 0.0078` (`< 0.01`)
+- Exact paired sign-flip permutation p-value: `p = 0.0078` one-sided (`p = 0.0156` two-sided)
+- Note on extra-attempts control: these paired comparisons compare Harness² against a single base attempt (`e0`), not against a compute-matched Best-of-N plain-retry baseline using the same blind selector; extra attempts plus `KEEP_BASE`/F10 fallback contribute to the zero-regression rate (`research/eval_harness2.ts --best-of-n <N>` supports running that control directly). Single-pass leave-one-out `/adapt` and Section 6.3 cross-model transfer run only one attempt with no fallback.
 - Average turns: `29.9` → `21.9` (−27%)
 - Budget cutoffs: `12/20` (60%) → `6/20` (30%, cut in half)
 - Tool errors: `70` → `40` (−43%)
@@ -113,7 +114,7 @@ To validate the M4 parity additions (`<edits>` feedback loop, `finalSelectAtK1`,
 | `exp2_k1_always` | `k=1`, `k1sel=always` | 85.30% | 85.30% | +0.00 pts | 0/4/0 | 1 → 1 | 3.05M | `select_k1` kept `TOOL_GUIDANCE.md` on `b29` (`10t → 5t`), 0 regressions |
 | `exp2_k1_probes2` | `k=1`, `--probes 2`, `k1sel=novel` | 90.97% | **94.23%** | **+3.26 pts** | 1/3/0 | 1 → 0 | 6.71M | `b37` `87.0% → 100.0%` via `APPEND_SYSTEM.md` + `TOOL_GUIDANCE.md` |
 | `exp3_ext_k1` | `k=1`, `--enable-extensions` | 71.40% | **94.23%** | **+22.83 pts** | 1/3/0 | 1 → 0 | 4.47M | `b37` `8.7% → 100.0%` with `TOOL_GUIDANCE.md` + `block-big-heredoc.ts` + `select_k1` |
-| **Pooled (`n=28`)** | **All 7 solve arms** | **76.13%** | **90.72%** | **+14.59 pts** | **7/21/0** | **6 → 1** | **42.3M** | **Zero regressions; exact paired sign-flip `p = 0.0078`**; 79 `<edits>` rows |
+| **Pooled (`n=28`)** | **All 7 solve arms** | **76.13%** | **90.72%** | **+14.59 pts** | **7/21/0** | **6 → 1** | **42.3M** | **Zero regressions; exact paired sign-flip `p = 0.0078` one-sided (`0.0156` two-sided)**; 79 `<edits>` rows |
 
 ### 6.2 Takeaways (M4 & M5)
 

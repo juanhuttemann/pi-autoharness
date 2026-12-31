@@ -96,7 +96,7 @@ test("evaluator end-to-end smoke: produce + frozen score + ledger + summary bloc
 				"--description",
 				"offline evaluator smoke test",
 			],
-			{ cwd: REPO, timeoutMs: 120_000 },
+			{ cwd: REPO, env: { ...process.env, AUTOTUNE_ALLOW_UNSANDBOXED: "1" }, timeoutMs: 120_000 },
 		);
 		assert.equal(r.code, 0, `evaluate.ts failed:\nSTDOUT:\n${r.stdout}\nSTDERR:\n${r.stderr}`);
 		assert.match(r.stdout, /---\nstatus:\s+ok\n/);
@@ -163,7 +163,7 @@ test("evaluator shutdown: SIGTERM aborts active produce_worker cleanly with no o
 				"--ledger",
 				ledger,
 			],
-			{ cwd: REPO, stdio: ["ignore", "pipe", "pipe"] },
+			{ cwd: REPO, env: { ...process.env, AUTOTUNE_ALLOW_UNSANDBOXED: "1" }, stdio: ["ignore", "pipe", "pipe"] },
 		);
 		let out = "";
 		child.stdout.on("data", (d: Buffer) => {
@@ -257,7 +257,7 @@ test("evaluator checkpoint resume: skips completed produce replicates and valid 
 			ledger,
 		];
 		// 1. First run populates produce + cell checkpoints.
-		const r1 = await runProc(process.execPath, baseArgs, { cwd: REPO, timeoutMs: 120_000 });
+		const r1 = await runProc(process.execPath, baseArgs, { cwd: REPO, env: { ...process.env, AUTOTUNE_ALLOW_UNSANDBOXED: "1" }, timeoutMs: 120_000 });
 		assert.equal(r1.code, 0, `first checkpointed run failed:\n${r1.stdout}\n${r1.stderr}`);
 		assert.ok(existsSync(join(ckpt, "produce", "candidate_rep_1.json")), "candidate produce checkpoint saved");
 		const cellFiles = readdirSync(join(ckpt, "cells")).filter((f) => f.endsWith(".json"));
@@ -265,7 +265,7 @@ test("evaluator checkpoint resume: skips completed produce replicates and valid 
 
 		// 2. Delete one cell to simulate interruption near the end, then resume.
 		rmSync(join(ckpt, "cells", cellFiles[0]));
-		const r2 = await runProc(process.execPath, baseArgs, { cwd: REPO, timeoutMs: 120_000 });
+		const r2 = await runProc(process.execPath, baseArgs, { cwd: REPO, env: { ...process.env, AUTOTUNE_ALLOW_UNSANDBOXED: "1" }, timeoutMs: 120_000 });
 		assert.equal(r2.code, 0, `resumed run failed:\n${r2.stdout}\n${r2.stderr}`);
 		assert.match(r2.stdout, /\[produce\] resumed candidate replicate 1\/1 from checkpoint/);
 		assert.match(r2.stdout, new RegExp(`\\[score\\] resumed ${cellFiles.length - 1}/${cellFiles.length} valid cells from checkpoint`));
@@ -274,7 +274,7 @@ test("evaluator checkpoint resume: skips completed produce replicates and valid 
 
 		// 3. Mismatched tier against an existing checkpoint dir must fail fast.
 		const badArgs = baseArgs.map((a) => (a === "core" ? "screen" : a));
-		const r3 = await runProc(process.execPath, badArgs, { cwd: REPO, timeoutMs: 30_000 });
+		const r3 = await runProc(process.execPath, badArgs, { cwd: REPO, env: { ...process.env, AUTOTUNE_ALLOW_UNSANDBOXED: "1" }, timeoutMs: 30_000 });
 		assert.notEqual(r3.code, 0, "mismatched checkpoint metadata must be rejected");
 		assert.match(r3.stderr, /checkpoint mismatch/);
 	} finally {

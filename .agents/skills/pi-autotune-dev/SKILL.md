@@ -25,17 +25,18 @@ Use this continuous, **fully unattended** loop whenever testing or improving `pi
 5. **Verify or diagnose & fix:**
    - **If a candidate was produced (`finalLabel !== refLabel` or `adopted.json` has edits):**
      1. **Same-task check:** Re-run the **exact Step 2 prompt** **with** the generated candidate in a fresh workspace and isolated `--agent-dir` (base config + `adopted.json` overlay). Confirm the candidate fires, all checks pass without steering, and it improves over baseline.
-     2. **Unseen-task variance check (Harness² generalization):** Generate a **new, unseen prompt** (either a structurally different variant in the same domain or a fresh unseen task with the accumulated Experience Library mounted) and run `pi` on it to verify the learned harness transfers to unseen tasks without regressing or over-triggering.
+     2. **Unseen-task variance check (Harness² generalization + gradual difficulty scaling):** Generate a **new, unseen prompt** (either a structurally different variant in the same domain or a fresh unseen task with the accumulated Experience Library mounted) and run `pi` on it to verify the learned harness transfers to unseen tasks without regressing or over-triggering. Test `retrieveForPrompt()` with realistic **full-length** prompts (both matching unseen prompts and unrelated prompts) — not just short summaries — because long `EXPERIENCE.md` entries and workspace filenames can interact with length normalization. Once a candidate passes both same-task and unseen checks cleanly (especially when baseline saturated at 100%), **gradually step up difficulty** on the next unseen/cycle task — adding one notch of complexity at a time (e.g., tighter edge-case interactions, multi-file coupling, concurrency/race invariants, multi-turn requirement changes, or partial-failure recovery) so the loop stays on the productive frontier rather than stalling on trivial tasks or jumping straight to impossible ones.
    - **If no candidate was produced (`KEEP_BASE` / `experience: null`):**
      Diagnose the root cause from the artifacts:
      - False unusable run (`rc: null`, `zeroSettle`, `timeout`, `budgetExceeded`)?
      - `reflect()` aborted early (`maxTurns`, `maxTotalTokens`)?
      - Multi-turn user steering rescued `ref1` before blind deliverable selection?
-     - `propose` / `compose` / validator rejected a valid edit?
+     - `propose` / `compose` / validator rejected a valid edit? (Also inspect validator retries even when retry 2 succeeded — recurring first-try validator rejections signal prompt or validator friction.)
      Fix the root cause in `src/` or `prompts/`, run the test suite (`npm run typecheck && npm test` or `node --test "test/*.test.ts"`), and re-run from Step 3 (or Step 2).
-6. **Repeat autonomously (infinite unattended loop — never ask for confirmation).**
+6. **Repeat autonomously and evolve the loop itself (infinite unattended loop — never ask for confirmation).**
    - **Never pause to ask the developer** whether to fix a bug, re-run, or continue: when you hit a wall, diagnose and fix it immediately, verify with tests, and restart the cycle.
-   - Generate a fresh random prompt in a different domain/shape (or a multi-turn steered session, or a harder concurrency/state-machine task) and repeat Steps 1–5 continuously.
+   - Rotate domains and **scale difficulty progressively** after each passing cycle (stepping up one notch at a time, and stepping back a notch if a task proves completely out of reach for both base and refined runs), repeating Steps 1–5 continuously.
+   - **Commit verified progress proactively (never push):** whenever a cycle produces verified progress (a real bug/friction fix with a regression test, or a validated `SKILL.md` / `loop-quirks.md` improvement) and `npm run typecheck && npm test` passes (plus `AUTOTUNE_REQUIRE_SANDBOX=1` `test/extcheck.test.ts` on Linux with `bwrap`), make a clean local commit right away (honoring `.githooks/commit-msg` — no AI attribution trailers) so verified progress is never lost on crashes or hangs. Never push, tag, or publish without explicit user instruction.
 
 ## 2. Offline Benchmark / Autoresearch Studies
 
@@ -43,7 +44,7 @@ For formal benchmark evaluation and statistical gating, follow [`research/PROGRA
 
 ## Non-negotiable rules
 
-1. **Never push, tag releases, publish to npm, or modify `main`.** Work only on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments). The human decides what ships.
+1. **Never push, tag releases, or publish to npm.** The human decides what ships remotely. For formal Section 2 autoresearch studies, work on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments); for Section 1 dogfooding fixes, commit verified progress proactively on the local working branch once checks pass.
 2. **Never touch live Pi config.** Always isolate `PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, and `XDG_CACHE_HOME` in private directories.
 3. **Never hardcode personal providers/models** into `src/`, `prompts/`, `review/`, or `research/`. Pass `--worker` and `--improver` explicitly per study.
 4. **Evaluate only through `research/evaluate.ts`** (frozen evaluator worktree after Phase 0.10). Do not use `review/unattended.ts start` (legacy gate disabled) or claim product gains from `review/bench.ts` alone.

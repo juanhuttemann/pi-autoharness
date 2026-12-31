@@ -110,12 +110,31 @@ export class Limiter {
 			res.writeHead(ur.statusCode ?? 502, ur.headers);
 			ur.pipe(res);
 			ur.on("end", finish);
-			ur.on("error", finish);
+			ur.on("error", (e) => {
+				finish();
+				if (!res.destroyed) res.destroy(e);
+			});
+			ur.on("aborted", () => {
+				finish();
+				if (!res.destroyed) res.destroy();
+			});
+			ur.on("close", () => {
+				finish();
+				if (!ur.complete && !res.writableEnded && !res.destroyed) res.destroy();
+			});
 		});
 		up.on("error", (e) => {
 			finish();
-			if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
-			res.end(`pi-autotune limiter: upstream error: ${e.message}`);
+			if (!res.headersSent) {
+				res.writeHead(502, { "content-type": "text/plain" });
+				res.end(`pi-autotune limiter: upstream error: ${e.message}`);
+			} else if (!res.destroyed) {
+				res.destroy(e);
+			}
+		});
+		req.on("error", () => {
+			finish();
+			if (!up.destroyed) up.destroy();
 		});
 		res.on("close", () => {
 			finish();

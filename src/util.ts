@@ -155,6 +155,7 @@ export function runProc(
 		signal?: AbortSignal;
 		stdoutFile?: (chunk: Buffer) => void;
 		maxCapture?: number;
+		maxStderrCapture?: number;
 	} = {},
 ): Promise<ProcResult> {
 	return new Promise((resolve) => {
@@ -164,12 +165,14 @@ export function runProc(
 			stdio: ["ignore", "pipe", "pipe"],
 			detached: true,
 		});
-		const max = opts.maxCapture ?? 8 * 1024 * 1024;
+		const maxOut = opts.maxCapture ?? 8 * 1024 * 1024;
+		const maxErr = opts.maxStderrCapture ?? Math.max(maxOut, 1024 * 1024);
 		let stdout = "";
 		let stderr = "";
-		// Once the cap is reached, stop building the in-memory copy at all: a caller that only
-		// wants the events streamed to a file (maxCapture 1) must not accumulate megabytes.
-		let full = false;
+		// Cap stdout and stderr independently: callers that stream stdout to a file (maxCapture: 1)
+		// must still retain stderr (e.g. extension load/hook errors in single-turn worker runs).
+		let stdoutFull = maxOut <= 0;
+		let stderrFull = maxErr <= 0;
 		let timedOut = false;
 		let finished = false;
 		let grace: ReturnType<typeof setTimeout> | undefined;
@@ -211,7 +214,8 @@ export function runProc(
 		let settleKilled = false;
 		const outDec = new StringDecoder("utf8");
 		const errDec = new StringDecoder("utf8");
-		const settleDec = new StringDecoder("utf8");
+		const settleOutDec = new StringDecoder("utf8");
+		const settleErrDec = new StringDecoder("utf8");
 		const watchSettle = (s: string) => {
 			if (!opts.settle || settleTimer) return;
 			tail = (tail + s).slice(-4096);
@@ -224,29 +228,27 @@ export function runProc(
 			}
 		};
 		child.stdout.on("data", (c: Buffer) => {
-			const s = settleDec.write(c);
+			const s = settleOutDec.write(c);
 			watchSettle(s);
 			opts.stdoutFile?.(c);
-			if (!full) {
+			if (!stdoutFull) {
 				stdout += outDec.write(c);
-				if (stdout.length >= max) full = true;
+				if (stdout.length >= maxOut) stdoutFull = true;
 			}
 		});
 		child.stderr.on("data", (c: Buffer) => {
-			const s = settleDec.write(c);
+			const s = settleErrDec.write(c);
 			watchSettle(s);
-			if (!full) {
+			if (!stderrFull) {
 				stderr += errDec.write(c);
-				if (stderr.length >= max) full = true;
+				if (stderr.length >= maxErr) stderrFull = true;
 			}
 		});
 		const done = (code: number | null) => {
 			if (finished) return;
 			finished = true;
-			if (!full) {
-				stdout += outDec.end();
-				stderr += errDec.end();
-			}
+			if (!stdoutFull) stdout += outDec.end();
+			if (!stderrFull) stderr += errDec.end();
 			if (grace) clearTimeout(grace);
 			if (timer) clearTimeout(timer);
 			if (settleTimer) clearTimeout(settleTimer);

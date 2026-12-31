@@ -11,6 +11,8 @@ export interface RetrieveOpts {
 	maxEntries?: number;
 	minLexicalScore?: number;
 	minMatchedTokens?: number;
+	/** Minimum TF-IDF cosine similarity required (prevents long-prompt false positives; default 0.12). */
+	minSimilarity?: number;
 	maxChars?: number;
 	/** Skill names already loaded in Pi so retrieved entries never collide with user skills. */
 	existingSkillNames?: Set<string>;
@@ -113,6 +115,7 @@ export function retrieveForPrompt(
 	const maxEntries = opts.maxEntries ?? 2;
 	const minLexical = opts.minLexicalScore ?? 1.8;
 	const minMatched = opts.minMatchedTokens ?? 2;
+	const minSimilarity = opts.minSimilarity ?? 0.08;
 	const maxChars = opts.maxChars ?? 4000;
 
 	const wsCtx = workspaceContextTokens(cwd);
@@ -128,11 +131,16 @@ export function retrieveForPrompt(
 		if (picked.length >= maxEntries) break;
 		const pMatch = promptOnly.get(r.entry);
 		if (!pMatch || pMatch.matchedTokens < 1) continue;
-		if (pMatch.matchedTokens === 1 && pMatch.lexical < minLexical * 0.45) continue;
-		// Strict precision gate: require real lexical overlap, never track-record boost alone.
-		const singleRareMatch = r.matchedTokens === 1 && r.lexical >= minLexical * 1.35;
-		if (r.lexical < minLexical || (r.matchedTokens < minMatched && !singleRareMatch)) continue;
-		if (r.score <= 0) continue;
+		if (pMatch.lexical < minLexical * 0.45) continue;
+		// Workspace context may boost a real prompt match, never dilute it below prompt-only relevance.
+		const effLexical = Math.max(r.lexical, pMatch.lexical);
+		const effSimilarity = Math.max(r.similarity, pMatch.similarity);
+		const effMatched = Math.max(r.matchedTokens, pMatch.matchedTokens);
+		// Strict precision gate: require real length-normalized lexical overlap and cosine
+		// similarity, never track-record boost or long-prompt word accumulation alone.
+		const singleRareMatch = effMatched === 1 && effLexical >= minLexical * 1.35;
+		if (effLexical < minLexical || effSimilarity < minSimilarity || (effMatched < minMatched && !singleRareMatch)) continue;
+		if (Math.max(r.score, pMatch.score) <= 0) continue;
 
 		// Skip entries whose reuse history or dedicated components are net-negative.
 		const st = lib.stats(r.entry);

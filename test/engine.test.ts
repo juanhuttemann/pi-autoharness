@@ -34,7 +34,7 @@ async function newJob(id: string, state?: Paths) {
 	const stages: string[] = [];
 	const job = new Job(id, {
 		paths,
-		config: { ...DEFAULTS, concurrency: { fake: 1 }, piCommand: [process.execPath, FAKE] },
+		config: { ...DEFAULTS, concurrency: { fake: 1 }, sandbox: false, piCommand: [process.execPath, FAKE] },
 		worker: "fake/worker",
 		improver: "fake/improver",
 		limiter,
@@ -281,7 +281,7 @@ test("k > 1 parallel recursion is wired end to end: multiple composers + anonymi
 	const stageDetails: string[] = [];
 	const job = new Job("job-k2", {
 		paths,
-		config: { ...DEFAULTS, concurrency: { fake: 1 }, piCommand: [process.execPath, FAKE], recursionK: 2, recursionMode: "parallel", probes: 1 },
+		config: { ...DEFAULTS, concurrency: { fake: 1 }, sandbox: false, piCommand: [process.execPath, FAKE], recursionK: 2, recursionMode: "parallel", probes: 1 },
 		worker: "fake/worker",
 		improver: "fake/improver",
 		limiter,

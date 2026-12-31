@@ -17,11 +17,20 @@ jobs:
         with:
           node-version: "24"
           cache: npm
+      - name: Install bubblewrap for sandbox tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          if ! bwrap --ro-bind / / --unshare-pid -- true 2>/dev/null; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Typecheck
         run: npm run typecheck
       - name: Test
+        env:
+          AUTOTUNE_REQUIRE_SANDBOX: "1"
         run: npm test
       - name: Verify npm tarball
         run: npm pack --dry-run

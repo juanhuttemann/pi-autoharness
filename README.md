@@ -20,13 +20,13 @@ Use Pi normally. When you finish a saved session where Pi hit repeated errors, w
 /learn
 ```
 
-Pi replays the session in a scratch copy in the background, tests workflow or tool-use fixes, and shows you a report of what helped. If you approve, those lessons are saved to your Experience Library (`~/.pi/agent/pi-autotune/library/`).
+Pi asks to confirm the estimated worker runs and improver sessions before starting, replays the session in a sandboxed scratch copy in the background, tests workflow or tool-use fixes, and shows you a report with the full staged content before saving anything to your Experience Library (`~/.pi/agent/pi-autotune/library/`).
 
 On future prompts, `pi-autotune` checks your library automatically before Pi starts:
-- If an entry matches your current prompt and repo, Pi loads its skills and concise guidance for **that run only** (shown in the footer as `library: <entry>`).
+- If an entry matches your current prompt and repo, Pi loads its skills and concise guidance for **that run only** (shown in the footer as `library: <entry>`) and records observable live-run outcomes (tool errors and user aborts) so troubled lessons are flagged in `/learn library`.
 - If nothing matches, nothing is injected, so unrelated prompts run with zero extra prompt bloat.
 
-Your project files are never touched, and you do not need to run `/reload`.
+You do not need to run `/reload`. Replays require `bubblewrap` sandboxing on Linux by default so replayed prompts cannot touch your real project files (see Safety and Isolation below).
 
 ## Housekeeping
 
@@ -42,11 +42,11 @@ Your project files are never touched, and you do not need to run `/reload`.
 
 ## Safety and Isolation
 
-**Scratch copies and sandboxing.** Pi runs replays in scratch copies. On Linux, when `bubblewrap` is available and sandboxing is enabled, the system is read-only, the home directory gets a temporary writable layer, and the kernel cleans up child processes when the sandbox exits. Workers and reviewers keep network access.
+**Sandboxing required by default.** Pi runs replays in scratch copies inside Linux `bubblewrap`: the system is read-only, the home directory gets a temporary writable layer, and the kernel cleans up child processes when the sandbox exits. Workers and reviewers keep network access.
 
-Without a working sandbox, commands run with your user permissions. A scratch copy alone can't stop a command from writing elsewhere on your machine. Also, `/learn` replays your session's prompts with network access enabled, so avoid running `/learn` on sessions that mutated external or live systems (deploys, publishes, external APIs).
+If `bubblewrap` is unavailable or fails (including on macOS), `/learn` **refuses to run** unless you explicitly opt in with `/learn --allow-unsandboxed` or `"allowUnsandboxed": true` in `config.json`. Prompts are replayed verbatim (including absolute file paths), so an unsandboxed replay runs with your user permissions and can overwrite real files outside the scratch copy. Both the start notice and final report prominently flag unsandboxed runs. Also, `/learn` replays your session's prompts with network access enabled, so avoid running `/learn` on sessions that mutated external or live systems (deploys, publishes, external APIs).
 
-**Library only, never your project.** `pi-autotune` never modifies your project files and does not dump global rules into every unrelated prompt. `/learn` stages library updates and asks before saving them to `~/.pi/agent/pi-autotune/library/`. `/learn undo` restores the previous library backup, and `/learn library retire <entry>` stops a lesson from loading immediately.
+**Staged library updates, full review before saving.** `/learn` stages Experience Library changes and asks before saving them to `~/.pi/agent/pi-autotune/library/`, printing the full staged component files and `EXPERIENCE.md` in the report. Saving merges only the entries changed by the job so mid-job retirements or additions from other sessions are not undone. `/learn undo` restores the previous library backup, and `/learn library retire <entry>` stops a lesson from loading immediately.
 
 **Model requests.** A local proxy limits concurrent requests per provider across the processes a job starts. The default is one request at a time for local servers and four for cloud providers.
 
@@ -66,6 +66,7 @@ Edit `config.json` to adjust retrieval, budgets, and what Pi can propose.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
+| `allowUnsandboxed` | `false` | Explicitly allow `/learn` to run when `bubblewrap` is unavailable (replayed prompts may touch real files). |
 | `autoRetrieve` | `true` | Automatically load matching library entries before Pi starts a prompt. |
 | `autoRetrieveMax` | `2` | Maximum number of library entries injected on a matching prompt. |
 | `autoRetrieveMinScore` | `1.8` | Minimum lexical match score required before injecting an entry. |
@@ -111,7 +112,9 @@ The Go scheduler task accounted for most of the gain. Both modes took it from 0%
 
 ### Repeated runs on four hard tasks
 
-Across 20 paired runs with the local model, the mean score rose from 55.93% to 69.11%. Seven runs improved, 13 tied, and none scored lower. Tool errors fell from 70 to 40, and the exact paired permutation test gave `p = 0.0078`.
+Across 20 paired runs with the local model, the mean score rose from 55.93% to 69.11%. Seven runs improved, 13 tied, and none scored lower. Tool errors fell from 70 to 40, and the exact paired sign-flip permutation test gave `p = 0.0078` one-sided (`p = 0.0156` two-sided).
+
+*Methodological note:* The paired refinement arms below compare Harness² against a single first attempt (`e0`), not against a compute-matched Best-of-N plain-retry baseline using the same blind selector. Because the refined arm runs multiple worker attempts and can fall back to `e0`, extra attempts plus fallback contribute to the zero-regression rate (`research/eval_harness2.ts --best-of-n <N>` is now provided to run that control directly). By contrast, the single-pass leave-one-out library reuse and cross-model transfer rows run the worker only once with no retries or fallback.
 
 | Mode | Paired runs | First attempt | Final result | Improved / tied / lower |
 | --- | ---: | ---: | ---: | ---: |

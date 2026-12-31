@@ -14,7 +14,15 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PI = [process.execPath, join(repo, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
 const base = mkdtempSync(join(tmpdir(), "pi-autotune-extbase-"));
 writeFileSync(join(base, "settings.json"), "{}");
-const skip = (await sandboxProblem()) ?? false;
+const sbxProblem = await sandboxProblem();
+const requireSandbox = process.env.AUTOTUNE_REQUIRE_SANDBOX === "1";
+const skip = requireSandbox ? false : (sbxProblem ?? false);
+
+if (requireSandbox) {
+	test("sandbox: bubblewrap is required when AUTOTUNE_REQUIRE_SANDBOX=1 (no silent skips in CI)", () => {
+		assert.equal(sbxProblem, null, `sandbox tests must not skip in CI: ${sbxProblem}`);
+	});
+}
 
 const ext = (body: string, cases: unknown[], head = "") => ({
 	"extensions/x.ts": `${head}\nexport default function (pi: any) {\n${body}\n}\n`,

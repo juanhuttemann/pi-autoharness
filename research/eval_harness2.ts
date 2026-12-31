@@ -45,6 +45,7 @@ const editorTimeoutSec = Math.max(60, Number(opt("--editor-timeout", "900")));
 const outageBackoffSec = Math.max(0, Number(opt("--outage-backoff-sec", "60")));
 const withAdapt = flag("--with-adapt");
 const adaptOnly = flag("--adapt-only");
+const bestOfN = Math.max(0, Number(opt("--best-of-n", "0")));
 const seedLibraryDir = opt("--seed-library") ? resolve(opt("--seed-library")!) : "";
 const noLibrary = flag("--no-library");
 const enableExtensions = flag("--enable-extensions");
@@ -269,27 +270,73 @@ const adaptRows: AdaptRow[] = [];
 try {
 	await job.init();
 	console.log(
-		`=== True Harness² Benchmark (${split}, ${fullTasks.length} tasks, k=${k}, mode=${mode}, probes=${probes}, k1sel=${finalSelectAtK1}, ext=${enableExtensions}, adaptive=${adaptiveBudget}${adaptiveBudget ? `(maxK=${adaptiveMaxK},fastExit<=${adaptiveFastExitMaxTurns}t)` : ""}, maxTurns=${maxTurns}, maxOut=${maxOutputTokens}, lib=${!noLibrary}) ===`,
+		`=== True Harness² Benchmark (${split}, ${fullTasks.length} tasks, ${bestOfN > 0 ? `bestOfN=${bestOfN}` : `k=${k}, mode=${mode}, probes=${probes}, k1sel=${finalSelectAtK1}, ext=${enableExtensions}, adaptive=${adaptiveBudget}${adaptiveBudget ? `(maxK=${adaptiveMaxK},fastExit<=${adaptiveFastExitMaxTurns}t)` : ""}, lib=${!noLibrary}`}, maxTurns=${maxTurns}, maxOut=${maxOutputTokens}) ===`,
 	);
 
 	for (const [idx, fullTask] of fullTasks.entries()) {
 		if (adaptOnly) break;
 		if (stopCtrl.signal.aborted) break;
-		const cpPath = join(cpDir, `h2_${fullTask.id}.json`);
+		const cpPath = join(cpDir, `${bestOfN > 0 ? `bon${bestOfN}` : "h2"}_${fullTask.id}.json`);
 		if (existsSync(cpPath)) {
 			const cached = readJson<TaskRow | null>(cpPath, null);
 			if (cached) {
 				h2Rows.push(cached);
 				console.log(
-					`[${idx + 1}/${fullTasks.length}] ${fullTask.id} (resumed): base=${(cached.refFrac * 100).toFixed(1)}% (${cached.refTurns}t) -> h2=${(cached.h2Frac * 100).toFixed(1)}% (${cached.h2Turns}t) diff=${((cached.h2Frac - cached.refFrac) * 100).toFixed(1)} pts keepBase=${cached.keepBase}`,
+					`[${idx + 1}/${fullTasks.length}] ${fullTask.id} (resumed): base=${(cached.refFrac * 100).toFixed(1)}% (${cached.refTurns}t) -> ${bestOfN > 0 ? `bon${bestOfN}` : "h2"}=${(cached.h2Frac * 100).toFixed(1)}% (${cached.h2Turns}t) diff=${((cached.h2Frac - cached.refFrac) * 100).toFixed(1)} pts keepBase=${cached.keepBase}`,
 				);
 				continue;
 			}
 		}
 
-		// Strip task.check BEFORE handing to solveTask so zero grader signal can ever leak!
+		// Strip task.check BEFORE handing to solveTask/bestOfN so zero grader signal can ever leak!
 		const blindTask = { ...fullTask, check: undefined };
 		const t0 = Date.now();
+		if (bestOfN > 0) {
+			const bon = await job.bestOfN(blindTask, bestOfN);
+			if (stopCtrl.signal.aborted) break;
+			const refWs = job.runWorkspaceDir(blindTask, bon.refLabel);
+			const refScore = fullTask.check && existsSync(refWs) ? await fullTask.check(refWs).catch(() => null) : null;
+			const bonScore =
+				fullTask.check && existsSync(bon.finalWorkspaceDir)
+					? bon.finalLabel === bon.refLabel
+						? refScore
+						: await fullTask.check(bon.finalWorkspaceDir).catch(() => null)
+					: null;
+			const row: TaskRow = {
+				taskId: fullTask.id,
+				refScore,
+				refFrac: scoreFrac(refScore),
+				refTurns: bon.refMeta.turns ?? 0,
+				refToolCalls: bon.refMeta.toolCalls,
+				refToolErrors: bon.refMeta.toolErrors,
+				refOutputTokens: bon.refMeta.outputTokens,
+				refTokens: bon.refMeta.totalTokens ?? 0,
+				refBudgetExceeded: bon.refMeta.budgetExceeded ?? null,
+				refSecs: bon.refMeta.secs,
+				h2Score: bonScore,
+				h2Frac: scoreFrac(bonScore),
+				h2Turns: bon.finalMeta.turns ?? 0,
+				h2ToolCalls: bon.finalMeta.toolCalls,
+				h2ToolErrors: bon.finalMeta.toolErrors,
+				h2OutputTokens: bon.finalMeta.outputTokens,
+				h2Tokens: bon.finalMeta.totalTokens ?? 0,
+				h2BudgetExceeded: bon.finalMeta.budgetExceeded ?? null,
+				h2Secs: bon.finalMeta.secs,
+				keepBase: bon.finalLabel === bon.refLabel,
+				libraryAdded: false,
+				libraryUsed: [],
+				adoptedFiles: [],
+				totalTaskTokens: bon.totalTokens,
+				elapsedSec: Math.round((Date.now() - t0) / 100) / 10,
+			};
+			atomicWriteJson(cpPath, row);
+			h2Rows.push(row);
+			const diffPts = (row.h2Frac - row.refFrac) * 100;
+			console.log(
+				`[${idx + 1}/${fullTasks.length}] ${row.taskId} BON-${bestOfN} DONE in ${row.elapsedSec}s: base=${(row.refFrac * 100).toFixed(1)}% (${row.refTurns}t) -> bon=${(row.h2Frac * 100).toFixed(1)}% (${row.h2Turns}t) diff=${diffPts >= 0 ? "+" : ""}${diffPts.toFixed(1)} pts`,
+			);
+			continue;
+		}
 		let solved!: Awaited<ReturnType<typeof job.solveTask>>;
 		let attempt = 0;
 		while (true) {

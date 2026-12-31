@@ -180,6 +180,8 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 
 	const res = await new Promise<{ code: number | null; timedOut: boolean; stderr: string }>((resolve) => {
 		const child = spawn(c, a, { cwd: r.cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+		// Guard against async EPIPE when writing large prompts to a child that died early.
+		child.stdin.on("error", () => {});
 		let buf = Buffer.alloc(0);
 		let stderr = "";
 		let timedOut = false;

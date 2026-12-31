@@ -296,10 +296,48 @@ export interface SessionRecord {
 	trajectory: string;
 }
 
-type Entry = { type?: string; id?: string; cwd?: string; timestamp?: string; message?: Record<string, unknown> };
+type Entry = { type?: string; id?: string; parentId?: string | null; cwd?: string; timestamp?: string; message?: Record<string, unknown> };
 
-/** Read a pi session file: the user's requests, the model used, the edits made, the transcript. */
-export function readSession(file: string): SessionRecord {
+const KNOWN_SLASH_CMD =
+	/^\/(?:learn|model|help|clear|new|resume|compact|reload|login|logout|settings|theme|tree|fork|export|share|copy|name|session|hotkeys|changelog|quit|exit|scoped-models|skill:[a-z0-9_-]+|prompt:[a-z0-9_-]+)(?:\s|$)/i;
+
+function isSlashCommand(text: string): boolean {
+	if (!text.startsWith("/")) return false;
+	const firstTok = text.split(/\s/, 1)[0];
+	// Filesystem paths such as /srv/app/main.py or /.env contain another slash or a dot.
+	if (firstTok.indexOf("/", 1) >= 0 || firstTok.includes(".")) return false;
+	if (/^\/[a-z][a-z0-9:_-]*$/i.test(text)) return true;
+	return KNOWN_SLASH_CMD.test(text);
+}
+
+/** Follow parentId pointers from the active leaf back to root so abandoned session branches are skipped. */
+function activeBranchEntries(entries: Entry[], explicitLeafId?: string | null): Entry[] {
+	const nonHeader = entries.filter((e) => e.type !== "session");
+	const hasTree = nonHeader.some((e) => typeof e.id === "string" && "parentId" in e);
+	if (!hasTree) return nonHeader;
+	const byId = new Map<string, Entry>();
+	let lastId: string | null = null;
+	for (const e of nonHeader) {
+		if (typeof e.id === "string") {
+			byId.set(e.id, e);
+			lastId = e.id;
+		}
+	}
+	const startId = explicitLeafId && byId.has(explicitLeafId) ? explicitLeafId : lastId;
+	if (!startId) return nonHeader;
+	const chain: Entry[] = [];
+	const seen = new Set<string>();
+	let cur: Entry | undefined = byId.get(startId);
+	while (cur && typeof cur.id === "string" && !seen.has(cur.id)) {
+		seen.add(cur.id);
+		chain.push(cur);
+		cur = typeof cur.parentId === "string" ? byId.get(cur.parentId) : undefined;
+	}
+	return chain.reverse();
+}
+
+/** Read a pi session file: the user's requests on the active branch, the model used, the edits made, the transcript. */
+export function readSession(file: string, opts?: { leafId?: string | null }): SessionRecord {
 	const lines = readFileSync(file, "utf8").split("\n").filter((l) => l.trim());
 	const entries: Entry[] = lines.flatMap((l) => {
 		try {
@@ -309,19 +347,20 @@ export function readSession(file: string): SessionRecord {
 		}
 	});
 	const head = entries.find((e) => e.type === "session") ?? {};
+	const branch = activeBranchEntries(entries, opts?.leafId);
 	const prompts: string[] = [];
 	const models = new Map<string, number>();
 	const edits: EditCall[] = [];
 	const writes: string[] = [];
 	const asEvents: string[] = [];
-	for (const e of entries) {
+	for (const e of branch) {
 		if (e.type !== "message" || !e.message) continue;
 		const m = e.message as { role?: string; content?: unknown; provider?: string; model?: string };
 		asEvents.push(JSON.stringify({ type: "message_end", message: m }));
 		if (m.role === "user") {
 			const c = m.content;
 			const text = (typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("") : "").trim();
-			if (text && !text.startsWith("/")) prompts.push(text);
+			if (text && !isSlashCommand(text)) prompts.push(text);
 		} else if (m.role === "assistant") {
 			if (m.provider && m.model) {
 				const ref = normalizeModelId(m.provider, m.model);
@@ -422,7 +461,7 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 		async deliverable(root) {
 			if (snap.kind === "git") {
 				await runProc("git", ["-C", root, "add", "-A", "-N", "."], { timeoutMs: 60_000 });
-				const d = await runProc("git", ["-C", root, "diff", "--no-color", "--no-ext-diff", "--", ".", ...HEAVY_SPECS], { timeoutMs: 60_000 });
+				const d = await runProc("git", ["-c", "diff.external=", "-c", "color.ui=never", "-C", root, "diff", "--no-color", "--no-ext-diff", "--", ".", ...HEAVY_SPECS], { timeoutMs: 60_000 });
 				return d.stdout.trim() ? d.stdout : "(no changes)";
 			}
 			return treeDiff(textTree(join(sd, "files")), textTree(root)) || "(no changes)";
@@ -480,7 +519,7 @@ export function promptTask(id: string, prompt: string, snap: SnapMeta, work: str
 		async deliverable(root) {
 			if (snap.kind === "git") {
 				await runProc("git", ["-C", root, "add", "-A", "-N", "."], { timeoutMs: 60_000 });
-				const d = await runProc("git", ["-C", root, "diff", "--no-color", "--no-ext-diff", "--", ".", ...HEAVY_SPECS], { timeoutMs: 60_000 });
+				const d = await runProc("git", ["-c", "diff.external=", "-c", "color.ui=never", "-C", root, "diff", "--no-color", "--no-ext-diff", "--", ".", ...HEAVY_SPECS], { timeoutMs: 60_000 });
 				return d.stdout.trim() ? d.stdout : "(no changes)";
 			}
 			return treeDiff(textTree(join(sd, "files")), textTree(root)) || "(no changes)";

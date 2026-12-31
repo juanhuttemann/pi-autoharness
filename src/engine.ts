@@ -235,6 +235,28 @@ export class BudgetExhaustedError extends Error {
 	}
 }
 
+export class SandboxRequiredError extends Error {
+	readonly reason: string;
+	constructor(reason: string) {
+		super(
+			`Refusing to run unsandboxed (${reason}). Replayed prompts can write to real files outside the scratch copy. Install bubblewrap (Linux), or opt in explicitly with --allow-unsandboxed or "allowUnsandboxed": true in config.json.`,
+		);
+		this.name = "SandboxRequiredError";
+		this.reason = reason;
+	}
+}
+
+export interface BestOfNResult {
+	finalLabel: string;
+	finalWorkspaceDir: string;
+	refLabel: string;
+	refMeta: RunMeta;
+	finalMeta: RunMeta;
+	chosenId: string;
+	notes: string;
+	totalTokens: number;
+}
+
 export class Job {
 	readonly dir: string;
 	readonly snap: string;
@@ -244,6 +266,11 @@ export class Job {
 	workerCost = 0;
 	editorTokens = 0;
 	workerTokens = 0;
+	/** Resolved sandbox state after init(). */
+	sandboxed = false;
+	/** Human-readable description of sandbox mode (e.g. "bubblewrap" or why unsandboxed). */
+	sandboxStatus = "pending";
+	private sandboxResolved = false;
 
 	get totalTokens(): number {
 		return this.workerTokens + this.editorTokens;
@@ -294,11 +321,40 @@ export class Job {
 	readonly lib: Library;
 
 	async init(): Promise<void> {
+		await this.resolveSandbox();
 		mkdirp(this.dir);
 		await snapshot(this.d.paths.agentDir, this.snap, this.d.owned);
 		await this.refreshSkills();
 		// Names from earlier jobs' training tasks stay forbidden in anything installed.
 		for (const e of this.lib.entries()) for (const n of this.lib.names(e)) this.forbidden.add(n);
+	}
+
+	/**
+	 * Determine whether this job runs inside bubblewrap. Refuses to silently fall back to
+	 * unsandboxed execution unless explicitly opted in via `sandbox: false`,
+	 * `allowUnsandboxed: true`, or `AUTOTUNE_ALLOW_UNSANDBOXED=1`.
+	 */
+	private async resolveSandbox(): Promise<boolean> {
+		if (this.sandboxResolved) return this.sandboxed;
+		if (this.d.config.sandbox === false) {
+			this.sandboxed = false;
+			this.sandboxStatus = "unsandboxed (disabled in config)";
+			this.sandboxResolved = true;
+			return false;
+		}
+		const prob = await sandboxProblem();
+		if (!prob) {
+			this.sandboxed = true;
+			this.sandboxStatus = "bubblewrap";
+			this.sandboxResolved = true;
+			return true;
+		}
+		const optIn = this.d.config.allowUnsandboxed === true || process.env.AUTOTUNE_ALLOW_UNSANDBOXED === "1";
+		if (!optIn) throw new SandboxRequiredError(prob);
+		this.sandboxed = false;
+		this.sandboxStatus = `unsandboxed (opted in; ${prob})`;
+		this.sandboxResolved = true;
+		return false;
 	}
 
 	ledger(row: Record<string, unknown>): void {
@@ -399,7 +455,7 @@ export class Job {
 			this.d.log(`[${task.id}] ${label}: running`);
 			mkdirp(rd);
 			// Every arm runs the same way, so a contrast never comes from the sandbox.
-			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
+			const sandboxed = await this.resolveSandbox();
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			const r = await runPi({
 				agentDir: join(wd, "agent"),
@@ -650,7 +706,7 @@ export class Job {
 			const runId = `${scopeDir}.${label}`.replace(/\//g, ".");
 			const editorThinking = this.d.config.editorThinkingLevel;
 			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(runId), editorThinking);
-			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
+			const sandboxed = await this.resolveSandbox();
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			const useLoopGuard = opts?.loopGuard ?? this.d.config.editorLoopGuard !== false;
 			const loopGuardCfg = useLoopGuard
@@ -896,50 +952,57 @@ export class Job {
 		}
 	}
 
-	/**
-	 * One task through Propose → Probe → Compose (scaled by k in parallel+selector or
-	 * sequential mode per Harness² §2.2, and multi-run probes per App. E.6), then
-	 * (harnessing level) Reflect and Update.
-	 * `opts.library` null is the paper's w/o-library ablation: editors see an empty library and
-	 * nothing is written. `opts.write` false freezes the library (held-out measurement).
-	 */
-	async trainTask(task: Task, opts: TrainOpts = { library: this.lib, write: true }): Promise<TaskSummary> {
-		const H = this.d.owned;
-		const arm = opts.arm ?? "";
-		const lib = opts.library;
-		const scope = join("tasks", task.id, arm || "train");
-		const st = (s: Stage, detail: string) => this.d.stage?.(s, detail);
-		const baseProbes = Math.max(1, this.d.config.probes ?? 1);
-		const baseK = Math.max(1, this.d.config.recursionK ?? 1);
-		const baseMode = this.d.config.recursionMode ?? "parallel";
-		const adaptiveOn = Boolean(this.d.config.adaptiveBudget);
-		let probes = baseProbes;
+	/** Execute once and retry once if unusable (zero-settle glitch, timeout, model error). */
+	private async executeWithRetry(
+		task: Task,
+		overlay: Tree,
+		label: string,
+		keepWorkspace: boolean,
+	): Promise<{ label: string; meta: RunMeta }> {
+		let meta = await this.execute(task, overlay, label, { keepWorkspace });
+		let usedLabel = label;
+		if (!isUsableRun(meta)) {
+			this.d.log(`[${task.id}] ${label} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
+			usedLabel = `${label}_retry`;
+			meta = await this.execute(task, overlay, usedLabel, { keepWorkspace });
+		}
+		return { label: usedLabel, meta };
+	}
+
+	/** Reference execution phase: standard multi-probe or adaptive ref1 + fast_exit/escalation (Paper App. F/G). */
+	private async runReferencePhase(
+		task: Task,
+		opts: {
+			arm: string;
+			H: Tree;
+			scope: string;
+			keepWorkspace: boolean;
+			baseK: number;
+			baseProbes: number;
+			baseMode: "parallel" | "sequential";
+			adaptiveOn: boolean;
+			st: (s: Stage, detail: string) => void;
+		},
+	): Promise<{
+		refs: RunMeta[];
+		usableRefLabels: string[];
+		names: string[];
+		k: number;
+		probes: number;
+		mode: "parallel" | "sequential";
+		adaptiveDecision?: AdaptiveDecision;
+		fastExit?: { label: string; decision: AdaptiveDecision };
+	}> {
+		const { arm, H, scope, keepWorkspace, baseK, baseProbes, baseMode, adaptiveOn, st } = opts;
 		let k = baseK;
-		let mode: "parallel" | "sequential" = baseMode;
+		let probes = baseProbes;
+		let mode = baseMode;
 		let adaptiveDecision: AdaptiveDecision | undefined;
-		const base: TaskSummary = { task: task.id, title: task.title, adoptedChanged: false, adopted: H, notes: {}, library: false, provenance: {}, used: [], revised: [], retired: [] };
-
-		const taskScoped = !!opts.taskScoped;
-		const keepWorkspace = !!opts.keepWorkspace;
-		const editorPromptMode = taskScoped ? ("editor_task" as const) : ("editor_common" as const);
-
-		const runOneRef = async (lab: string) => {
-			let meta = await this.execute(task, H, lab, { keepWorkspace });
-			let usedLabel = lab;
-			if (!isUsableRun(meta)) {
-				this.d.log(`[${task.id}] ${lab} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
-				usedLabel = `${lab}_retry`;
-				meta = await this.execute(task, H, usedLabel, { keepWorkspace });
-			}
-			return { label: usedLabel, meta };
-		};
-
 		let resolvedRefs: Array<{ label: string; meta: RunMeta }>;
+
 		if (adaptiveOn) {
-			// Adaptive recursion (Paper App. F & G): run ref1 first, decide fast_exit / standard / escalate
-			// strictly from observable execution telemetry (zero grader access).
 			st("reference", "replaying the task with your pi as it is");
-			const first = await runOneRef(`${arm}ref1`);
+			const first = await this.executeWithRetry(task, H, `${arm}ref1`, keepWorkspace);
 			resolvedRefs = [first];
 			if (isUsableRun(first.meta)) {
 				const firstDeliv = this.view(task, first.label).deliverable;
@@ -979,9 +1042,14 @@ export class Job {
 					writeJson(join(this.dir, scope, "adopted.json"), H);
 					writeJson(join(this.dir, scope, "final_label.json"), { finalLabel: first.label, refLabel: first.label });
 					return {
-						...base,
-						notes: { adaptive: `FAST_EXIT -> ${adaptiveDecision.reasons.join("; ")}` },
-						adaptive: adaptiveDecision,
+						refs: [first.meta],
+						usableRefLabels: [first.label],
+						names: [],
+						k,
+						probes,
+						mode,
+						adaptiveDecision,
+						fastExit: { label: first.label, decision: adaptiveDecision },
 					};
 				}
 				k = adaptiveDecision.effectiveK;
@@ -991,7 +1059,7 @@ export class Job {
 				if (extraCount > 0) {
 					st("reference", `escalated: running ${extraCount} additional reference run${extraCount > 1 ? "s" : ""}`);
 					const extraLabels = Array.from({ length: extraCount }, (_, i) => `${arm}ref${i + 2}`);
-					const extraRefs = await Promise.all(extraLabels.map((lab) => runOneRef(lab)));
+					const extraRefs = await Promise.all(extraLabels.map((lab) => this.executeWithRetry(task, H, lab, keepWorkspace)));
 					resolvedRefs.push(...extraRefs);
 				}
 			}
@@ -1000,8 +1068,9 @@ export class Job {
 			const baseCount = Math.max(probes, k);
 			const rawRefLabels = Array.from({ length: baseCount }, (_, i) => `${arm}ref${i + 1}`);
 			st("reference", baseCount > 1 ? `replaying the task ${baseCount}× with your pi as it is` : "replaying the task with your pi as it is");
-			resolvedRefs = await Promise.all(rawRefLabels.map((lab) => runOneRef(lab)));
+			resolvedRefs = await Promise.all(rawRefLabels.map((lab) => this.executeWithRetry(task, H, lab, keepWorkspace)));
 		}
+
 		const refs = resolvedRefs.map((x) => x.meta);
 		const usableRefLabels = resolvedRefs.filter((x) => isUsableRun(x.meta)).map((x) => x.label);
 		for (const ref of refs) {
@@ -1010,313 +1079,293 @@ export class Job {
 		await this.refreshSkills(); // a skill created in the user's pi while this job runs is caught too
 		const names = await task.names([...new Set(refs.flatMap((r) => r.touched))]);
 		for (const n of names) this.forbidden.add(n);
-		if (!usableRefLabels.length) {
-			this.d.log(`[${task.id}] reference run unusable after retry (rc=${refs[0].rc}, ${refs[0].modelErrors.length} model errors); skipping`);
-			return { ...base, skipped: "reference run unusable" };
+		return { refs, usableRefLabels, names, k, probes, mode, adaptiveDecision };
+	}
+
+	/** Probe unique parallel k > 1 compositions and run harness-blind Final Selection (Harness² §2.2.2). */
+	private async selectParallelCompositions(
+		task: Task,
+		opts: {
+			arm: string;
+			scope: string;
+			stepSuffix: string;
+			curH: Tree;
+			usableRefLabels: string[];
+			usableCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }>;
+			composers: Array<{ label: string; res: EditResult }>;
+			probes: number;
+			keepWorkspace: boolean;
+			notes: Record<string, string>;
+			st: (s: Stage, detail: string) => void;
+		},
+	): Promise<{ next: Tree; probe: string | null; composeNotes: string }> {
+		const { arm, scope, stepSuffix, curH, usableRefLabels, usableCands, composers, probes, keepWorkspace, notes, st } = opts;
+		const uniqueComps: Array<{ hash: string; tree: Tree; probeLabels: string[]; alreadyProbed: boolean; sourceNotes: string }> = [];
+		for (const c of composers) {
+			if (treesEqual(c.res.tree, curH)) continue;
+			const h = treeHash(c.res.tree);
+			if (uniqueComps.some((u) => u.hash === h)) continue;
+			const reused = usableCands.find((x) => treesEqual(x.r.tree, c.res.tree));
+			const pLabels = reused ? reused.probeLabels : this.probeLabels(`${arm}comp_${uniqueComps.length + 1}${stepSuffix}`, probes);
+			uniqueComps.push({ hash: h, tree: c.res.tree, probeLabels: pLabels, alreadyProbed: !!reused, sourceNotes: c.res.notes });
+		}
+		if (!uniqueComps.length) {
+			return { next: curH, probe: null, composeNotes: composers.map((c) => c.res.notes).join("\n\n") };
 		}
 
-		const notes: Record<string, string> = {};
-		let allEdits: EditResult[] = [];
-		let allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }> = [];
-		const checkpoints: Array<{ step: number; label: string; harness: Tree; notes: string }> = [];
-		const seqRounds: Array<{
-			step: number;
-			base: Tree;
-			cands: Array<{ id: string; r: EditResult; probeLabels: string[] }>;
-			checkpoint?: { label: string; harness: Tree; notes: string };
-		}> = [];
-		let adopted: Tree = H;
-		let adoptedProbe: string | null = null;
-		let composeSummaryNotes = "";
-
-		const runStep = async (stepNo: number, curH: Tree, curRefs: string[]) => {
-			const isSeq = k > 1 && mode === "sequential";
-			const stepSuffix = isSeq ? `_s${stepNo}` : "";
-			const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
-			st(
-				"propose",
-				`${isSeq ? `step ${stepNo}/${k}: ` : ""}editors study the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
-			);
-			const activeScopes: readonly string[] = this.d.config.enableExtensions ? [...SCOPES, "mech"] : SCOPES;
-			const candsPerScope = mode === "parallel" ? k : 1;
-			const primaryRollout = this.view(task, curRefs[0]).trajectory;
-			const proposeJobs = activeScopes.flatMap((s) =>
-				Array.from({ length: candsPerScope }, (_, ci) => ({ s, idx: ci + 1, id: `${s}${ci + 1}${stepSuffix}` })),
-			);
-			const edits = await Promise.all(
-				proposeJobs.map(({ s, idx, id }) => {
-					const extra =
-						candsPerScope > 1
-							? `\n\nYou are candidate ${idx} of ${candsPerScope} on this dimension, drawn independently from the same evidence. Do not hedge toward an average — commit to the single most defensible version of your dimension. A later stage compares and merges.\n`
-							: "";
-					return this.editor(
-						scope,
-						id,
-						prompt(`propose_${s}`) + extra,
-						async (c) => {
-							await this.baseContext(task, c, curRefs, lib);
-							if (seqRounds.length) this.writeSequentialHistory(task, c, seqRounds);
-						},
-						curH,
-						task.hiddenMarkers,
-						undefined,
-						{
-							hiddenPaths: task.hiddenPaths,
-							allowWorkspaceFacts: taskScoped,
-							commonPrompt: editorPromptMode,
-							...(s === "mech" ? { rollout: primaryRollout } : {}),
-						},
-					);
-				}),
-			);
-			allEdits.push(...edits);
-			const cands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }> = [];
-			for (const [i, r] of edits.entries()) {
-				const id = proposeJobs[i].id;
-				notes[id] = r.notes;
-				if (treesEqual(r.tree, curH)) continue; // KEEP_BASE
-				const same = cands.find((c) => treesEqual(c.r.tree, r.tree));
-				const baseProbe = same ? same.probe : `${arm}probe_${id}`;
-				cands.push({ id, r, probe: baseProbe, probeLabels: this.probeLabels(baseProbe, probes), base: curH });
-			}
-			allCands.push(...cands);
-			if (!cands.length) return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every editor kept the harness", cands: [] as typeof cands };
-
-			const uniqueProbes = new Map<string, Tree>();
-			for (const c of cands) for (const lab of c.probeLabels) if (!uniqueProbes.has(lab)) uniqueProbes.set(lab, c.r.tree);
-			let probed = 0;
-			const probeMsg = () => `testing ${cands.length} candidate${cands.length > 1 ? "s" : ""} (${probed}/${uniqueProbes.size} runs)`;
-			st("probe", probeMsg());
-			const resolvedProbes = new Map<string, { label: string; meta: RunMeta }>();
-			await Promise.all(
-				[...uniqueProbes].map(async ([lab, tree]) => {
-					let meta = await this.execute(task, tree, lab, { keepWorkspace });
-					let usedLabel = lab;
-					if (!isUsableRun(meta)) {
-						this.d.log(`[${task.id}] ${lab} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
-						usedLabel = `${lab}_retry`;
-						meta = await this.execute(task, tree, usedLabel, { keepWorkspace });
-					}
-					resolvedProbes.set(lab, { label: usedLabel, meta });
-					probed++;
-					st("probe", probeMsg());
-				}),
-			);
-
-			const usableCands: typeof cands = [];
-			for (const c of cands) {
-				const goodLabels = c.probeLabels
-					.map((l) => resolvedProbes.get(l))
+		const compProbes = new Map<string, { label: string; meta: RunMeta }>();
+		const toProbe = uniqueComps.flatMap((u) => u.probeLabels.map((lab) => ({ lab, tree: u.tree })));
+		await Promise.all(
+			toProbe.map(async ({ lab, tree }) => {
+				if (compProbes.has(lab)) return;
+				compProbes.set(lab, await this.executeWithRetry(task, tree, lab, keepWorkspace));
+			}),
+		);
+		const usableComps = uniqueComps
+			.map((u) => ({
+				...u,
+				probeLabels: u.probeLabels
+					.map((l) => compProbes.get(l))
 					.filter((x): x is { label: string; meta: RunMeta } => !!x && isUsableRun(x.meta))
-					.map((x) => x.label);
-				if (!goodLabels.length) {
-					this.d.log(`[${task.id}] probe ${c.id} unusable after retry; excluding from compose`);
-					continue;
-				}
-				c.probeLabels = goodLabels;
-				c.probe = goodLabels[0];
-				usableCands.push(c);
-			}
-			if (!usableCands.length) {
-				return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every candidate probe was unusable after retry", cands: [] as typeof cands };
-			}
+					.map((x) => x.label),
+			}))
+			.filter((u) => u.probeLabels.length > 0);
+		if (!usableComps.length) {
+			return { next: curH, probe: null, composeNotes: "KEEP_BASE -> every composed probe was unusable after retry" };
+		}
 
-			const compCount = mode === "parallel" ? k : 1;
-			st("compose", compCount > 1 ? `running ${compCount} independent composers` : isSeq ? `composing checkpoint ${stepNo}/${k}` : "keeping only the edits the runs support");
-			const buildComposePrompt = (j: number): string => {
-				if (!isSeq) return prompt("compose").replaceAll("{j}", String(j)).replaceAll("{k}", String(compCount));
-				const isFirst = stepNo === 1;
-				const isLast = stepNo === k;
-				const openingLine = isLast
-					? `You are composing checkpoint ${stepNo} of ${k} (the FINAL round) in a sequential adaptation loop.`
-					: `You are composing checkpoint ${stepNo} of ${k} in a sequential adaptation loop.`;
-				const roundNote = isFirst
-					? "This is the FIRST round, so the only evidence is the base rollouts and this round's candidates."
-					: "Inspect both this round's pool and `context/history/` from earlier rounds before deciding.";
-				const jobLine = isLast
-					? "Compose THE FINAL harness from the WHOLE history rather than just this round."
-					: `Compose checkpoint ${stepNo}, which the next round will build on.`;
-				return prompt("compose_seq")
-					.replaceAll("{t}", String(stepNo))
-					.replaceAll("{k}", String(k))
-					.replaceAll("{openingLine}", openingLine)
-					.replaceAll("{roundNote}", roundNote)
-					.replaceAll("{jobLine}", jobLine);
-			};
+		const selectorPool = [
+			{ harness: curH, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+			...usableComps.map((u) => ({ harness: u.tree, runLabel: u.probeLabels[0], notes: u.sourceNotes, isBase: false })),
+		];
+		st("compose", `anonymized selector choosing among ${selectorPool.length} deliverables (harness-blind)`);
+		const selected = await this.runFinalSelector(task, scope, `select${stepSuffix}`, selectorPool, curH, usableRefLabels[0]);
+		notes[`select${stepSuffix}`] = selected.notes;
+		return { next: selected.tree, probe: selected.probe, composeNotes: selected.notes };
+	}
 
-			const composers = await Promise.all(
-				Array.from({ length: compCount }, (_, idx) => {
-					const j = idx + 1;
-					const cLabel = `compose${j}${stepSuffix}`;
-					return this.editor(
-						scope,
-						cLabel,
-						buildComposePrompt(j),
-						async (ctx) => {
-							await this.baseContext(task, ctx, curRefs, lib);
-							if (seqRounds.length) this.writeSequentialHistory(task, ctx, seqRounds);
-							this.writePoolSummary(
-								task,
-								ctx,
-								curRefs,
-								usableCands.map((c) => ({ id: c.id, labels: c.probeLabels })),
-							);
-							for (const c of usableCands) {
-								const pd = join(ctx, "pool", c.id);
-								writeTree(c.r.tree, join(pd, "harness"));
-								writeText(join(pd, "diff.patch"), treeDiff(curH, c.r.tree) || "(identical to current harness)");
-								writeText(join(pd, "notes.md"), c.r.notes);
-								this.writePoolRollouts(task, pd, c.probeLabels);
-							}
-						},
-						curH,
-						task.hiddenMarkers,
-						undefined,
-						{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: taskScoped, commonPrompt: editorPromptMode },
-					).then((res) => ({ label: cLabel, res }));
-				}),
-			);
-			for (const c of composers) notes[c.label] = c.res.notes;
+	/** One contrastive Propose → Probe → Compose step Φ (Harness² §2.2). */
+	private async runProposeProbeComposeStep(
+		task: Task,
+		opts: {
+			stepNo: number;
+			curH: Tree;
+			curRefs: string[];
+			usableRefLabels: string[];
+			arm: string;
+			scope: string;
+			lib: Library | null;
+			k: number;
+			probes: number;
+			mode: "parallel" | "sequential";
+			taskScoped: boolean;
+			keepWorkspace: boolean;
+			editorPromptMode: "editor_task" | "editor_common";
+			seqRounds: Array<{
+				step: number;
+				base: Tree;
+				cands: Array<{ id: string; r: EditResult; probeLabels: string[] }>;
+				checkpoint?: { label: string; harness: Tree; notes: string };
+			}>;
+			notes: Record<string, string>;
+			allEdits: EditResult[];
+			allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }>;
+			st: (s: Stage, detail: string) => void;
+		},
+	): Promise<{
+		next: Tree;
+		probe: string | null;
+		composeNotes: string;
+		cands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }>;
+	}> {
+		const { stepNo, curH, curRefs, usableRefLabels, arm, scope, lib, k, probes, mode, taskScoped, keepWorkspace, editorPromptMode, seqRounds, notes, allEdits, allCands, st } = opts;
+		const isSeq = k > 1 && mode === "sequential";
+		const stepSuffix = isSeq ? `_s${stepNo}` : "";
+		const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
+		st(
+			"propose",
+			`${isSeq ? `step ${stepNo}/${k}: ` : ""}editors study the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
+		);
+		const activeScopes: readonly string[] = this.d.config.enableExtensions ? [...SCOPES, "mech"] : SCOPES;
+		const candsPerScope = mode === "parallel" ? k : 1;
+		const primaryRollout = this.view(task, curRefs[0]).trajectory;
+		const proposeJobs = activeScopes.flatMap((s) =>
+			Array.from({ length: candsPerScope }, (_, ci) => ({ s, idx: ci + 1, id: `${s}${ci + 1}${stepSuffix}` })),
+		);
+		const edits = await Promise.all(
+			proposeJobs.map(({ s, idx, id }) => {
+				const extra =
+					candsPerScope > 1
+						? `\n\nYou are candidate ${idx} of ${candsPerScope} on this dimension, drawn independently from the same evidence. Do not hedge toward an average — commit to the single most defensible version of your dimension. A later stage compares and merges.\n`
+						: "";
+				return this.editor(
+					scope,
+					id,
+					prompt(`propose_${s}`) + extra,
+					async (c) => {
+						await this.baseContext(task, c, curRefs, lib);
+						if (seqRounds.length) this.writeSequentialHistory(task, c, seqRounds);
+					},
+					curH,
+					task.hiddenMarkers,
+					undefined,
+					{
+						hiddenPaths: task.hiddenPaths,
+						allowWorkspaceFacts: taskScoped,
+						commonPrompt: editorPromptMode,
+						...(s === "mech" ? { rollout: primaryRollout } : {}),
+					},
+				);
+			}),
+		);
+		allEdits.push(...edits);
+		const cands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }> = [];
+		for (const [i, r] of edits.entries()) {
+			const id = proposeJobs[i].id;
+			notes[id] = r.notes;
+			if (treesEqual(r.tree, curH)) continue; // KEEP_BASE
+			const same = cands.find((c) => treesEqual(c.r.tree, r.tree));
+			const baseProbe = same ? same.probe : `${arm}probe_${id}`;
+			cands.push({ id, r, probe: baseProbe, probeLabels: this.probeLabels(baseProbe, probes), base: curH });
+		}
+		allCands.push(...cands);
+		if (!cands.length) return { next: curH, probe: null, composeNotes: "KEEP_BASE -> every editor kept the harness", cands: [] };
 
-			if (composers.length === 1) {
-				const chosen = composers[0].res.tree;
-				const reused = usableCands.find((c) => treesEqual(c.r.tree, chosen));
-				return { next: chosen, probe: reused ? reused.probeLabels[0] : null, composeNotes: composers[0].res.notes, cands: usableCands };
+		const uniqueProbes = new Map<string, Tree>();
+		for (const c of cands) for (const lab of c.probeLabels) if (!uniqueProbes.has(lab)) uniqueProbes.set(lab, c.r.tree);
+		let probed = 0;
+		const probeMsg = () => `testing ${cands.length} candidate${cands.length > 1 ? "s" : ""} (${probed}/${uniqueProbes.size} runs)`;
+		st("probe", probeMsg());
+		const resolvedProbes = new Map<string, { label: string; meta: RunMeta }>();
+		await Promise.all(
+			[...uniqueProbes].map(async ([lab, tree]) => {
+				resolvedProbes.set(lab, await this.executeWithRetry(task, tree, lab, keepWorkspace));
+				probed++;
+				st("probe", probeMsg());
+			}),
+		);
+
+		const usableCands: typeof cands = [];
+		for (const c of cands) {
+			const goodLabels = c.probeLabels
+				.map((l) => resolvedProbes.get(l))
+				.filter((x): x is { label: string; meta: RunMeta } => !!x && isUsableRun(x.meta))
+				.map((x) => x.label);
+			if (!goodLabels.length) {
+				this.d.log(`[${task.id}] probe ${c.id} unusable after retry; excluding from compose`);
+				continue;
 			}
+			c.probeLabels = goodLabels;
+			c.probe = goodLabels[0];
+			usableCands.push(c);
+		}
+		if (!usableCands.length) {
+			return { next: curH, probe: null, composeNotes: "KEEP_BASE -> every candidate probe was unusable after retry", cands: [] };
+		}
 
-			// Parallel k > 1: deduplicate non-base compositions, probe EVERY distinct composition
-			// (even if only 1 novel composition exists), then run the harness-blind Final Selector
-			// over [unmodified base + all probed compositions] (Harness² §2.2.2).
-			const uniqueComps: Array<{ hash: string; tree: Tree; probeLabels: string[]; alreadyProbed: boolean; sourceNotes: string }> = [];
-			for (const c of composers) {
-				if (treesEqual(c.res.tree, curH)) continue;
-				const h = treeHash(c.res.tree);
-				if (uniqueComps.some((u) => u.hash === h)) continue;
-				const reused = usableCands.find((x) => treesEqual(x.r.tree, c.res.tree));
-				const pLabels = reused ? reused.probeLabels : this.probeLabels(`${arm}comp_${uniqueComps.length + 1}${stepSuffix}`, probes);
-				uniqueComps.push({ hash: h, tree: c.res.tree, probeLabels: pLabels, alreadyProbed: !!reused, sourceNotes: c.res.notes });
-			}
-			if (!uniqueComps.length) {
-				return { next: curH, probe: null, composeNotes: composers.map((c) => c.res.notes).join("\n\n"), cands: usableCands };
-			}
-
-			const compProbes = new Map<string, { label: string; meta: RunMeta }>();
-			const toProbe = uniqueComps.flatMap((u) => u.probeLabels.map((lab) => ({ lab, tree: u.tree })));
-			await Promise.all(
-				toProbe.map(async ({ lab, tree }) => {
-					if (compProbes.has(lab)) return;
-					let meta = await this.execute(task, tree, lab, { keepWorkspace });
-					let usedLabel = lab;
-					if (!isUsableRun(meta)) {
-						usedLabel = `${lab}_retry`;
-						meta = await this.execute(task, tree, usedLabel, { keepWorkspace });
-					}
-					compProbes.set(lab, { label: usedLabel, meta });
-				}),
-			);
-			const usableComps = uniqueComps
-				.map((u) => ({
-					...u,
-					probeLabels: u.probeLabels
-						.map((l) => compProbes.get(l))
-						.filter((x): x is { label: string; meta: RunMeta } => !!x && isUsableRun(x.meta))
-						.map((x) => x.label),
-				}))
-				.filter((u) => u.probeLabels.length > 0);
-			if (!usableComps.length) {
-				return { next: curH, probe: null, composeNotes: "KEEP_BASE -> every composed probe was unusable after retry", cands: usableCands };
-			}
-
-			// Harness-blind Final Selection over [base deliverable + all composed deliverables].
-			const selectorPool = [
-				{ harness: curH, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
-				...usableComps.map((u) => ({ harness: u.tree, runLabel: u.probeLabels[0], notes: u.sourceNotes, isBase: false })),
-			];
-			st("compose", `anonymized selector choosing among ${selectorPool.length} deliverables (harness-blind)`);
-			const selected = await this.runFinalSelector(task, scope, `select${stepSuffix}`, selectorPool, curH, usableRefLabels[0]);
-			notes[`select${stepSuffix}`] = selected.notes;
-			return {
-				next: selected.tree,
-				probe: selected.probe,
-				composeNotes: selected.notes,
-				cands: usableCands,
-			};
+		const compCount = mode === "parallel" ? k : 1;
+		st("compose", compCount > 1 ? `running ${compCount} independent composers` : isSeq ? `composing checkpoint ${stepNo}/${k}` : "keeping only the edits the runs support");
+		const buildComposePrompt = (j: number): string => {
+			if (!isSeq) return prompt("compose").replaceAll("{j}", String(j)).replaceAll("{k}", String(compCount));
+			const isFirst = stepNo === 1;
+			const isLast = stepNo === k;
+			const openingLine = isLast
+				? `You are composing checkpoint ${stepNo} of ${k} (the FINAL round) in a sequential adaptation loop.`
+				: `You are composing checkpoint ${stepNo} of ${k} in a sequential adaptation loop.`;
+			const roundNote = isFirst
+				? "This is the FIRST round, so the only evidence is the base rollouts and this round's candidates."
+				: "Inspect both this round's pool and `context/history/` from earlier rounds before deciding.";
+			const jobLine = isLast
+				? "Compose THE FINAL harness from the WHOLE history rather than just this round."
+				: `Compose checkpoint ${stepNo}, which the next round will build on.`;
+			return prompt("compose_seq")
+				.replaceAll("{t}", String(stepNo))
+				.replaceAll("{k}", String(k))
+				.replaceAll("{openingLine}", openingLine)
+				.replaceAll("{roundNote}", roundNote)
+				.replaceAll("{jobLine}", jobLine);
 		};
 
-		if (k > 1 && mode === "sequential") {
-			let curH = H;
-			let curRefs = [...usableRefLabels];
-			const stepNotes: string[] = [];
-			for (let s = 1; s <= k; s++) {
-				const step = await runStep(s, curH, curRefs);
-				stepNotes.push(`### Step ${s}/${k}\n${step.composeNotes}`);
-				const roundRec: (typeof seqRounds)[number] = {
-					step: s,
-					base: curH,
-					cands: step.cands.map((c) => ({ id: c.id, r: c.r, probeLabels: c.probeLabels })),
-				};
-				if (treesEqual(step.next, curH)) {
-					seqRounds.push(roundRec);
-					if (adaptiveOn || (s === 1 && !step.cands.length)) break;
-					continue;
-				}
-				let nextLab = step.probe ?? `${arm}seq_${s}`;
-				if (!step.probe) {
-					let m = await this.execute(task, step.next, nextLab, { keepWorkspace });
-					if (!isUsableRun(m)) {
-						nextLab = `${nextLab}_retry`;
-						m = await this.execute(task, step.next, nextLab, { keepWorkspace });
-					}
-					if (!isUsableRun(m)) {
-						this.d.log(`[${task.id}] sequential checkpoint ${s} unusable after retry; keeping previous harness`);
-						seqRounds.push(roundRec);
-						break;
-					}
-				}
-				curH = step.next;
-				adoptedProbe = nextLab;
-				const cpEntry = { step: s, label: nextLab, harness: curH, notes: step.composeNotes };
-				checkpoints.push(cpEntry);
-				roundRec.checkpoint = { label: nextLab, harness: curH, notes: step.composeNotes };
-				seqRounds.push(roundRec);
-				if (!curRefs.includes(nextLab)) curRefs = [...curRefs, nextLab];
-			}
+		const composers = await Promise.all(
+			Array.from({ length: compCount }, (_, idx) => {
+				const j = idx + 1;
+				const cLabel = `compose${j}${stepSuffix}`;
+				return this.editor(
+					scope,
+					cLabel,
+					buildComposePrompt(j),
+					async (ctx) => {
+						await this.baseContext(task, ctx, curRefs, lib);
+						if (seqRounds.length) this.writeSequentialHistory(task, ctx, seqRounds);
+						this.writePoolSummary(
+							task,
+							ctx,
+							curRefs,
+							usableCands.map((c) => ({ id: c.id, labels: c.probeLabels })),
+						);
+						for (const c of usableCands) {
+							const pd = join(ctx, "pool", c.id);
+							writeTree(c.r.tree, join(pd, "harness"));
+							writeText(join(pd, "diff.patch"), treeDiff(curH, c.r.tree) || "(identical to current harness)");
+							writeText(join(pd, "notes.md"), c.r.notes);
+							this.writePoolRollouts(task, pd, c.probeLabels);
+						}
+					},
+					curH,
+					task.hiddenMarkers,
+					undefined,
+					{ hiddenPaths: task.hiddenPaths, allowWorkspaceFacts: taskScoped, commonPrompt: editorPromptMode },
+				).then((res) => ({ label: cLabel, res }));
+			}),
+		);
+		for (const c of composers) notes[c.label] = c.res.notes;
 
-			// Harness² §2.2.2 Final Selection for sequential k > 1: compare base + unique checkpoints blindly.
-			const uniqueSeqPool: Array<{ harness: Tree; runLabel: string; notes: string; isBase: boolean }> = [
-				{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
-			];
-			const seenHashes = new Set<string>([treeHash(H)]);
-			for (const cp of checkpoints) {
-				const h = treeHash(cp.harness);
-				if (seenHashes.has(h)) continue;
-				seenHashes.add(h);
-				uniqueSeqPool.push({ harness: cp.harness, runLabel: cp.label, notes: cp.notes, isBase: false });
-			}
-			if (uniqueSeqPool.length > 1) {
-				st("compose", `anonymized selector choosing among ${uniqueSeqPool.length} deliverables (harness-blind)`);
-				const selected = await this.runFinalSelector(task, scope, "select", uniqueSeqPool, H, usableRefLabels[0]);
-				notes.select = selected.notes;
-				adopted = selected.tree;
-				adoptedProbe = selected.probe;
-				composeSummaryNotes = `${stepNotes.join("\n\n")}\n\n### Final Selection\n${selected.notes}`.trim();
-			} else {
-				adopted = curH;
-				composeSummaryNotes = stepNotes.join("\n\n");
-			}
-		} else {
-			const step = await runStep(1, H, usableRefLabels);
-			adopted = step.next;
-			adoptedProbe = step.probe;
-			composeSummaryNotes = step.composeNotes;
+		if (composers.length === 1) {
+			const chosen = composers[0].res.tree;
+			const reused = usableCands.find((c) => treesEqual(c.r.tree, chosen));
+			return { next: chosen, probe: reused ? reused.probeLabels[0] : null, composeNotes: composers[0].res.notes, cands: usableCands };
 		}
 
-		if (!allCands.length) {
-			this.d.log(`[${task.id}] every editor kept the base harness; nothing to compose`);
-			return { ...base, notes, ...(adaptiveDecision ? { adaptive: adaptiveDecision } : {}) };
-		}
+		const picked = await this.selectParallelCompositions(task, {
+			arm,
+			scope,
+			stepSuffix,
+			curH,
+			usableRefLabels,
+			usableCands,
+			composers,
+			probes,
+			keepWorkspace,
+			notes,
+			st,
+		});
+		return { ...picked, cands: usableCands };
+	}
+
+	/** Final verification run, F10 mechanical fallback, and k=1 harness-blind selection guard. */
+	private async finalizeAdoptedHarness(
+		task: Task,
+		opts: {
+			H: Tree;
+			arm: string;
+			scope: string;
+			k: number;
+			keepWorkspace: boolean;
+			usableRefLabels: string[];
+			allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }>;
+			adopted: Tree;
+			adoptedProbe: string | null;
+			composeSummaryNotes: string;
+			notes: Record<string, string>;
+			st: (s: Stage, detail: string) => void;
+		},
+	): Promise<{ adopted: Tree; finalLabel: string; composeSummaryNotes: string }> {
+		const { H, arm, scope, k, keepWorkspace, usableRefLabels, allCands, notes, st } = opts;
+		let adopted = opts.adopted;
+		let composeSummaryNotes = opts.composeSummaryNotes;
 		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
-		let finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
+		let finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : opts.adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
+
 		if (finalLabel === `${arm}final1`) {
 			st("check", "running the merged fix once, to see it work as a whole");
 			const finMeta = await this.execute(task, adopted, finalLabel, { keepWorkspace });
@@ -1325,9 +1374,7 @@ export class Job {
 			// already exists, fall back to the cleanest non-capped verified run.
 			if (!isUsableRun(finMeta) || finMeta.budgetExceeded) {
 				const cleanProbes = allCands
-					.flatMap((c) =>
-						c.probeLabels.map((lab) => ({ lab, tree: c.r.tree, meta: this.readRunMeta(task, lab) })),
-					)
+					.flatMap((c) => c.probeLabels.map((lab) => ({ lab, tree: c.r.tree, meta: this.readRunMeta(task, lab) })))
 					.filter((x) => isUsableRun(x.meta) && !x.meta.budgetExceeded)
 					.sort((a, b) => a.meta.toolErrors - b.meta.toolErrors || (a.meta.turns ?? 999) - (b.meta.turns ?? 999));
 				const refMeta0 = this.readRunMeta(task, usableRefLabels[0]);
@@ -1342,6 +1389,7 @@ export class Job {
 				}
 			}
 		}
+
 		const k1SelectMode = this.d.config.finalSelectAtK1 ?? "novel";
 		const ranNovelFinal = finalLabel === `${arm}final1`;
 		const shouldBlindSelectK1 =
@@ -1368,7 +1416,32 @@ export class Job {
 			composeSummaryNotes = `${composeSummaryNotes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim();
 		}
 		writeJson(join(this.dir, scope, "adopted.json"), adopted);
+		return { adopted, finalLabel, composeSummaryNotes };
+	}
 
+	/** Compute provenance, run Experience Library reflection, and apply library updates + upkeep (Harness² §2.3). */
+	private async recordAndReflect(
+		task: Task,
+		opts: {
+			H: Tree;
+			scope: string;
+			base: TaskSummary;
+			lib: Library | null;
+			write: boolean;
+			names: string[];
+			usableRefLabels: string[];
+			allEdits: EditResult[];
+			allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }>;
+			checkpoints: Array<{ step: number; label: string; harness: Tree; notes: string }>;
+			adopted: Tree;
+			finalLabel: string;
+			composeSummaryNotes: string;
+			notes: Record<string, string>;
+			adaptiveDecision?: AdaptiveDecision;
+			st: (s: Stage, detail: string) => void;
+		},
+	): Promise<TaskSummary> {
+		const { H, scope, base, lib, write, names, usableRefLabels, allEdits, allCands, checkpoints, adopted, finalLabel, composeSummaryNotes, notes, adaptiveDecision, st } = opts;
 		// Compute library provenance AFTER any F10 fallback so `kept` and `provenance` reflect the
 		// actually adopted harness rather than a discarded degraded merge.
 		const entries = (lib?.entries() ?? []).filter((x) => x !== task.id);
@@ -1393,7 +1466,7 @@ export class Job {
 			...(adaptiveDecision ? { adaptive: adaptiveDecision } : {}),
 		};
 		writeJson(join(this.dir, scope, "final_label.json"), { finalLabel, refLabel: usableRefLabels[0] });
-		if (!opts.write) return summary; // frozen library: no reflection, no update
+		if (!write) return summary; // frozen library: no reflection, no update
 
 		st("reflect", used.length ? `writing down lessons; re-checking ${used.length} reused entr${used.length === 1 ? "y" : "ies"}` : "writing down the lessons the runs support");
 		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used, usableRefLabels[0], checkpoints);
@@ -1437,6 +1510,243 @@ export class Job {
 			});
 		}
 		return summary;
+	}
+
+	/**
+	 * One task through Propose → Probe → Compose (scaled by k in parallel+selector or
+	 * sequential mode per Harness² §2.2, and multi-run probes per App. E.6), then
+	 * (harnessing level) Reflect and Update.
+	 * `opts.library` null is the paper's w/o-library ablation: editors see an empty library and
+	 * nothing is written. `opts.write` false freezes the library (held-out measurement).
+	 */
+	async trainTask(task: Task, opts: TrainOpts = { library: this.lib, write: true }): Promise<TaskSummary> {
+		const H = this.d.owned;
+		const arm = opts.arm ?? "";
+		const lib = opts.library;
+		const scope = join("tasks", task.id, arm || "train");
+		const st = (s: Stage, detail: string) => this.d.stage?.(s, detail);
+		const baseProbes = Math.max(1, this.d.config.probes ?? 1);
+		const baseK = Math.max(1, this.d.config.recursionK ?? 1);
+		const baseMode = this.d.config.recursionMode ?? "parallel";
+		const adaptiveOn = Boolean(this.d.config.adaptiveBudget);
+		const taskScoped = !!opts.taskScoped;
+		const keepWorkspace = !!opts.keepWorkspace;
+		const editorPromptMode = taskScoped ? ("editor_task" as const) : ("editor_common" as const);
+		const base: TaskSummary = { task: task.id, title: task.title, adoptedChanged: false, adopted: H, notes: {}, library: false, provenance: {}, used: [], revised: [], retired: [] };
+
+		const refPhase = await this.runReferencePhase(task, { arm, H, scope, keepWorkspace, baseK, baseProbes, baseMode, adaptiveOn, st });
+		if (refPhase.fastExit) {
+			return {
+				...base,
+				notes: { adaptive: `FAST_EXIT -> ${refPhase.fastExit.decision.reasons.join("; ")}` },
+				adaptive: refPhase.fastExit.decision,
+			};
+		}
+		const { refs, usableRefLabels, names, k, probes, mode, adaptiveDecision } = refPhase;
+		if (!usableRefLabels.length) {
+			this.d.log(`[${task.id}] reference run unusable after retry (rc=${refs[0].rc}, ${refs[0].modelErrors.length} model errors); skipping`);
+			return { ...base, skipped: "reference run unusable" };
+		}
+
+		const notes: Record<string, string> = {};
+		const allEdits: EditResult[] = [];
+		const allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }> = [];
+		const checkpoints: Array<{ step: number; label: string; harness: Tree; notes: string }> = [];
+		const seqRounds: Array<{
+			step: number;
+			base: Tree;
+			cands: Array<{ id: string; r: EditResult; probeLabels: string[] }>;
+			checkpoint?: { label: string; harness: Tree; notes: string };
+		}> = [];
+		let adopted: Tree = H;
+		let adoptedProbe: string | null = null;
+		let composeSummaryNotes = "";
+
+		if (k > 1 && mode === "sequential") {
+			let curH = H;
+			let curRefs = [...usableRefLabels];
+			const stepNotes: string[] = [];
+			for (let s = 1; s <= k; s++) {
+				const step = await this.runProposeProbeComposeStep(task, {
+					stepNo: s,
+					curH,
+					curRefs,
+					usableRefLabels,
+					arm,
+					scope,
+					lib,
+					k,
+					probes,
+					mode,
+					taskScoped,
+					keepWorkspace,
+					editorPromptMode,
+					seqRounds,
+					notes,
+					allEdits,
+					allCands,
+					st,
+				});
+				stepNotes.push(`### Step ${s}/${k}\n${step.composeNotes}`);
+				const roundRec: (typeof seqRounds)[number] = {
+					step: s,
+					base: curH,
+					cands: step.cands.map((c) => ({ id: c.id, r: c.r, probeLabels: c.probeLabels })),
+				};
+				if (treesEqual(step.next, curH)) {
+					seqRounds.push(roundRec);
+					if (adaptiveOn || (s === 1 && !step.cands.length)) break;
+					continue;
+				}
+				let nextLab = step.probe ?? `${arm}seq_${s}`;
+				if (!step.probe) {
+					const res = await this.executeWithRetry(task, step.next, nextLab, keepWorkspace);
+					nextLab = res.label;
+					if (!isUsableRun(res.meta)) {
+						this.d.log(`[${task.id}] sequential checkpoint ${s} unusable after retry; keeping previous harness`);
+						seqRounds.push(roundRec);
+						break;
+					}
+				}
+				curH = step.next;
+				adoptedProbe = nextLab;
+				const cpEntry = { step: s, label: nextLab, harness: curH, notes: step.composeNotes };
+				checkpoints.push(cpEntry);
+				roundRec.checkpoint = { label: nextLab, harness: curH, notes: step.composeNotes };
+				seqRounds.push(roundRec);
+				if (!curRefs.includes(nextLab)) curRefs = [...curRefs, nextLab];
+			}
+
+			const uniqueSeqPool: Array<{ harness: Tree; runLabel: string; notes: string; isBase: boolean }> = [
+				{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+			];
+			const seenHashes = new Set<string>([treeHash(H)]);
+			for (const cp of checkpoints) {
+				const h = treeHash(cp.harness);
+				if (seenHashes.has(h)) continue;
+				seenHashes.add(h);
+				uniqueSeqPool.push({ harness: cp.harness, runLabel: cp.label, notes: cp.notes, isBase: false });
+			}
+			if (uniqueSeqPool.length > 1) {
+				st("compose", `anonymized selector choosing among ${uniqueSeqPool.length} deliverables (harness-blind)`);
+				const selected = await this.runFinalSelector(task, scope, "select", uniqueSeqPool, H, usableRefLabels[0]);
+				notes.select = selected.notes;
+				adopted = selected.tree;
+				adoptedProbe = selected.probe;
+				composeSummaryNotes = `${stepNotes.join("\n\n")}\n\n### Final Selection\n${selected.notes}`.trim();
+			} else {
+				adopted = curH;
+				composeSummaryNotes = stepNotes.join("\n\n");
+			}
+		} else {
+			const step = await this.runProposeProbeComposeStep(task, {
+				stepNo: 1,
+				curH: H,
+				curRefs: usableRefLabels,
+				usableRefLabels,
+				arm,
+				scope,
+				lib,
+				k,
+				probes,
+				mode,
+				taskScoped,
+				keepWorkspace,
+				editorPromptMode,
+				seqRounds,
+				notes,
+				allEdits,
+				allCands,
+				st,
+			});
+			adopted = step.next;
+			adoptedProbe = step.probe;
+			composeSummaryNotes = step.composeNotes;
+		}
+
+		if (!allCands.length) {
+			this.d.log(`[${task.id}] every editor kept the base harness; nothing to compose`);
+			return { ...base, notes, ...(adaptiveDecision ? { adaptive: adaptiveDecision } : {}) };
+		}
+
+		const finalized = await this.finalizeAdoptedHarness(task, {
+			H,
+			arm,
+			scope,
+			k,
+			keepWorkspace,
+			usableRefLabels,
+			allCands,
+			adopted,
+			adoptedProbe,
+			composeSummaryNotes,
+			notes,
+			st,
+		});
+
+		return this.recordAndReflect(task, {
+			H,
+			scope,
+			base,
+			lib,
+			write: opts.write,
+			names,
+			usableRefLabels,
+			allEdits,
+			allCands,
+			checkpoints,
+			adopted: finalized.adopted,
+			finalLabel: finalized.finalLabel,
+			composeSummaryNotes: finalized.composeSummaryNotes,
+			notes,
+			adaptiveDecision,
+			st,
+		});
+	}
+
+	/**
+	 * Best-of-N plain-retry control arm: runs `n` independent base executions with the unmodified
+	 * harness and chooses the winning deliverable using the exact same harness-blind Final Selector.
+	 */
+	async bestOfN(task: Task, n: number, opts: { arm?: string } = {}): Promise<BestOfNResult> {
+		const count = Math.max(1, Math.floor(n));
+		const tokBefore = this.totalTokens;
+		const H = this.d.owned;
+		const arm = opts.arm ?? "bon_";
+		const scope = join("tasks", task.id, `${arm}bon`);
+		const labels = Array.from({ length: count }, (_, i) => `${arm}try${i + 1}`);
+		const runs = await Promise.all(labels.map((lab) => this.executeWithRetry(task, H, lab, true)));
+		const usable = runs.filter((r) => isUsableRun(r.meta));
+		const ref = usable[0] ?? runs[0];
+		if (usable.length <= 1) {
+			return {
+				finalLabel: ref.label,
+				finalWorkspaceDir: this.runWorkspaceDir(task, ref.label),
+				refLabel: ref.label,
+				refMeta: ref.meta,
+				finalMeta: ref.meta,
+				chosenId: "single",
+				notes: "Only one usable attempt; selector skipped.",
+				totalTokens: this.totalTokens - tokBefore,
+			};
+		}
+		const pool = usable.map((u, idx) => ({
+			harness: H,
+			runLabel: u.label,
+			notes: `plain retry ${idx + 1}/${usable.length}`,
+			isBase: idx === 0,
+		}));
+		const selected = await this.runFinalSelector(task, scope, "select_bon", pool, H, ref.label);
+		return {
+			finalLabel: selected.probe,
+			finalWorkspaceDir: this.runWorkspaceDir(task, selected.probe),
+			refLabel: ref.label,
+			refMeta: ref.meta,
+			finalMeta: this.readRunMeta(task, selected.probe),
+			chosenId: selected.chosenId,
+			notes: selected.notes,
+			totalTokens: this.totalTokens - tokBefore,
+		};
 	}
 
 	/**
@@ -1604,7 +1914,7 @@ export class Job {
 			this.assertNoLeak(ws, task.hiddenMarkers);
 			const editorThinking = this.d.config.editorThinkingLevel;
 			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(`${task.id}.reflect`), editorThinking);
-			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
+			const sandboxed = await this.resolveSandbox();
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			mkdirp(od);
 			this.d.log(`[${task.id}] reflector: working`);

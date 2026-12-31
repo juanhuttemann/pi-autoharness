@@ -33,8 +33,10 @@ export interface Config {
 	verifyRuns: number;
 	/** Command used to start pi (default: the running pi). */
 	piCommand?: string[];
-	/** Run workers and editors with writes outside the run folder discarded (default: on where available). */
+	/** Run workers and editors with writes outside the run folder discarded (default: on). */
 	sandbox?: boolean;
+	/** Explicitly opt in to running without bubblewrap sandboxing when unavailable (default: false). */
+	allowUnsandboxed?: boolean;
 	/** Task-level recursion budget k (Harness² §2.2; default 1). */
 	recursionK?: number;
 	/** Recursion scaling mode when k > 1: parallel (with anonymized selector) or sequential. */
@@ -86,6 +88,7 @@ export const DEFAULTS: Config = {
 	editorTimeoutSec: 1200,
 	alwaysOnMax: 4000,
 	verifyRuns: 5,
+	allowUnsandboxed: false,
 	recursionK: 1,
 	recursionMode: "parallel",
 	probes: 1,

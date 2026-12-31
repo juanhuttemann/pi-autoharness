@@ -1,0 +1,727 @@
+import assert from "node:assert/strict";
+import type { NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { parseArgs } from "../src/args.ts";
+import { DEFAULTS, type Paths } from "../src/config.ts";
+import { Job, SandboxRequiredError } from "../src/engine.ts";
+import extension, { estimateLearnWork, fenceFor, summarizeLiveMessages } from "../src/index.ts";
+import { commitLibrary } from "../src/install.ts";
+import { Library } from "../src/library.ts";
+import { runPi } from "../src/pi.ts";
+import { Limiter } from "../src/proxy.ts";
+import { retrieveForPrompt } from "../src/retrieve.ts";
+import { sandboxProblem } from "../src/sandbox.ts";
+import { captureStart } from "../src/snapshot.ts";
+import { learnTask, readSession } from "../src/tasks.ts";
+import { rmrf, runProc } from "../src/util.ts";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-v0410-"));
+
+test("Review #1: Job refuses unsandboxed execution unless explicitly opted in, and --allow-unsandboxed parses", async () => {
+	assert.equal(parseArgs("--allow-unsandboxed --yes").allowUnsandboxed, true);
+	const prob = await sandboxProblem();
+	if (!prob) return; // On hosts with working bwrap, Job runs sandboxed by default.
+
+	const prevEnv = process.env.AUTOTUNE_ALLOW_UNSANDBOXED;
+	delete process.env.AUTOTUNE_ALLOW_UNSANDBOXED;
+	const root = tmp();
+	const agentDir = join(root, "agent");
+	const stateDir = join(agentDir, "pi-autotune");
+	const workDir = join(root, "work");
+	mkdirSync(stateDir, { recursive: true });
+	writeFileSync(join(agentDir, "settings.json"), "{}\n");
+	const limiter = new Limiter(() => 1);
+	await limiter.start();
+	try {
+		const jobRefused = new Job("sbx-refuse", {
+			paths: { agentDir, state: stateDir, work: workDir },
+			config: { ...DEFAULTS },
+			worker: "fake/m",
+			improver: "fake/m",
+			limiter,
+			routes: [],
+			owned: {},
+			log: () => {},
+			signal: new AbortController().signal,
+		});
+		await assert.rejects(() => jobRefused.init(), SandboxRequiredError);
+
+		const jobOptIn = new Job("sbx-optin", {
+			paths: { agentDir, state: stateDir, work: workDir },
+			config: { ...DEFAULTS, allowUnsandboxed: true },
+			worker: "fake/m",
+			improver: "fake/m",
+			limiter,
+			routes: [],
+			owned: {},
+			log: () => {},
+			signal: new AbortController().signal,
+		});
+		await jobOptIn.init();
+		assert.equal(jobOptIn.sandboxed, false);
+		assert.match(jobOptIn.sandboxStatus, /unsandboxed/);
+	} finally {
+		if (prevEnv !== undefined) process.env.AUTOTUNE_ALLOW_UNSANDBOXED = prevEnv;
+		await limiter.stop();
+		rmrf(root);
+	}
+});
+
+test("Review #2: runPiRpc handles early child exit with 512 KB prompt without uncaught EPIPE", async () => {
+	const root = tmp();
+	const dyingPi = join(root, "die-immediately.mjs");
+	try {
+		// Exits immediately without reading stdin, triggering EPIPE on a large write.
+		writeFileSync(dyingPi, "process.exit(1);\n");
+		const bigPrompt = "x".repeat(512 * 1024);
+		const res = await runPi({
+			agentDir: root,
+			cwd: root,
+			prompt: bigPrompt,
+			turns: [bigPrompt, "second turn"],
+			model: "fake/m",
+			eventsPath: join(root, "events.jsonl"),
+			timeoutSec: 15,
+			command: [process.execPath, dyingPi],
+		});
+		assert.equal(res.rc, 1);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("Review #3: commitLibrary with baseDir merges only changed entries and preserves mid-job retirements & concurrent additions", () => {
+	const root = tmp();
+	try {
+		const p: Paths = { agentDir: join(root, "agent"), state: join(root, "agent", "pi-autotune"), work: join(root, "work") };
+		const liveDir = join(p.state, "library");
+		const baseDir = join(root, "base");
+		const stagingDir = join(root, "staging");
+		mkdirSync(liveDir, { recursive: true });
+
+		// Seed live library before job starts.
+		const live = new Library(liveDir);
+		live.add("keep-me", { "APPEND_SYSTEM.md": "Rule A\n" }, "## Domain\nd1\n## Situation\ns1\n## Lessons\n- A\n", [], "j0", "keep-me");
+		live.add("retire-mid-job", { "APPEND_SYSTEM.md": "Rule B\n" }, "## Domain\nd2\n## Situation\ns2\n## Lessons\n- B\n", [], "j0", "retire-mid-job");
+		live.add("revise-me", { "APPEND_SYSTEM.md": "Rule C\n" }, "## Domain\nd3\n## Situation\ns3\n## Lessons\n- C\n", [], "j0", "revise-me");
+
+		// Snapshot base and staging at job start.
+		cpSync(liveDir, baseDir, { recursive: true });
+		cpSync(liveDir, stagingDir, { recursive: true });
+
+		// Concurrent activity in live library while job runs:
+		// 1. User retires "retire-mid-job".
+		live.retire("retire-mid-job", "retired by user mid-job");
+		// 2. Another session adds "added-concurrently".
+		live.add("added-concurrently", { "APPEND_SYSTEM.md": "Concurrent\n" }, "## Domain\nd4\n## Situation\ns4\n## Lessons\n- D\n", [], "other-job", "added-concurrently");
+		// 3. Everyday live turn records a liveUse on "revise-me".
+		live.recordLiveUse("revise-me", { at: "2026-12-31T01:00:00Z", sessionId: "s1", toolCalls: 3, toolErrors: 0, aborted: false, skillRead: false });
+		live.writeIndex();
+
+		// Meanwhile, the /learn job adds "from-this-job", revises "revise-me", and records an edit.
+		const staged = new Library(stagingDir);
+		staged.add("from-this-job", { "APPEND_SYSTEM.md": "Learned\n" }, "## Domain\nd5\n## Situation\ns5\n## Lessons\n- E\n", [], "this-job", "from-this-job");
+		staged.revise("revise-me", "## Domain\nd3\n## Situation\ns3\n## Lessons\n- C updated\n", "this-job", "from-this-job", "updated");
+		staged.recordEdits("from-this-job", "this-job", [
+			{ component: "APPEND_SYSTEM.md", candidates: "inv1", change: "added", observed: "helped", verdict: "helped" },
+		]);
+
+		commitLibrary(p, stagingDir, "this-job", { baseDir });
+
+		const after = new Library(liveDir);
+		const active = after.entries().sort();
+		assert.deepEqual(active, ["added-concurrently", "from-this-job", "keep-me", "revise-me"]);
+		assert.ok(!active.includes("retire-mid-job"), "mid-job retired entry must NOT be resurrected");
+		assert.ok(after.archived().includes("retire-mid-job"), "mid-job retired entry stays in _archive/");
+		assert.match(after.experience("revise-me"), /C updated/);
+		assert.equal(after.stats("revise-me").liveUses?.length, 1, "liveUse recorded mid-job must survive revision merge");
+		assert.equal(after.editsFor("from-this-job").length, 1);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("Review #1 & #11 UI: /learn refuses unsandboxed without opt-in and confirms worker+improver cost on plain /learn", async () => {
+	const root = tmp();
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	try {
+		const agentDir = join(root, "agent");
+		const stateDir = join(agentDir, "pi-autotune");
+		const taskDir = join(root, "t1");
+		mkdirSync(stateDir, { recursive: true });
+		mkdirSync(join(taskDir, "workspace"), { recursive: true });
+		writeFileSync(join(taskDir, "task.md"), "Do work\n");
+		writeFileSync(
+			join(stateDir, "config.json"),
+			JSON.stringify({ worker: "fake/m", improver: "fake/m", concurrency: { fake: 1 } }),
+		);
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+
+		let learnHandler!: (raw: string, ctx: unknown) => Promise<void>;
+		extension({
+			on() {},
+			registerCommand(name: string, def: { handler: (raw: string, ctx: unknown) => Promise<void> }) {
+				if (name === "learn") learnHandler = def.handler;
+			},
+		} as never);
+
+		const notifications: Array<{ msg: string; level?: string }> = [];
+		const confirms: Array<{ title: string; body: string }> = [];
+		const fakeModel = { provider: "fake", id: "m", baseUrl: "http://127.0.0.1:9" };
+		const fakeCtx = {
+			cwd: taskDir,
+			hasUI: true,
+			model: fakeModel,
+			scopedModels: [],
+			modelRegistry: {
+				getAvailable: () => [fakeModel],
+				getAll: () => [fakeModel],
+				find: (prov: string, id: string) => (prov === "fake" && id === "m" ? fakeModel : undefined),
+			},
+			ui: {
+				notify(msg: string, level?: string) {
+					notifications.push({ msg, level });
+				},
+				async confirm(title: string, body: string) {
+					confirms.push({ title, body });
+					return false; // cancel before launching background job
+				},
+				setStatus() {},
+				setWidget() {},
+			},
+			sessionManager: { getEntries: () => [], getSessionId: () => "s", getSessionFile: () => undefined },
+		};
+
+		const prob = await sandboxProblem();
+		if (prob) {
+			// Without --allow-unsandboxed, /learn must refuse immediately with a warning.
+			await learnHandler(taskDir, fakeCtx);
+			assert.equal(confirms.length, 0, "must refuse before confirmation when unsandboxed");
+			assert.ok(notifications.some((n) => n.level === "warning" && /Refusing to run \/learn without a sandbox/.test(n.msg)));
+
+			// With --allow-unsandboxed, plain /learn must ask confirmation including improver sessions + unsandboxed warning.
+			await learnHandler(`${taskDir} --allow-unsandboxed`, fakeCtx);
+			assert.equal(confirms.length, 1);
+			assert.match(confirms[0].body, /Improver \(fake\/m\): up to \d+ sessions/);
+			assert.match(confirms[0].body, /UNSANDBOXED/);
+		} else {
+			// On hosts with working bubblewrap, plain /learn still asks confirmation with improver sessions + bubblewrap.
+			await learnHandler(taskDir, fakeCtx);
+			assert.equal(confirms.length, 1);
+			assert.match(confirms[0].body, /Improver \(fake\/m\): up to \d+ sessions/);
+			assert.match(confirms[0].body, /bubblewrap/);
+		}
+	} finally {
+		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+		rmrf(root);
+	}
+});
+
+test("Review #4: fenceFor handles embedded triple backticks safely", () => {
+	assert.equal(fenceFor("plain text"), "```");
+	assert.equal(fenceFor("```ts\nconst x = 1;\n```"), "````");
+	assert.equal(fenceFor("````md\nhello\n````"), "`````");
+});
+
+test("Review #5: captureStart (git) survives diff.external, color.ui=always, Latin-1 bytes, and >8MB uncommitted diff", async () => {
+	const root = tmp();
+	const repo = join(root, "repo");
+	const work = join(root, "work");
+	const ws = join(root, "replay");
+	mkdirSync(repo, { recursive: true });
+	const git = async (args: string[]) => {
+		const r = await runProc("git", ["-C", repo, ...args], { timeoutMs: 30_000 });
+		assert.equal(r.code, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+	};
+	try {
+		await git(["init", "-q"]);
+		await git(["config", "user.email", "t@example.com"]);
+		await git(["config", "user.name", "Test"]);
+		// Configure hostile git settings that break plain `git diff`.
+		await git(["config", "diff.external", "false"]);
+		await git(["config", "color.ui", "always"]);
+
+		const latinPath = join(repo, "latin1.txt");
+		const bigPath = join(repo, "big.txt");
+		writeFileSync(latinPath, Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])); // "café\n" in Latin-1
+		writeFileSync(bigPath, "header\n");
+		await git(["add", "."]);
+		await git(["commit", "-q", "-m", "init"]);
+
+		// Modify Latin-1 file with more Latin-1 bytes AND grow big.txt past 9 MB (> 8 MB old cap).
+		const expectedLatin = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x72, 0xe9, 0x73, 0x75, 0x6d, 0xe9, 0x0a]);
+		writeFileSync(latinPath, expectedLatin);
+		const bigLine = `${"0123456789abcdef".repeat(64)}\n`; // 1025 bytes
+		const expectedBig = bigLine.repeat(9000); // ~9.2 MB
+		writeFileSync(bigPath, expectedBig);
+
+		const snap = await captureStart(work, "git-hard-diff", repo, { timeoutMs: 30_000 });
+		assert.ok(snap && snap.kind === "git", "captureStart should capture git repo despite diff.external/color.ui/Latin-1/>8MB");
+
+		const t = learnTask(
+			{ id: "git-hard-diff", file: "", cwd: repo, started: snap!.started, prompts: ["test"], model: null, edits: [], writes: [], trajectory: "" },
+			snap!,
+			work,
+		);
+		const replayDir = await t.prepareWorkspace(ws);
+		assert.deepEqual(readFileSync(join(replayDir, "latin1.txt")), expectedLatin, "Latin-1 bytes must round-trip losslessly");
+		assert.equal(readFileSync(join(replayDir, "big.txt"), "utf8").length, expectedBig.length, ">8MB diff must not be truncated");
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("Review #6: readSession follows active parentId branch (ignoring abandoned branches) and keeps path prompts like /srv/app/main.py", () => {
+	const root = tmp();
+	try {
+		const f = join(root, "branched.jsonl");
+		const lines = [
+			JSON.stringify({ type: "session", version: 3, id: "sess-branch", timestamp: "2026-12-31T00:00:00Z", cwd: "/srv/app" }),
+			JSON.stringify({ type: "message", id: "e1", parentId: null, timestamp: "2026-12-31T00:00:01Z", message: { role: "user", content: [{ type: "text", text: "/srv/app/main.py crashes on startup" }] } }),
+			JSON.stringify({ type: "message", id: "e2", parentId: "e1", timestamp: "2026-12-31T00:00:02Z", message: { role: "assistant", provider: "p", model: "m", content: [{ type: "text", text: "checking" }] } }),
+			// Abandoned branch from e2:
+			JSON.stringify({ type: "message", id: "e3_dead", parentId: "e2", timestamp: "2026-12-31T00:00:03Z", message: { role: "user", content: [{ type: "text", text: "ABANDONED prompt rewrite everything in Rust" }] } }),
+			JSON.stringify({ type: "message", id: "e4_dead", parentId: "e3_dead", timestamp: "2026-12-31T00:00:04Z", message: { role: "assistant", provider: "p", model: "m", content: [{ type: "toolCall", name: "write", arguments: { path: "abandoned.rs", content: "" } }] } }),
+			// Active branch rewound to e2:
+			JSON.stringify({ type: "message", id: "e5", parentId: "e2", timestamp: "2026-12-31T00:00:05Z", message: { role: "user", content: [{ type: "text", text: "/model" }] } }),
+			JSON.stringify({ type: "message", id: "e6", parentId: "e5", timestamp: "2026-12-31T00:00:06Z", message: { role: "user", content: [{ type: "text", text: "/etc/hosts has a duplicate entry too" }] } }),
+			JSON.stringify({ type: "message", id: "e7", parentId: "e6", timestamp: "2026-12-31T00:00:07Z", message: { role: "user", content: [{ type: "text", text: "/learn --yes" }] } }),
+		];
+		writeFileSync(f, `${lines.join("\n")}\n`);
+
+		const rec = readSession(f);
+		assert.deepEqual(rec.prompts, ["/srv/app/main.py crashes on startup", "/etc/hosts has a duplicate entry too"]);
+		assert.deepEqual(rec.writes, [], "abandoned branch writes must not be included");
+		assert.ok(!rec.trajectory.includes("abandoned.rs"), "abandoned branch must not appear in trajectory");
+
+		// Explicit leafId selects a specific branch when passed.
+		const onDead = readSession(f, { leafId: "e4_dead" });
+		assert.deepEqual(onDead.prompts, ["/srv/app/main.py crashes on startup", "ABANDONED prompt rewrite everything in Rust"]);
+		assert.deepEqual(onDead.writes, ["abandoned.rs"]);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("Review #7: Library.findOverlaps does NOT merge 0%-overlap entries that share a script path, and consolidation preserves APPEND_SYSTEM.md", () => {
+	const dir = tmp();
+	try {
+		const lib = new Library(dir);
+		// Two unrelated entries in the same domain that both happen to name scripts/verify.py with 0% overlap.
+		lib.add(
+			"py-alpha",
+			{
+				"APPEND_SYSTEM.md": "Always validate UTF-8 BOM headers before parsing CSV invoices.\n",
+				"scripts/verify.py": "#!/usr/bin/env python3\nimport csv\nprint('csv-ok')\n",
+			},
+			"## Domain\npython-cli\n## Situation\nCSV invoice parser.\n## Lessons\n- Strip BOM.\n",
+			[],
+			"j1",
+			"py-alpha",
+		);
+		lib.add(
+			"py-beta",
+			{
+				"APPEND_SYSTEM.md": "Enforce monotonic sequence numbers during WAL compaction replays.\n",
+				"scripts/verify.py": "#!/usr/bin/env python3\nimport sqlite3\nprint('wal-ok')\n",
+			},
+			"## Domain\npython-cli\n## Situation\nSQLite WAL recovery tool.\n## Lessons\n- Check LSNs.\n",
+			[],
+			"j2",
+			"py-beta",
+		);
+		assert.deepEqual(lib.findOverlaps(), [], "0% content overlap must not merge just because both have scripts/verify.py");
+
+		// Genuine high-overlap pair SHOULD merge AND preserve unique APPEND_SYSTEM.md guidance.
+		const sharedSkill = "---\nname: wal-check\ndescription: Check WAL invariants\n---\nVerify checksums on every frame.\nVerify monotonic LSN ordering across checkpoints.\n";
+		lib.add(
+			"wal-v1",
+			{
+				"APPEND_SYSTEM.md": "Always verify fsync durability after WAL checkpoint rotation.\n",
+				"skills/wal-check/SKILL.md": sharedSkill,
+			},
+			"## Domain\nstorage\n## Situation\nWAL recovery.\n## Lessons\n- Check LSN.\n",
+			[],
+			"j3",
+			"wal-v1",
+		);
+		lib.add(
+			"wal-v2",
+			{
+				"APPEND_SYSTEM.md": "Use the `wal-check` skill before concluding WAL fixes.\n",
+				"skills/wal-check/SKILL.md": `${sharedSkill}Verify torn-write truncation at tail.\n`,
+			},
+			"## Domain\nstorage\n## Situation\nWAL recovery with torn writes.\n## Lessons\n- Check LSN and torn writes.\n",
+			[],
+			"j4",
+			"wal-v2",
+		);
+		const pairs = lib.consolidateOverlaps();
+		assert.equal(pairs.length, 1);
+		const keptH = lib.harness(pairs[0].kept);
+		assert.match(keptH["APPEND_SYSTEM.md"], /fsync durability/, "retired entry's unique APPEND_SYSTEM.md guidance must be preserved");
+		assert.match(keptH["APPEND_SYSTEM.md"], /wal-check/, "survivor's APPEND_SYSTEM.md guidance must be preserved");
+	} finally {
+		rmrf(dir);
+	}
+});
+
+test("Review #8: proxy Limiter closes client connection promptly when upstream drops mid-stream", async () => {
+	const srv = http.createServer((_req, res) => {
+		res.writeHead(200, { "content-type": "text/event-stream", "transfer-encoding": "chunked" });
+		res.write("data: partial-chunk\n\n");
+		// Drop the TCP socket abruptly mid-stream without ending the HTTP response.
+		setTimeout(() => res.socket?.destroy(), 25);
+	});
+	await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+	const port = (srv.address() as { port: number }).port;
+	const limiter = new Limiter(() => 2);
+	await limiter.start();
+	try {
+		const baseUrl = limiter.baseUrlFor("drop-test", "p1", `http://127.0.0.1:${port}`);
+		const outcome = await new Promise<string>((resolve) => {
+			const timer = setTimeout(() => resolve("HUNG"), 3000);
+			const req = http.request(`${baseUrl}/v1/stream`, { method: "POST" }, (res) => {
+				res.on("data", () => {});
+				res.on("error", () => {
+					clearTimeout(timer);
+					resolve("res-error");
+				});
+				res.on("aborted", () => {
+					clearTimeout(timer);
+					resolve("res-aborted");
+				});
+				res.on("close", () => {
+					clearTimeout(timer);
+					resolve(res.complete ? "complete" : "res-closed-incomplete");
+				});
+			});
+			req.on("error", () => {
+				clearTimeout(timer);
+				resolve("req-error");
+			});
+			req.end("hello");
+		});
+		assert.notEqual(outcome, "HUNG", "client must not hang when upstream drops mid-stream");
+		assert.notEqual(outcome, "complete", "client must not see a truncated drop as a clean complete response");
+	} finally {
+		await limiter.stop();
+		await new Promise<void>((r) => srv.close(() => r()));
+	}
+});
+
+test("Review #9: runProc retains stderr emitted after stdout even when maxCapture is 1", async () => {
+	const r = await runProc(
+		process.execPath,
+		["-e", 'process.stdout.write("stdout-first\\n"); process.stderr.write("Extension error (x.ts): boom\\n");'],
+		{ maxCapture: 1, stdoutFile: () => {} },
+	);
+	assert.equal(r.code, 0);
+	assert.match(r.stderr, /Extension error \(x\.ts\): boom/);
+});
+
+test("Review #10: retrieval is prompt-length normalized (long unrelated websocket prompt does NOT match single ledger entry)", () => {
+	const root = tmp();
+	try {
+		const lib = new Library(join(root, "library"));
+		lib.add(
+			"ledger-audit",
+			{
+				"APPEND_SYSTEM.md": "Check currency rounding and duplicate invoice reconciliation before writing the audit summary.\n",
+				"skills/ledger-reconcile/SKILL.md": "---\nname: ledger-reconcile\ndescription: Audit multi-currency financial ledgers\n---\nVerify FX rates, credit notes, and accrual totals.\n",
+			},
+			[
+				"## Domain",
+				"financial-ledger",
+				"",
+				"## Situation",
+				"Multi-currency financial ledger reconciliation with FX conversion, duplicate invoice detection, rounding edge cases, and missing rate handling.",
+				"",
+				"## Lessons",
+				"- Always verify input data state before writing output files.",
+				"- Handle missing values and check edge cases when errors occur in tests.",
+				"- Return exact totals and avoid duplicate entries in the final report.",
+			].join("\n"),
+			["transactions.csv"],
+			"j1",
+			"ledger-audit",
+		);
+
+		const wsRepo = join(root, "ws-repo");
+		mkdirSync(wsRepo, { recursive: true });
+		writeFileSync(join(wsRepo, "server.ts"), "export const ws = true;\n");
+
+		// Long unrelated websocket bug prompt with plenty of generic engineering vocabulary.
+		const longUnrelatedPrompt = [
+			"Our production WebSocket gateway has a bug where browser clients get stuck after a transient disconnect.",
+			"When the server sends a ping frame and the client fails to return a pong before the timeout, the connection",
+			"state is supposed to transition to closed, remove all event listeners, flush pending outbound messages, and",
+			"schedule an exponential backoff reconnect. Instead, missing heartbeat values cause duplicate socket instances",
+			"to be opened, tests fail intermittently with unhandled errors, and memory grows because old handlers still",
+			"receive data frames. Please inspect server.ts, check the edge cases, handle the error state cleanly, write",
+			"reproduction tests, and ensure the output logs show clean reconnect behavior without leaking sockets.",
+		].join(" ");
+
+		const unrelated = retrieveForPrompt(lib, longUnrelatedPrompt, wsRepo);
+		assert.deepEqual(unrelated.entries, [], `unrelated long websocket prompt must not match ledger-audit (scores=${JSON.stringify(unrelated.scores)})`);
+
+		// Meanwhile, a long GENUINE ledger prompt must still match!
+		const longMatchingPrompt = [
+			"We need to audit our quarterly multi-currency financial ledger export in transactions.csv.",
+			"Several invoices appear with duplicate ids, credit notes need to be netted against accruals,",
+			"and FX conversion rounding differs from the bank reconciliation report. Please inspect the",
+			"ledger reconciliation logic, check missing FX rates, verify rounding rules, and produce the",
+			"corrected audit summary with unit tests.",
+		].join(" ");
+
+		const matched = retrieveForPrompt(lib, longMatchingPrompt, wsRepo);
+		assert.deepEqual(matched.entries, ["ledger-audit"], "long matching ledger prompt must still retrieve ledger-audit");
+
+		// Realistic 4KB EXPERIENCE.md with ## Unsupported + workspace filenames must NOT dilute a real match.
+		const richLib = new Library(join(root, "rich-library"));
+		richLib.add(
+			"spec-rfc-entry",
+			{ "APPEND_SYSTEM.md": "Verify numeric time fixtures before running unittest.\n" },
+			[
+				"## Domain",
+				"spec-implementation (python module + unittest suite from a numbered written contract)",
+				"",
+				"## Situation",
+				"A request supplies a detailed RFC/spec-style contract and asks for a Python module plus unittest suite with epoch time and HTTP-date fixtures.",
+				"",
+				"## Lessons",
+				"1. Triage first-run failures in epoch time and HTTP-date fixtures before editing implementation.",
+				...Array.from({ length: 18 }, (_, i) => `- Detailed rollout observation ${i + 1}: verified epoch ordering and signature parity across probes.`),
+				"",
+				"## Unsupported",
+				"- WebSocket reconnection heartbeat backoff ping pong listener cleanup was never exercised.",
+			].join("\n"),
+			[],
+			"j2",
+			"spec-rfc-entry",
+		);
+		const pyRepo = join(root, "py-repo");
+		mkdirSync(pyRepo, { recursive: true });
+		for (const f of ["alpha.py", "beta.py", "gamma.py", "delta.py", "epsilon.py"]) writeFileSync(join(pyRepo, f), "x = 1\n");
+
+		const rfcMatch = retrieveForPrompt(
+			richLib,
+			"Implement RFC 8288 HTTP Link header and Cache-Control parser in Python with unittest suite and epoch time fixtures",
+			pyRepo,
+		);
+		assert.deepEqual(rfcMatch.entries, ["spec-rfc-entry"], "workspace files and detailed EXPERIENCE.md must not dilute real matches");
+
+		// Tokens that appear ONLY under ## Unsupported must never trigger retrieval.
+		const unsupportedOnly = retrieveForPrompt(richLib, "WebSocket reconnection heartbeat backoff ping pong listener cleanup", pyRepo);
+		assert.deepEqual(unsupportedOnly.entries, [], "## Unsupported section must not be indexed for retrieval");
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("Review #11 & #12: estimateLearnWork counts improver sessions & token caps, and live agent_end/agent_settled records & flags troubled entries", async () => {
+	const est = estimateLearnWork(1, { ...DEFAULTS, recursionK: 1, probes: 1 }, 0, 5, 0);
+	assert.equal(est.workerRuns, 4); // ref + 2 probes + final check
+	assert.equal(est.improverSessions, 5); // 2 propose + 1 compose + 1 select_k1 + 1 reflect
+	assert.equal(est.improverTokenCap, 6_000_000); // 4 * 1M + 2M
+
+	const liveStats = summarizeLiveMessages([
+		{ role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: "/tmp/SKILL.md" } }, { type: "toolCall", name: "bash", arguments: { command: "false" } }] },
+		{ role: "toolResult", isError: false },
+		{ role: "toolResult", isError: true },
+	]);
+	assert.equal(liveStats.toolCalls, 2);
+	assert.equal(liveStats.toolErrors, 1);
+	assert.deepEqual(liveStats.readPaths, ["/tmp/SKILL.md"]);
+
+	// End-to-end extension hook: before_agent_start -> agent_end -> agent_settled records liveUses and flags troubled entries.
+	const root = tmp();
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	try {
+		const agentDir = join(root, "agent");
+		const stateDir = join(agentDir, "pi-autotune");
+		const goRepo = join(root, "go-repo");
+		mkdirSync(goRepo, { recursive: true });
+		writeFileSync(join(goRepo, "go.mod"), "module example.com/sched\n");
+		const lib = new Library(join(stateDir, "library"));
+		lib.add(
+			"go-sched",
+			{ "TOOL_GUIDANCE.md": "Run go test -race ./...\n" },
+			"## Domain\ngolang-concurrency\n## Situation\nGo DAG scheduler goroutine deadlock worker pool.\n## Lessons\n- Run race detector.\n",
+			[],
+			"j1",
+			"go-sched",
+		);
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+
+		const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+		extension({
+			on(ev: string, fn: (...args: unknown[]) => unknown) {
+				handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
+			},
+			registerCommand() {},
+		} as never);
+
+		const fakeCtx = {
+			cwd: goRepo,
+			hasUI: true,
+			ui: { setStatus() {} },
+			sessionManager: { getEntries: () => [], getSessionId: () => "live-s1", getSessionFile: () => undefined },
+		};
+		const emit = async (ev: string, payload: unknown) => {
+			for (const fn of handlers.get(ev) ?? []) await fn(payload, fakeCtx);
+		};
+		const mkOpts = (): NormalizedBuildSystemPromptOptions => ({
+			cwd: goRepo,
+			selectedTools: ["read", "bash"],
+			hiddenTools: [],
+			toolSnippets: {},
+			toolGuidelines: {},
+			promptGuidelines: [],
+			appendSystemPrompt: "",
+			sections: {},
+			contextFiles: [],
+			skills: [],
+		});
+
+		await emit("session_start", { type: "session_start" });
+		for (let i = 0; i < 3; i++) {
+			await emit("before_agent_start", {
+				type: "before_agent_start",
+				messageType: "user",
+				prompt: "Fix the goroutine deadlock in the DAG scheduler worker pool",
+				systemPrompt: "",
+				systemPromptOptions: mkOpts(),
+			});
+			await emit("agent_end", {
+				type: "agent_end",
+				messages: [
+					{ role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: { command: "go test" } }] },
+					{ role: "toolResult", isError: true },
+					{ role: "toolResult", isError: true },
+				],
+			});
+			await emit("agent_settled", { type: "agent_settled", aborted: i < 2 });
+		}
+
+		const freshLib = new Library(join(stateDir, "library"));
+		assert.equal(freshLib.stats("go-sched").liveUses?.length, 3);
+		const flags = freshLib.flaggedLiveEntries();
+		assert.equal(flags.length, 1);
+		assert.equal(flags[0].entry, "go-sched");
+		assert.match(flags[0].reason, /aborted in 2\/3 live runs/);
+		assert.match(freshLib.indexText(), /live 3×.*flagged:/);
+	} finally {
+		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+		rmrf(root);
+	}
+});
+
+test("Review #14: Job.bestOfN runs N plain base retries and selects the winning deliverable with the blind selector", async () => {
+	const root = tmp();
+	const agentDir = join(root, "agent");
+	const stateDir = join(agentDir, "pi-autotune");
+	const workDir = join(root, "work");
+	const fakePi = join(root, "fake-bon.mjs");
+	const countFile = join(root, "bon-count.txt");
+	mkdirSync(stateDir, { recursive: true });
+	mkdirSync(workDir, { recursive: true });
+	writeFileSync(join(agentDir, "settings.json"), "{}\n");
+	writeFileSync(join(agentDir, "models.json"), '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","models":[{"id":"m"}]}}}\n');
+	writeFileSync(
+		fakePi,
+		`import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const isRpc = process.argv.includes("rpc");
+const cwd = process.cwd();
+const countFile = ${JSON.stringify(countFile)};
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const msgEnd = (text, calls = []) => {
+  const content = calls.map((c, i) => ({ type: "toolCall", id: "c" + i, name: c.name, arguments: c.args }));
+  if (text) content.push({ type: "text", text });
+  out({ type: "message_end", message: { role: "assistant", stopReason: "stop", content, usage: { input: 30, output: 15, totalTokens: 45, cost: { total: 0 } } } });
+};
+function handle(prompt) {
+  if (prompt.includes("context/candidates/")) {
+    const dir = join(cwd, "context/candidates");
+    let winner = "candidate_A";
+    for (const f of readdirSync(dir).sort()) {
+      if (readFileSync(join(dir, f), "utf8").includes("GOOD_SOLUTION")) winner = f.replace(/\\.md$/, "");
+    }
+    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", []);
+  } else {
+    const n = existsSync(countFile) ? Number(readFileSync(countFile, "utf8")) : 0;
+    writeFileSync(countFile, String(n + 1));
+    writeFileSync(join(cwd, "answer.txt"), n === 1 ? "GOOD_SOLUTION\\n" : "BAD_ATTEMPT\\n");
+    msgEnd("done", [{ name: "write", args: { path: "answer.txt" } }]);
+  }
+}
+if (!isRpc) handle(process.argv[process.argv.length - 1] ?? "");
+else {
+  let buf = "";
+  process.stdin.on("data", (c) => {
+    buf += c.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const l = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!l) continue;
+      const cmd = JSON.parse(l);
+      if (cmd.type === "prompt") {
+        out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        handle(String(cmd.message ?? ""));
+        out({ type: "agent_settled" });
+      }
+    }
+  });
+}
+`,
+	);
+	const limiter = new Limiter(() => 2);
+	await limiter.start();
+	try {
+		const job = new Job("bon-test", {
+			paths: { agentDir, state: stateDir, work: workDir },
+			config: { ...DEFAULTS, worker: "fake/m", improver: "fake/m", sandbox: false, piCommand: [process.execPath, fakePi] },
+			worker: "fake/m",
+			improver: "fake/m",
+			limiter,
+			routes: [],
+			owned: {},
+			log: () => {},
+			signal: new AbortController().signal,
+		});
+		await job.init();
+		const res = await job.bestOfN(
+			{
+				id: "t-bon",
+				kind: "folder",
+				fingerprint: () => "t-bon",
+				title: "bon task",
+				prompt: "Write GOOD_SOLUTION to answer.txt",
+				hiddenMarkers: [],
+				hiddenPaths: [],
+				prepareWorkspace: async (ws) => {
+					mkdirSync(ws, { recursive: true });
+					return ws;
+				},
+				sourceForEditors: async (dst) => {
+					mkdirSync(dst, { recursive: true });
+				},
+				deliverable: async (ws) => (existsSync(join(ws, "answer.txt")) ? readFileSync(join(ws, "answer.txt"), "utf8") : ""),
+				names: async () => [],
+			},
+			3,
+		);
+		assert.equal(readFileSync(join(res.finalWorkspaceDir, "answer.txt"), "utf8"), "GOOD_SOLUTION\n");
+	} finally {
+		await limiter.stop();
+		rmrf(root);
+	}
+});
