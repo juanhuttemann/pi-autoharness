@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, paths } from "../src/config.ts";
-import { BudgetExhaustedError, isBehavioralTimeout, isUsableRun, Job, type RunMeta } from "../src/engine.ts";
+import { BudgetExhaustedError, isBehavioralTimeout, isUsableRun, Job, type RunMeta, shouldRetryRun } from "../src/engine.ts";
 import { buildRolloutDigest, sanitizeToolPreview } from "../src/events.ts";
 import extension, { detectLiveFriction, summarizeLiveMessages } from "../src/index.ts";
 import { Library } from "../src/library.ts";
@@ -511,6 +511,9 @@ test("engine: isBehavioralTimeout distinguishes real hung work from zero-call st
 	};
 	assert.equal(isUsableRun(baseMeta), false);
 	assert.equal(isBehavioralTimeout(baseMeta), true);
+	assert.equal(shouldRetryRun(baseMeta), false);
 	assert.equal(isBehavioralTimeout({ ...baseMeta, toolCalls: 0, zeroSettle: true }), false);
+	assert.equal(shouldRetryRun({ ...baseMeta, toolCalls: 0, zeroSettle: true }), true);
 	assert.equal(isBehavioralTimeout({ ...baseMeta, modelErrors: ["502"] }), false);
+	assert.equal(shouldRetryRun({ ...baseMeta, modelErrors: ["502"] }), true);
 });

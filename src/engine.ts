@@ -141,6 +141,11 @@ export function isBehavioralTimeout(r: RunMeta): boolean {
 	return r.rc === "timeout" && r.toolCalls > 0 && !r.modelErrors.length && !r.leaks.length && !r.zeroSettle;
 }
 
+/** Retry transient glitches (provider errors, zero-settle, startup hangs), never a behavioral timeout after real work. */
+export function shouldRetryRun(r: RunMeta): boolean {
+	return !isUsableRun(r) && !isBehavioralTimeout(r);
+}
+
 export interface RunSummaryEntry {
 	label: string;
 	meta: RunMeta;
@@ -1080,7 +1085,7 @@ export class Job {
 		}
 	}
 
-	/** Execute once and retry once if unusable (zero-settle glitch, timeout, model error). */
+	/** Execute once and retry once on transient glitches (never re-run a behavioral timeout that already burned workerTimeoutSec). */
 	private async executeWithRetry(
 		task: Task,
 		overlay: Tree,
@@ -1089,10 +1094,12 @@ export class Job {
 	): Promise<{ label: string; meta: RunMeta }> {
 		let meta = await this.execute(task, overlay, label, { keepWorkspace });
 		let usedLabel = label;
-		if (!isUsableRun(meta)) {
+		if (shouldRetryRun(meta)) {
 			this.d.log(`[${task.id}] ${label} unusable (rc=${meta.rc}, errors=${meta.modelErrors.length}, calls=${meta.toolCalls}); retrying once`);
 			usedLabel = `${label}_retry`;
 			meta = await this.execute(task, overlay, usedLabel, { keepWorkspace });
+		} else if (isBehavioralTimeout(meta)) {
+			this.d.log(`[${task.id}] ${label} hit behavioral timeout (${meta.secs}s, ${meta.toolCalls} calls); skipping duplicate retry`);
 		}
 		return { label: usedLabel, meta };
 	}
