@@ -127,10 +127,9 @@ export function retrieveForPrompt(
 	for (const r of ranked) {
 		if (picked.length >= maxEntries) break;
 		const pMatch = promptOnly.get(r.entry);
-		if (!pMatch) continue;
-		// Strict precision gate: require real lexical overlap on the prompt itself (not just workspace filenames).
-		const promptRareMatch = pMatch.matchedTokens === 1 && pMatch.lexical >= minLexical * 1.35;
-		if (pMatch.matchedTokens < minMatched && !promptRareMatch) continue;
+		if (!pMatch || pMatch.matchedTokens < 1) continue;
+		if (pMatch.matchedTokens === 1 && pMatch.lexical < minLexical * 0.45) continue;
+		// Strict precision gate: require real lexical overlap, never track-record boost alone.
 		const singleRareMatch = r.matchedTokens === 1 && r.lexical >= minLexical * 1.35;
 		if (r.lexical < minLexical || (r.matchedTokens < minMatched && !singleRareMatch)) continue;
 		if (r.score <= 0) continue;

@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.10] - 2026-12-30
+
+### Fixed
+- **Preserve short domain-prompt disambiguation in `retrieveForPrompt()` (`src/retrieve.ts`):** Allow 1-token prompt matches when workspace context disambiguates them as long as the single prompt token clears `minLexical * 0.45` (fixing `harness2-auto-retrieve.test.ts` short-prompt disambiguation while still blocking low-IDF boilerplate matches).
+
 ## [0.4.9] - 2026-12-30
 
 ### Fixed
