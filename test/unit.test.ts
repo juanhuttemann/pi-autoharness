@@ -643,7 +643,7 @@ test("progress widget: readable, fits the width, compact when narrow, no interna
 	const p = { task: "my-project", taskNo: 1, tasks: 1, steps, stage: "probe", detail: "testing 2 candidates (1/2)", started: 0, stageStarted: 100_000, state: "running" as const };
 	const wide = renderProgress(p, 120, 2, 161_000);
 	assert.equal(wide.length, 3);
-	assert.match(wide[0], /^⠹ learning  my-project   ▰▰▰▱▱▱▱ +2:41$/);
+	assert.match(wide[0], /^⠹ learning  my-project   ■■■□□□□ +2:41$/);
 	assert.equal(wide[1], "  ✔ reference ─ ✔ propose ─ ⠹ probe ┄ ○ compose ┄ ○ check ┄ ○ reflect ┄ ○ merge");
 	assert.equal(wide[2], "  testing 2 candidates (1/2) · this step 1:01");
 	const narrow = renderProgress(p, 50, 0, 161_000);

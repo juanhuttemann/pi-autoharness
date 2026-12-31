@@ -47,12 +47,12 @@ export function renderProgress(p: Progress, width: number, frame: number, now: n
 					? paint("error", "✖")
 					: paint("success", "✔");
 	const task = p.task ? `  ${paint("text", p.task)}${p.tasks > 1 ? paint("dim", ` (task ${p.taskNo} of ${p.tasks})`) : ""}` : "";
-	// Overall bar: one cell per step; the current cell shimmers while running.
+	// Overall bar: one cell per step.
 	const bar = p.steps
 		.map((_, i) => {
-			if (i < cur || p.state === "waiting" || p.state === "done") return paint("success", "▰");
-			if (i === cur) return paint(frame % 6 < 3 ? "accent" : "muted", "▰");
-			return paint("dim", "▱");
+			if (i < cur || p.state === "waiting" || p.state === "done") return paint("success", "■");
+			if (i === cur) return paint("accent", "■");
+			return paint("dim", "□");
 		})
 		.join("");
 	const elapsed = paint("muted", clock(now - p.started));

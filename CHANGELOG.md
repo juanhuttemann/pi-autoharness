@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.8] - 2026-12-30
+
+### Fixed
+- **Progress widget bar alignment (`src/widget.ts`, `test/unit.test.ts`):** Replaced skewed `▰`/`▱` parallelograms and the blinking `frame % 6` shimmer with aligned `■`/`□` squares and a steady `accent` color on the active step.
+
 ## [0.4.7] - 2026-12-30
 
 ### Fixed
