@@ -383,6 +383,12 @@ function collectValidationIssues(tree: Tree, o: Omit<ValidateOpts, "base">): Val
 	for (const [rel, text] of Object.entries(tree)) {
 		if (/\$PI_HARNESS\b|\$\{?PI_AUTOTUNE/.test(text))
 			push(`harness-var:${rel}`, `${rel}: uses a harness-only variable that does not exist in the user's pi`);
+		const metaPath = /\bcontext\/(?:rollouts|deliverables|digests|pool|harness|record|source|library)\b/.exec(text);
+		if (metaPath)
+			push(
+				`harness-meta-path:${rel}:${metaPath[0]}`,
+				`${rel}: references editor-only path \`${metaPath[0]}\` that does not exist during live user sessions`,
+			);
 		for (const bad of new Set([...text.matchAll(ABS_PATH)].map((m) => m[1])))
 			push(`abs-path:${rel}:${bad}`, `${rel}: absolute/temporary path \`${bad}\` will not exist in the user's pi`);
 		for (const hit of scanScriptSafety(rel, text))

@@ -104,7 +104,10 @@ unsolicited extra output sections or placeholders inside the user's deliverable.
 Write general rules, procedures and checks that help on any future task of this kind.
 Do NOT name this workspace's files, functions, modules, columns or values in the harness;
 the validator rejects them. Workspace-specific observations belong in your `<notes>`, not
-in the harness. Ask yourself: would this line still be true and useful in a different repo?
+in the harness. Also never write Harness² meta-terms ("rollout", "probe", "candidate",
+"context/rollouts", "context/digests") inside `context/harness/` — the live worker only
+sees the user's prompt and workspace, never past rollouts. Ask yourself: would this line
+still be true and useful in a different repo?
 
 KEEP_BASE (leaving `context/harness/` unchanged) is a valid and often correct answer —
 but never choose `KEEP_BASE` merely because the worker's own tests printed `OK`. Workers

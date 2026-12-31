@@ -239,21 +239,44 @@ export function formatRolloutForEditor(trajectory: string, label: string): strin
 }
 
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const ERROR_SIGNAL_RE =
+	/\b(?:FAIL(?:ED)?|ERROR|Exception|Traceback|AssertionError|TypeError|ValueError|AttributeError|RuntimeError|SyntaxError|ReferenceError|KeyError|IndexError|panic|fatal|command not found|not found|not ok|cannot find|no such file|permission denied|timed out|ENOENT|EACCES|ERR_)\b|✖/i;
+const PASS_NOISE_RE = /\.\.\.\s*ok\s*$|^ok\b|^PASS\b|^✔/i;
 
 /**
  * Sanitize untrusted tool output before placing it in digests or notifications:
  * strips ANSI escapes, control chars, markdown heading/blockquote prefixes, markdown link URLs,
  * inline HTML tags, and backticks so hostile tool output cannot inject formatting or prompts.
+ * When `preferErrorLine` is set, selects the most informative error/failure line instead of a
+ * leading passing test line (e.g. `test_foo ... ok` before a later `FAIL:` / `AssertionError:`).
  */
-export function sanitizeToolPreview(raw: string, maxLen = 160): string {
+export function sanitizeToolPreview(raw: string, maxLen = 160, opts: { preferErrorLine?: boolean } = {}): string {
 	const cleaned = raw.replace(ANSI_RE, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
-	const firstLine =
-		cleaned
-			.split(/\r?\n/)
-			.map((l) => l.trim())
-			.find((l) => l.length > 0) ?? "";
-	if (!firstLine) return "";
-	const safe = firstLine
+	const lines = cleaned
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0);
+	if (!lines.length) return "";
+	let chosen = lines[0];
+	if (opts.preferErrorLine) {
+		// Prefer a concrete exception/assertion/failure line over leading passing test lines
+		// or generic trailing runner summaries like `FAILED (failures=1, errors=2)`.
+		const summaryNoise = /^FAILED\s*\(/;
+		const concrete =
+			[...lines]
+				.reverse()
+				.find(
+					(l) =>
+						/(?:\b[A-Z][A-Za-z0-9_]*(?:Error|Exception):|\b(?:FAIL|ERROR):|panic:|fatal:|command not found|not ok|✖)/.test(l) &&
+						!PASS_NOISE_RE.test(l) &&
+						!summaryNoise.test(l),
+				) ??
+			lines.find((l) => ERROR_SIGNAL_RE.test(l) && !PASS_NOISE_RE.test(l)) ??
+			lines.find((l) => !PASS_NOISE_RE.test(l)) ??
+			lines[lines.length - 1];
+		chosen = concrete;
+	}
+	const safe = chosen
 		.replace(/`+/g, "'")
 		.replace(/^[#>\-*+=~\t ]+/, "")
 		.replace(/\]\([^)]*\)/g, "]")
@@ -347,7 +370,7 @@ export function buildRolloutDigest(opts: {
 			const head = nl >= 0 ? blk.slice("[ERROR]".length, nl).trim() : blk.slice("[ERROR]".length).trim();
 			const body = nl >= 0 ? blk.slice(nl + 1).trim() : "";
 			const toolFromHead = /^\(([^)]+)\)/.exec(head)?.[1];
-			const preview = sanitizeToolPreview(body || head, 160) || "error";
+			const preview = sanitizeToolPreview(body || head, 160, { preferErrorLine: true }) || "error";
 			const last = steps.at(-1);
 			if (last && !last.isError && (!toolFromHead || last.tool === toolFromHead)) {
 				last.isError = true;

@@ -96,6 +96,13 @@ test("surface validation: keyed delta-only validation ignores inherited base err
 	const withNewForbidden = { "APPEND_SYSTEM.md": "x".repeat(150) + " legacy_ws_symbol.py new_ws_symbol.py\n" };
 	const forbErrs = validate(withNewForbidden, opts);
 	assert.ok(forbErrs.some((e) => e.includes("new_ws_symbol.py") && !e.includes("legacy_ws_symbol.py")));
+
+	// Editor-only context paths are rejected from live overlays.
+	const metaErrs = validate(
+		{ "APPEND_SYSTEM.md": "Always inspect context/rollouts/ref1.md before editing.\n" },
+		{ forbidden: new Set(), existingSkills: new Set(), alwaysOnMax: 4000 },
+	);
+	assert.ok(metaErrs.some((e) => e.includes("context/rollouts")));
 });
 
 // ---------------------------------------------------------------------------
@@ -111,6 +118,17 @@ test("events: sanitizeToolPreview strips ANSI, markdown headings/links, HTML, an
 	assert.equal(out.includes("`"), false);
 	assert.equal(out.includes("second line"), false);
 	assert.ok(out.includes("[CLICK]"));
+
+	// Error previews skip leading passing test lines and surface the real failure line.
+	const unittestOut = [
+		"test_basic_put_get_delete (test_smoke.TestSmoke.test_basic_put_get_delete) ... ok",
+		"test_empty_tx (test_wal.TestWal.test_empty_tx) ... FAIL",
+		"Traceback (most recent call last):",
+		"  File \"test_wal.py\", line 42, in test_empty_tx",
+		"AssertionError: RuntimeError not raised",
+	].join("\n");
+	const errPrev = sanitizeToolPreview(unittestOut, 160, { preferErrorLine: true });
+	assert.equal(errPrev, "AssertionError: RuntimeError not raised");
 });
 
 test("events: buildRolloutDigest computes tool histogram, first_divergence, payload-aware rework, and whole-section drops", () => {

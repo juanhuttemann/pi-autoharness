@@ -49,6 +49,8 @@ procedure. Record ONLY facts verified in the files or rollouts — a guessed fac
 than none.
 
 Write structure and procedures for the domain so they travel cleanly into the library:
+- Never write Harness² meta-terms ("rollout", "probe", "candidate", `context/...`) inside
+  `context/harness/` — the worker only sees the user's prompt and workspace, not past rollouts.
 - **Reusing the library:** Library entries are examples, NOT mounted at runtime. To reuse
   a skill or script, COPY it into `context/harness/` and re-verify any workspace facts
   against `context/source/` — an earlier task's fact is a hypothesis here, never assume it.
