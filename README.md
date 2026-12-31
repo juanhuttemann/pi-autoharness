@@ -156,15 +156,16 @@ npm run pi:isolated -- --test --clean --no-auth
 
 ### Continuous `/learn` Dogfooding Loop
 
-To continuously harden `pi-autotune` against real models and real tasks (the repo-local workflow in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md), excluded from the published npm package), make sure Linux `bubblewrap` (`bwrap`) and `npm install` are set up and provider credentials exist in `~/.pi/agent/auth.json`, then **copy-paste this prompt into any coding agent** (swap the model IDs as needed):
+To continuously harden `pi-autotune` against real models and real tasks (the repo-local workflow in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md), excluded from the published npm package), make sure Linux `bubblewrap` (`bwrap`) and `npm install` are set up and your provider credentials exist in `~/.pi/agent/auth.json`, then **copy-paste this prompt into any coding agent**:
 
 ```text
 Follow `.agents/skills/pi-autotune-dev/SKILL.md` (Section 1) and run the continuous,
 fully unattended `/learn` dogfooding loop on this repo.
 
-Models:
-- worker: openrouter/openai/gpt-oss-120b
-- improver: openrouter/openai/gpt-5.4-mini
+Setup (before Cycle 1):
+- First ask me which `--worker` and `--improver` models (`provider/model` IDs) I want
+  to use (they can be the same model, or a fast/cheap worker paired with a stronger
+  improver). Once I confirm the models, run the loop unattended without pausing again.
 
 Rules:
 - Treat `research/references/paper-method.md` and Harness² (arXiv:2610.14224v1) as the
@@ -177,10 +178,10 @@ Rules:
   chained `/learn` over the accumulated library) using stdlib test runners (`node --test`,
   `go test -race`, `python3 -m unittest`). Scale difficulty up one notch after passing
   cycles (or back a notch if out of reach).
-- Never pause to ask for confirmation: diagnose every bug, validator/prompt friction,
-  retrieval misfire, or budget abort in `src/` or `prompts/`, add regression tests, verify
-  same-task + unseen-task transfer, and evolve `.agents/skills/pi-autotune-dev/SKILL.md`
-  when new operational lessons appear.
+- After model setup, never pause to ask for confirmation: diagnose every bug, validator
+  or prompt friction, retrieval misfire, or budget abort in `src/` or `prompts/`, add
+  regression tests, verify same-task + unseen-task transfer, and evolve
+  `.agents/skills/pi-autotune-dev/SKILL.md` when new operational lessons appear.
 - Proactively commit and push verified fixes to `origin` whenever
   `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and
   0 skips (honor `.githooks/commit-msg` with plain commit messages, no AI trailers; never
