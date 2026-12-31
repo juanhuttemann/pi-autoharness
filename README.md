@@ -44,7 +44,7 @@ Your project files are never touched, and you do not need to run `/reload`.
 
 **Scratch copies and sandboxing.** Pi runs replays in scratch copies. On Linux, when `bubblewrap` is available and sandboxing is enabled, the system is read-only, the home directory gets a temporary writable layer, and the kernel cleans up child processes when the sandbox exits. Workers and reviewers keep network access.
 
-Without a working sandbox, commands run with your user permissions. A scratch copy alone can't stop a command from writing elsewhere on your machine.
+Without a working sandbox, commands run with your user permissions. A scratch copy alone can't stop a command from writing elsewhere on your machine. Also, `/learn` replays your session's prompts with network access enabled, so avoid running `/learn` on sessions that mutated external or live systems (deploys, publishes, external APIs).
 
 **Library only, never your project.** `pi-autotune` never modifies your project files and does not dump global rules into every unrelated prompt. `/learn` stages library updates and asks before saving them to `~/.pi/agent/pi-autotune/library/`. `/learn undo` restores the previous library backup, and `/learn library retire <entry>` stops a lesson from loading immediately.
 

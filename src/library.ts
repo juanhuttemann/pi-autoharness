@@ -371,13 +371,17 @@ export class Library {
 
 	/** Retired entries leave the index and every model's context; nothing is deleted. */
 	retire(e: string, reason: string): void {
+		const src = join(this.dir, e);
+		if (!existsSync(src)) return;
 		const s = this.stats(e);
 		s.status = "retired";
 		s.retiredReason = reason;
 		this.saveStats(e, s);
-		mkdirp(join(this.dir, ARCHIVE));
-		rmrf(join(this.dir, ARCHIVE, e));
-		renameSync(join(this.dir, e), join(this.dir, ARCHIVE, e));
+		const archRoot = join(this.dir, ARCHIVE);
+		mkdirp(archRoot);
+		let dst = join(archRoot, e);
+		for (let n = 2; existsSync(dst); n++) dst = join(archRoot, `${e}.v${n}`);
+		renameSync(src, dst);
 	}
 
 	/** One line per active entry, grouped by domain, with its reuse history and edit track record. */
@@ -587,7 +591,8 @@ export class Library {
 				if (!aText.trim() || !bText.trim()) continue;
 				const aInB = containment(aText, "", bText);
 				const bInA = containment(bText, "", aText);
-				const sharedPaths = Object.keys(a.h).filter((k) => k !== "APPEND_SYSTEM.md" && k in b.h);
+				const alwaysOn = new Set(["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md", "MEMORY.md"]);
+				const sharedPaths = Object.keys(a.h).filter((k) => !alwaysOn.has(k) && k in b.h);
 				const overlap = Math.max(aInB, bInA);
 				if (overlap < threshold && !sharedPaths.length) continue;
 
@@ -602,6 +607,7 @@ export class Library {
 					sharedComponents: sharedPaths.sort(),
 				});
 				claimed.add(retired.e);
+				if (retired.e === a.e) break;
 			}
 		}
 		return out;
@@ -620,11 +626,11 @@ export class Library {
 			const oldH = this.harness(p.retired);
 			let mergedAny = false;
 			for (const [rel, text] of Object.entries(oldH)) {
-				if (rel === "MEMORY.md" && keptH["MEMORY.md"]) {
-					const curLines = new Set(keptH["MEMORY.md"].split("\n").map(norm));
+				if ((rel === "MEMORY.md" || rel === "GUARDRAILS.md" || rel === "TOOL_GUIDANCE.md") && keptH[rel]) {
+					const curLines = new Set(keptH[rel].split("\n").map(norm));
 					const extra = text.split("\n").filter((l) => l.trim() && !curLines.has(norm(l)));
 					if (extra.length) {
-						keptH["MEMORY.md"] = `${keptH["MEMORY.md"].trimEnd()}\n${extra.join("\n")}\n`;
+						keptH[rel] = `${keptH[rel].trimEnd()}\n${extra.join("\n")}\n`;
 						mergedAny = true;
 					}
 				} else if (!(rel in keptH)) {

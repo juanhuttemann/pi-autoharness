@@ -4,6 +4,21 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.9] - 2026-12-30
+
+### Fixed
+- **Prevent archive deletion & unrelated merges in `Library` (`src/library.ts`):**
+  - `retire()` now returns early if the entry is missing and suffixes existing archive names (`<entry>.v2`, ...) instead of calling `rmrf()` on prior archives.
+  - `findOverlaps()` stops scanning once `a` is retired (`if (retired.e === a.e) break;`) so one entry cannot be retired twice, and excludes shared always-on filenames (`GUARDRAILS.md`, `TOOL_GUIDANCE.md`, `MEMORY.md`, `APPEND_SYSTEM.md`) from triggering 0%-content-overlap merges.
+  - `consolidateOverlaps()` merges `GUARDRAILS.md` and `TOOL_GUIDANCE.md` line-by-line just like `MEMORY.md` instead of dropping the retired entry's lines.
+- **Tighter retrieval precision & guidance priority (`src/retrieve.ts`, `src/config.ts`):**
+  - Put `APPEND_SYSTEM.md` first in `GUIDANCE_ORDER` and raised default `autoRetrieveMaxChars` from `1800` to `4000` so skill triggers are not truncated first.
+  - Required prompt-level token overlap (`pMatch.matchedTokens >= 2` or single rare token) instead of letting workspace filenames trigger unrelated lessons.
+- **Approval report transparency & UTF-8 chunk safety (`src/index.ts`, `src/util.ts`, `README.md`):**
+  - `buildReport()` now previews staged component contents (`<details>`) before approval.
+  - `runProc()` uses `StringDecoder("utf8")` for `stdout`/`stderr`/settle streams so multi-byte UTF-8 characters split across chunks do not corrupt.
+  - Added a network-replay safety note to `README.md`.
+
 ## [0.4.8] - 2026-12-30
 
 ### Fixed

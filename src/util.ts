@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 export function sha256(data: string | Buffer): string {
 	return createHash("sha256").update(data).digest("hex");
@@ -208,6 +209,9 @@ export function runProc(
 		let tail = "";
 		let settleTimer: ReturnType<typeof setTimeout> | undefined;
 		let settleKilled = false;
+		const outDec = new StringDecoder("utf8");
+		const errDec = new StringDecoder("utf8");
+		const settleDec = new StringDecoder("utf8");
 		const watchSettle = (s: string) => {
 			if (!opts.settle || settleTimer) return;
 			tail = (tail + s).slice(-4096);
@@ -220,23 +224,29 @@ export function runProc(
 			}
 		};
 		child.stdout.on("data", (c: Buffer) => {
-			watchSettle(c.toString());
+			const s = settleDec.write(c);
+			watchSettle(s);
 			opts.stdoutFile?.(c);
 			if (!full) {
-				stdout += c.toString();
+				stdout += outDec.write(c);
 				if (stdout.length >= max) full = true;
 			}
 		});
 		child.stderr.on("data", (c: Buffer) => {
-			watchSettle(c.toString());
+			const s = settleDec.write(c);
+			watchSettle(s);
 			if (!full) {
-				stderr += c.toString();
+				stderr += errDec.write(c);
 				if (stderr.length >= max) full = true;
 			}
 		});
 		const done = (code: number | null) => {
 			if (finished) return;
 			finished = true;
+			if (!full) {
+				stdout += outDec.end();
+				stderr += errDec.end();
+			}
 			if (grace) clearTimeout(grace);
 			if (timer) clearTimeout(timer);
 			if (settleTimer) clearTimeout(settleTimer);

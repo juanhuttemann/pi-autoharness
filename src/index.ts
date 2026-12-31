@@ -603,7 +603,14 @@ function buildReport(
 			const h = lib.harness(e);
 			const files = Object.keys(h).sort();
 			out.push(`### \`${e}\` (${lib.stats(e).domain})`, "");
-			if (files.length) out.push(`Components: ${files.map((f) => `\`${f}\``).join(", ")}`, "");
+			if (files.length) {
+				out.push(`Components: ${files.map((f) => `\`${f}\``).join(", ")}`, "");
+				for (const f of files) {
+					const body = h[f].trim();
+					if (!body) continue;
+					out.push(`<details><summary><code>${f}</code></summary>`, "", "```", body.slice(0, 800), "```", "</details>", "");
+				}
+			}
 			out.push("```markdown", lib.experience(e).trim().slice(0, 4000), "```", "");
 		}
 	} else if (retiredEntries.length) {

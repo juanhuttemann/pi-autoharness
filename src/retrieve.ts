@@ -24,7 +24,7 @@ export interface PromptInjection {
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__", ".cache"]);
-const GUIDANCE_ORDER = ["TOOL_GUIDANCE.md", "GUARDRAILS.md", "MEMORY.md", "APPEND_SYSTEM.md"] as const;
+const GUIDANCE_ORDER = ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md", "MEMORY.md"] as const;
 
 const LANG_HINTS: Record<string, string> = {
 	"go.mod": "golang go",
@@ -113,7 +113,7 @@ export function retrieveForPrompt(
 	const maxEntries = opts.maxEntries ?? 2;
 	const minLexical = opts.minLexicalScore ?? 1.8;
 	const minMatched = opts.minMatchedTokens ?? 2;
-	const maxChars = opts.maxChars ?? 1800;
+	const maxChars = opts.maxChars ?? 4000;
 
 	const wsCtx = workspaceContextTokens(cwd);
 	const query = wsCtx ? `${cleanPrompt}\n${wsCtx}` : cleanPrompt;
@@ -127,8 +127,10 @@ export function retrieveForPrompt(
 	for (const r of ranked) {
 		if (picked.length >= maxEntries) break;
 		const pMatch = promptOnly.get(r.entry);
-		if (!pMatch || pMatch.matchedTokens < 1) continue;
-		// Strict precision gate: require real lexical overlap, never track-record boost alone.
+		if (!pMatch) continue;
+		// Strict precision gate: require real lexical overlap on the prompt itself (not just workspace filenames).
+		const promptRareMatch = pMatch.matchedTokens === 1 && pMatch.lexical >= minLexical * 1.35;
+		if (pMatch.matchedTokens < minMatched && !promptRareMatch) continue;
 		const singleRareMatch = r.matchedTokens === 1 && r.lexical >= minLexical * 1.35;
 		if (r.lexical < minLexical || (r.matchedTokens < minMatched && !singleRareMatch)) continue;
 		if (r.score <= 0) continue;

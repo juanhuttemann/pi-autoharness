@@ -76,7 +76,7 @@ export interface Config {
 	autoRetrieveMax?: number;
 	/** Minimum lexical TF-IDF relevance score required to inject an entry on a Pi prompt (default 1.8). */
 	autoRetrieveMinScore?: number;
-	/** Character cap on the injected prompt guidance section (default 1800). */
+	/** Character cap on the injected prompt guidance section (default 4000). */
 	autoRetrieveMaxChars?: number;
 }
 
@@ -102,7 +102,7 @@ export const DEFAULTS: Config = {
 	autoRetrieve: true,
 	autoRetrieveMax: 2,
 	autoRetrieveMinScore: 1.8,
-	autoRetrieveMaxChars: 1800,
+	autoRetrieveMaxChars: 4000,
 };
 
 export interface Paths {
