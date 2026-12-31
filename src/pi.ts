@@ -122,7 +122,11 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 		cwd: r.cwd,
 		env,
 		timeoutMs: r.timeoutSec * 1000,
-		settle: { pattern: /"type":"agent_(settled|end)"/, graceMs: 5_000 },
+		settle: {
+			pattern: /"type":"agent_(settled|end)"/,
+			cancelPattern: /"type":"(auto_retry_start|agent_start)"/,
+			graceMs: 5_000,
+		},
 		signal: r.signal,
 		stdoutFile: (chunk) => out.write(chunk),
 		maxCapture: 1,

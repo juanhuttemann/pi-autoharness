@@ -148,10 +148,12 @@ export function runProc(
 		 * A pattern that marks the process's real work as done (pi emits agent_settled). Once a
 		 * chunk matches, kill the process after graceMs if it is still alive: a process that
 		 * lingers holding its pipes open would otherwise hang the caller until timeoutMs.
-		 * The pattern is matched against a rolling tail of the stream, so it may straddle
-		 * chunk boundaries.
+		 * Optional `cancelPattern` cancels a pending settle timer if the process resumes (e.g.
+		 * Pi emitting `auto_retry_start` / `agent_start` right after a transient-error `agent_end`).
+		 * Patterns are matched line-by-line (and against a rolling tail), so markers straddling
+		 * chunk boundaries or arriving in the same chunk are handled in order.
 		 */
-		settle?: { pattern: RegExp; graceMs: number };
+		settle?: { pattern: RegExp; cancelPattern?: RegExp; graceMs: number };
 		signal?: AbortSignal;
 		stdoutFile?: (chunk: Buffer) => void;
 		maxCapture?: number;
@@ -208,24 +210,37 @@ export function runProc(
 			: undefined;
 		const onAbort = () => kill();
 		opts.signal?.addEventListener("abort", onAbort, { once: true });
-		// Settled-detection: a rolling tail so a marker split across chunks still matches.
-		let tail = "";
+		// Settled-detection: evaluate complete lines in chronological order (plus a rolling tail
+		// for newline-free markers) so an `agent_end` followed by `auto_retry_start` cancels the
+		// grace timer even when both arrive in the same chunk.
+		let lineTail = "";
 		let settleTimer: ReturnType<typeof setTimeout> | undefined;
 		let settleKilled = false;
 		const outDec = new StringDecoder("utf8");
 		const errDec = new StringDecoder("utf8");
 		const settleOutDec = new StringDecoder("utf8");
 		const settleErrDec = new StringDecoder("utf8");
-		const watchSettle = (s: string) => {
-			if (!opts.settle || settleTimer) return;
-			tail = (tail + s).slice(-4096);
-			if (opts.settle.pattern.test(tail)) {
+		const evalSettleLine = (seg: string) => {
+			if (!opts.settle || !seg) return;
+			if (settleTimer) {
+				if (opts.settle.cancelPattern?.test(seg)) {
+					clearTimeout(settleTimer);
+					settleTimer = undefined;
+				}
+			} else if (opts.settle.pattern.test(seg)) {
 				settleTimer = setTimeout(() => {
 					settleKilled = true;
 					kill();
 				}, opts.settle.graceMs);
 				settleTimer.unref?.();
 			}
+		};
+		const watchSettle = (s: string) => {
+			if (!opts.settle) return;
+			const parts = (lineTail + s).split("\n");
+			lineTail = (parts.pop() ?? "").slice(-4096);
+			for (const line of parts) evalSettleLine(line.slice(-4096));
+			if (lineTail) evalSettleLine(lineTail);
 		};
 		child.stdout.on("data", (c: Buffer) => {
 			const s = settleOutDec.write(c);

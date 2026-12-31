@@ -57,12 +57,31 @@ export function parseEvents(jsonl: string): RunStats {
 		zeroSettle: false,
 	};
 	const touched = new Set<string>();
+	let retrying = false;
+	let pendingRetryErrorIdx: number | null = null;
 	for (const raw of jsonl.split("\n")) {
 		if (!raw.trim()) continue;
-		let e: { type?: string; message?: Record<string, unknown> };
+		let e: { type?: string; success?: boolean; message?: Record<string, unknown> };
 		try {
 			e = JSON.parse(raw);
 		} catch {
+			continue;
+		}
+		// Track Pi's built-in auto-retry lifecycle so transient 429/5xx errors that Pi
+		// automatically retried and recovered do not falsely poison `modelErrors` / `isUsableRun`.
+		if (e.type === "auto_retry_start") {
+			retrying = true;
+			if (pendingRetryErrorIdx === null && s.modelErrors.length > 0) {
+				pendingRetryErrorIdx = s.modelErrors.length - 1;
+			}
+			continue;
+		}
+		if (e.type === "auto_retry_end") {
+			if (e.success === true && pendingRetryErrorIdx !== null) {
+				s.modelErrors.splice(pendingRetryErrorIdx);
+			}
+			pendingRetryErrorIdx = null;
+			retrying = false;
 			continue;
 		}
 		// Only fully assembled messages: streaming deltas split words across chunks.
@@ -89,6 +108,11 @@ export function parseEvents(jsonl: string): RunStats {
 		} else if (m.role === "user") {
 			lines.push(`[TASK]\n${content.map((c) => c.text ?? "").join("")}`);
 		} else if (m.role === "assistant") {
+			if (m.stopReason !== "error" && retrying && pendingRetryErrorIdx !== null) {
+				s.modelErrors.splice(pendingRetryErrorIdx);
+				pendingRetryErrorIdx = null;
+				retrying = false;
+			}
 			const u = m.usage ?? {};
 			const inTok = u.input ?? 0;
 			const crTok = u.cacheRead ?? 0;

@@ -702,6 +702,51 @@ test("the settle watcher kills a finished process that lingers holding its pipe"
 	assert.equal(r2.stdout.trim(), "done");
 });
 
+test("settle watcher cancels grace timer on auto_retry_start and parseEvents drops recovered retry errors", async () => {
+	// Transient 429 triggers agent_end -> auto_retry_start -> agent_start -> eventual completion.
+	// Without cancelPattern, runProc would SIGKILL Pi mid-retry after graceMs.
+	const r = await runProc(
+		"sh",
+		[
+			"-c",
+			"printf '{\"type\":\"agent_end\"}\\n{\"type\":\"auto_retry_start\"}\\n'; sleep 0.5; echo '{\"type\":\"agent_start\"}'; echo '{\"type\":\"agent_settled\"}'",
+		],
+		{
+			timeoutMs: 10_000,
+			settle: {
+				pattern: /"type":"agent_(settled|end)"/,
+				cancelPattern: /"type":"(auto_retry_start|agent_start)"/,
+				graceMs: 250,
+			},
+		},
+	);
+	assert.equal(r.code, 0, "process must survive past graceMs after auto_retry_start cancels settle");
+	assert.equal(r.settled, false);
+	assert.match(r.stdout, /agent_settled/);
+
+	// parseEvents: recovered transient error is cleared from modelErrors; unrecovered error remains.
+	const recovered = parseEvents(
+		[
+			JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "429 rate limited", content: [] } }),
+			JSON.stringify({ type: "agent_end" }),
+			JSON.stringify({ type: "auto_retry_start", attempt: 1 }),
+			JSON.stringify({ type: "auto_retry_end", success: true }),
+			JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "toolCall", name: "read", arguments: { path: "a.js" } }, { type: "text", text: "done" }] } }),
+		].join("\n"),
+	);
+	assert.deepEqual(recovered.modelErrors, [], "recovered transient 429 must not poison modelErrors");
+	assert.equal(recovered.toolCalls, 1);
+
+	const unrecovered = parseEvents(
+		[
+			JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "429 rate limited", content: [] } }),
+			JSON.stringify({ type: "auto_retry_start", attempt: 1 }),
+			JSON.stringify({ type: "auto_retry_end", success: false }),
+		].join("\n"),
+	);
+	assert.deepEqual(unrecovered.modelErrors, ["429 rate limited"], "failed retry must keep error in modelErrors");
+});
+
 test("searchable model picker: yours first, every word anywhere, exact and closer first", () => {
 	const all = ["gw/acme/fast-model", "gw/acme/fast-model-1017", "gw/acme/fast-model-1017:batch", "gw/acme/pro-model", "local/q-27b", "gw/other/fast-thing"];
 	assert.deepEqual(rankModels("", all, ["local/q-27b"], "gw/acme/fast-model-1017").slice(0, 3), ["gw/acme/fast-model-1017", "local/q-27b", "gw/acme/fast-model"]);
