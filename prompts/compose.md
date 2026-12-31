@@ -27,8 +27,13 @@ Judge downside as heavily as upside:
   overhead or choose `KEEP_BASE`.
 - Do **not** reward fewer `turns`, `toolCalls`, or `toolErrors` alone: a much shorter run
   with a smaller deliverable (`diffLines`) may have skipped requirements or omitted tests.
-  Always compare `context/pool/<id>/deliverable.diff` against `context/deliverables/` and
-  `context/task.md` before adopting.
+  Likewise, a reference run with `bashCalls = 0` (or that never executed the task's
+  build/test command) has artificially low `turns` and `toolErrors` because it never
+  discovered its own syntax or runtime crashes — when a candidate actually runs the
+  build/test command, catches real errors, and fixes them to a passing run, higher
+  `turns`/`toolErrors` during debugging is an **improvement**, not a regression. Always
+  inspect `context/pool/<id>/rollout.md` tails and `deliverable.diff` against
+  `context/rollouts/` and `context/deliverables/` before deciding.
 - **IF ANY ROLLOUT ASSOCIATED WITH AN EDIT PRODUCED NOTHING (empty deliverable / failed run)**,
   say so explicitly in `<notes>` and treat that edit as **UNSAFE** unless the rest of the
   evidence is overwhelming. Never merge an edit from a non-delivering rollout without stating why.

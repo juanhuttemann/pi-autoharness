@@ -7,12 +7,12 @@ import { join } from "node:path";
 import test from "node:test";
 import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, type Paths } from "../src/config.ts";
-import { Job, SandboxRequiredError } from "../src/engine.ts";
+import { formatPoolSummary, Job, SandboxRequiredError } from "../src/engine.ts";
 import { formatRolloutForEditor } from "../src/events.ts";
 import { LoopGuard } from "../src/loopguard.ts";
 import extension, { estimateLearnWork, fenceFor, summarizeLiveMessages } from "../src/index.ts";
 import { commitLibrary } from "../src/install.ts";
-import { Library } from "../src/library.ts";
+import { Library, parseReflectEdits } from "../src/library.ts";
 import { runPi } from "../src/pi.ts";
 import { Limiter } from "../src/proxy.ts";
 import { retrieveForPrompt } from "../src/retrieve.ts";
@@ -1603,4 +1603,117 @@ if (!process.argv.includes("rpc")) {
 	} finally {
 		rmrf(root);
 	}
+});
+
+test("parseReflectEdits drops task repo source files and formatPoolSummary exposes bashCalls", () => {
+	const raw = `<edits>
+component: \`context/harness/APPEND_SYSTEM.md\`
+candidates: inv1
+change: added test-run rule
+observed: probe ran npm test and caught SyntaxError
+verdict: helped
+
+component: src/semver.ts
+candidates: inv1
+change: implemented parser
+observed: tests passed
+verdict: helped
+
+component: test/resolver.test.ts
+candidates: inv1
+change: added assertions
+observed: passed
+verdict: helped
+
+component: skills/semver-rules/SKILL.md
+candidates: dom1
+change: added skill
+observed: read once
+verdict: confounded
+</edits>`;
+	const rows = parseReflectEdits(raw, { surfaceOnly: true });
+	assert.deepEqual(
+		rows.map((r) => r.component),
+		["APPEND_SYSTEM.md", "skills/semver-rules/SKILL.md"],
+		"repo source files (src/*, test/*) must never enter EDITS.md",
+	);
+
+	const summary = formatPoolSummary(
+		[
+			{
+				label: "ref1",
+				diffLines: 120,
+				meta: {
+					label: "ref1",
+					task: "t1",
+					model: "m",
+					rc: 0,
+					secs: 10,
+					queueSecs: 0,
+					requests: 5,
+					cost: 0,
+					toolCalls: 16,
+					toolErrors: 2,
+					tools: { read: 4, write: 6, edit: 6 },
+					firstInputTokens: 100,
+					inputTokens: 100,
+					cacheReadTokens: 0,
+					outputTokens: 200,
+					totalTokens: 300,
+					turns: 17,
+					modelErrors: [],
+					system: { sections: [], addendum: "", skills: [], chars: 0 },
+					skillReads: 0,
+					skillScriptRuns: 0,
+					touched: [],
+					leaks: [],
+					extensionErrors: [],
+					zeroSettle: false,
+					final: "",
+				},
+			},
+		],
+		[
+			{
+				id: "inv1",
+				runs: [
+					{
+						label: "probe_inv1",
+						diffLines: 180,
+						meta: {
+							label: "probe_inv1",
+							task: "t1",
+							model: "m",
+							rc: 0,
+							secs: 20,
+							queueSecs: 0,
+							requests: 10,
+							cost: 0,
+							toolCalls: 32,
+							toolErrors: 7,
+							tools: { read: 4, write: 6, edit: 16, bash: 6 },
+							firstInputTokens: 100,
+							inputTokens: 100,
+							cacheReadTokens: 0,
+							outputTokens: 400,
+							totalTokens: 500,
+							turns: 33,
+							modelErrors: [],
+							system: { sections: [], addendum: "", skills: [], chars: 0 },
+							skillReads: 0,
+							skillScriptRuns: 0,
+							touched: [],
+							leaks: [],
+							extensionErrors: [],
+							zeroSettle: false,
+							final: "",
+						},
+					},
+				],
+			},
+		],
+	);
+	assert.ok(summary.includes("| bashCalls |"));
+	assert.ok(summary.includes("| ref1 | 0 | 17 | 16 | 2 | 200 | 300 | no | 0 | 120 | 0 |"));
+	assert.ok(summary.includes("| inv1 (probe) | 0 | 33 | 32 | 7 | 400 | 500 | no | 0 | 180 | 6 |"));
 });

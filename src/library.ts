@@ -1,5 +1,6 @@
 import { cpSync, existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { isSurfacePath } from "./surface.ts";
 import { readTree, type Tree, writeTree } from "./tree.ts";
 import { escapeRe, mkdirp, readJson, rmrf, writeJson, writeText } from "./util.ts";
 
@@ -167,7 +168,7 @@ const VALID_VERDICTS = new Set<ReflectEditRow["verdict"]>(["helped", "hurt", "no
  * (Harness² Appendix H). Defaults unrecognized verdicts to `"confounded"` to avoid
  * poisoning the library with invented attributions.
  */
-export function parseReflectEdits(text: string): ReflectEditRow[] {
+export function parseReflectEdits(text: string, opts?: { surfaceOnly?: boolean }): ReflectEditRow[] {
 	const blocks = [...text.matchAll(/<edits>([\s\S]*?)<\/edits>/gi)].map((m) => m[1]);
 	if (!blocks.length) return [];
 	const rows: ReflectEditRow[] = [];
@@ -175,9 +176,18 @@ export function parseReflectEdits(text: string): ReflectEditRow[] {
 		let cur: Partial<ReflectEditRow> = {};
 		const flush = () => {
 			if (cur.component && (cur.change || cur.observed)) {
+				const comp = cur.component
+					.trim()
+					.replace(/^`+|`+$/g, "")
+					.replace(/^(?:\.\/)?(?:context\/)?(?:harness\/)?/, "");
+				// When `surfaceOnly` is set, drop task repository files (e.g. `src/foo.ts`) so they never pollute EDITS.md.
+				if (opts?.surfaceOnly && !isSurfacePath(comp)) {
+					cur = {};
+					return;
+				}
 				const rawVerdict = (cur.verdict ?? "confounded").toLowerCase().trim() as ReflectEditRow["verdict"];
 				rows.push({
-					component: cur.component.trim(),
+					component: comp,
 					candidates: (cur.candidates ?? "").trim(),
 					change: (cur.change ?? "").trim(),
 					observed: (cur.observed ?? "").trim(),

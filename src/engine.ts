@@ -147,7 +147,8 @@ export function formatPoolSummary(
 ): string {
 	const fmtRow = (name: string, e: RunSummaryEntry) => {
 		const m = e.meta;
-		return `| ${name} | ${m.rc} | ${m.turns ?? "-"} | ${m.toolCalls} | ${m.toolErrors} | ${m.outputTokens} | ${m.totalTokens ?? "-"} | ${m.budgetExceeded ?? "no"} | ${m.skillReads} | ${e.diffLines} |`;
+		const bashCalls = (m.tools?.bash ?? 0) + (m.tools?.powershell ?? 0);
+		return `| ${name} | ${m.rc} | ${m.turns ?? "-"} | ${m.toolCalls} | ${m.toolErrors} | ${m.outputTokens} | ${m.totalTokens ?? "-"} | ${m.budgetExceeded ?? "no"} | ${m.skillReads} | ${e.diffLines} | ${bashCalls} |`;
 	};
 	const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 	const fmtDelta = (base: number, cur: number) => {
@@ -157,8 +158,8 @@ export function formatPoolSummary(
 	const lines = [
 		"# Mechanical comparison (reference vs candidate probes)",
 		"",
-		"| run | rc | turns | toolCalls | toolErrors | outputTokens | totalTokens | budgetExceeded | skillReads | diffLines |",
-		"|---|---:|---:|---:|---:|---:|---:|---|---:|---:|",
+		"| run | rc | turns | toolCalls | toolErrors | outputTokens | totalTokens | budgetExceeded | skillReads | diffLines | bashCalls |",
+		"|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|",
 	];
 	for (const r of refs) lines.push(fmtRow(r.label, r));
 	for (const c of candidates) {
@@ -2019,22 +2020,25 @@ export class Job {
 			let r = await runReflectPi("events.jsonl");
 			const f = join(ws, "EXPERIENCE.md");
 			let experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
-			let edits = parseReflectEdits(r.final);
+			let edits = parseReflectEdits(r.final, { surfaceOnly: true });
 			const missingRequiredEdits = cands.length > 0 && edits.length === 0;
+			const printedInlineExp = experience === null && /^##\s*Domain\b/im.test(r.final) && /^##\s*Lessons\b/im.test(r.final);
 			if (
-				experience === null &&
-				edits.length === 0 &&
 				!r.budgetExceeded &&
 				r.rc !== "timeout" &&
-				(missingRequiredEdits || r.toolCalls === 0 || RAW_TOOL_LEAK.test(r.final) || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)) || !r.final.trim())
+				(printedInlineExp ||
+					(experience === null &&
+						edits.length === 0 &&
+						(missingRequiredEdits || r.toolCalls === 0 || RAW_TOOL_LEAK.test(r.final) || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)) || !r.final.trim())))
 			) {
-				this.d.log(`[${task.id}] reflector returned 0 edit rows or glitched; retrying once`);
-				const retryHint =
-					"## Retry notice\nYour previous reply produced 0 parsed `<edits>` rows. Inspect `context/record/adopted/diff.patch`, `context/record/compose/compose1.notes.md`, `context/record/candidates/*/diff.patch`, and targeted slices of the rollouts, then emit one 5-line `<edits>` entry (`component:`, `candidates:`, `change:`, `observed:`, `verdict:`) for each changed component (plus `./EXPERIENCE.md` if rollout contrasts support a lesson, or `NO_EXPERIENCE` after `</edits>`).";
+				this.d.log(`[${task.id}] reflector ${printedInlineExp ? "printed EXPERIENCE.md inline instead of writing file" : "returned 0 edit rows or glitched"}; retrying once`);
+				const retryHint = printedInlineExp
+					? "## Retry notice\nYou printed `EXPERIENCE.md` inside your final text reply instead of writing it to disk. Use the `write` tool to create `./EXPERIENCE.md` (describing HARNESS components, never repo source files), and emit `<edits>...</edits>` ONLY for harness files in `context/record/candidates/*/harness/`."
+					: "## Retry notice\nYour previous reply produced 0 parsed `<edits>` rows for harness files. Inspect `context/record/adopted/diff.patch`, `context/record/compose/compose1.notes.md`, `context/record/candidates/*/diff.patch`, and targeted slices of the rollouts, then emit one 5-line `<edits>` entry (`component:`, `candidates:`, `change:`, `observed:`, `verdict:`) for each changed HARNESS file (e.g. `APPEND_SYSTEM.md`, `TOOL_GUIDANCE.md`, `skills/<name>/SKILL.md` — never task repo files), plus write `./EXPERIENCE.md` via the `write` tool if rollout contrasts support a lesson (or `NO_EXPERIENCE` after `</edits>`).";
 				const r2 = await runReflectPi("events_retry.jsonl", retryHint);
 				r = { ...r2, cost: r.cost + r2.cost, totalTokens: r.totalTokens + r2.totalTokens };
 				experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
-				edits = parseReflectEdits(r.final);
+				edits = parseReflectEdits(r.final, { surfaceOnly: true });
 			}
 			const revisions: Record<string, string> = {};
 			for (const entry of inspectEntries) {

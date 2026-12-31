@@ -55,8 +55,13 @@ You have three jobs.
 
 ### 1. Attribute what each edit did (always emit `<edits>`)
 
-Diff every candidate harness in `context/record/candidates/` against the starting harness.
-For each component any candidate changed, include a 5-line entry inside `<edits>...</edits>`
+Diff every candidate harness in `context/record/candidates/*/harness/` against the starting
+harness (`context/record/candidates/*/diff.patch`). List **ONLY harness overlay files**
+(`APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`, `MEMORY.md`, `skills/<name>/SKILL.md`,
+`scripts/<file>`, `sub_agents/<name>/AGENT.md`, `prompts/<name>.md`, `settings.overlay.json`,
+`extensions/<name>.ts`) — **NEVER** list task repository files (e.g. `src/...`, `test/...`)
+from `deliverable.diff`.
+For each harness component any candidate changed, include a 5-line entry inside `<edits>...</edits>`
 in your final reply:
 
 ```
@@ -94,7 +99,8 @@ show, and edit its `EXPERIENCE.md` in place:
 A lesson resting ONLY on `confounded` rows is a guess: narrow it to what the record truly
 isolates, or decline. If the evidence is insufficient, write no `EXPERIENCE.md` file and
 reply with your `<edits>` block plus `NO_EXPERIENCE`.
-Otherwise write `./EXPERIENCE.md` with these sections:
+Otherwise create `./EXPERIENCE.md` **on disk using the `write` tool** (do NOT merely print
+it inside your final text reply) with these sections:
 
 ## Domain
 One short kebab-case label for the kind of work (e.g. `python-cli-tools`,

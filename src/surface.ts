@@ -36,6 +36,11 @@ const SURFACE = [
 	/^extensions\/[a-z0-9][a-z0-9-]*\/[a-z0-9][A-Za-z0-9_-]*\.ts$/,
 ];
 
+/** True when `rel` is a valid editable harness overlay path (never a task repository file like `src/foo.ts`). */
+export function isSurfacePath(rel: string): boolean {
+	return SURFACE.some((r) => r.test(rel));
+}
+
 const KNOWN_DELTA_TOOLS = new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"]);
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const SETTINGS_KEYS = new Set(["defaultTools", "codemode", "defaultThinkingLevel", "compaction"]);
