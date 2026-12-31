@@ -675,6 +675,8 @@ export class Job {
 			commonPrompt?: "editor_common" | "editor_task" | "none";
 			/** Harness-blind read-only selector mode (Harness² §2.2.2): no harness/, no installedContext, no validation. */
 			blindSelector?: boolean;
+			/** Optional turn-cap override (e.g. scaled for selectors comparing multiple candidates). */
+			maxTurns?: number;
 		},
 	): Promise<EditResult> {
 		const od = join(this.dir, scopeDir, "edits", label);
@@ -730,6 +732,10 @@ export class Job {
 					)
 				: rawBase;
 			const text = basePrompt + instructions.replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax));
+			const turnCap = opts?.maxTurns ?? this.editorTurnCap();
+			const wrapUpSteer = opts?.blindSelector
+				? "You have 2 turns left before the turn limit. Stop reading more files and output your final decision now, ending with a fenced ```choice block naming the winning candidate ID."
+				: "You have 2 turns left before the turn limit. Finish writing your edits to context/harness/ and reply with your <notes>...</notes> block now.";
 			const go = (p: string, n: number) =>
 				runPi({
 					agentDir: join(wd, "agent"),
@@ -740,7 +746,8 @@ export class Job {
 					thinking: editorThinking,
 					eventsPath: join(od, `events${n}.jsonl`),
 					timeoutSec: this.d.config.editorTimeoutSec,
-					maxTurns: this.editorTurnCap(),
+					maxTurns: turnCap,
+					wrapUpSteer,
 					maxTotalTokens: this.editorTokenCap(),
 					flags: EDITOR_FLAGS,
 					loopGuard: loopGuardCfg,
@@ -758,7 +765,7 @@ export class Job {
 			let tree = opts?.blindSelector ? start : readTree(join(ctx, "harness"));
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
 			const check = async () => {
-				if (opts?.blindSelector) return [];
+				if (opts?.blindSelector) return checkNotes?.(notesOf(notes), tree) ?? [];
 				const e = [
 					...this.validateTree(tree, { allowWorkspaceFacts: opts?.allowWorkspaceFacts }),
 					...(await checkScripts(tree)),
@@ -772,14 +779,16 @@ export class Job {
 			while (errs.length && attempts.length < (extensionNames(tree).length ? TRIES_WITH_EXTENSIONS : TRIES)) {
 				this.checkAbort();
 				this.d.log(`editor ${label}: validator rejected ${errs.length} issue(s); try ${attempts.length + 1}`);
-				const fix = `${text}\n\n## Your previous edit was REJECTED by the validator\n${errs.map((e) => `- ${e}`).join("\n")}\nYour edits are still in context/harness/. Fix them and reply again with <notes>.`;
+				const fix = opts?.blindSelector
+					? `${text}\n\n## Your previous reply did not contain a valid selection\n${errs.map((e) => `- ${e}`).join("\n")}\nOutput your concise reasoning and final fenced \`\`\`choice block now without re-reading every file.`
+					: `${text}\n\n## Your previous edit was REJECTED by the validator\n${errs.map((e) => `- ${e}`).join("\n")}\nYour edits are still in context/harness/. Fix them and reply again with <notes>.`;
 				r = await go(fix, attempts.length + 1);
 				cost += r.cost;
 				tokens += r.totalTokens;
 				notes = r.final;
 				traj += `\n\n[RETRY]\n${r.trajectory}`;
 				if (r.loopInterventions?.length) loopInterventions.push(...r.loopInterventions);
-				tree = readTree(join(ctx, "harness"));
+				tree = opts?.blindSelector ? start : readTree(join(ctx, "harness"));
 				errs = await check();
 				attempts.push(errs);
 			}
@@ -886,6 +895,8 @@ export class Job {
 			}),
 		);
 		const selPrompt = prompt("select").replaceAll("{n}", String(rendered.length));
+		const validIds = Object.keys(anonMap);
+		const candidateMap = Object.fromEntries(Object.entries(anonMap).map(([id, v]) => [id, v.harness]));
 		const sel = await this.editor(
 			scope,
 			label,
@@ -900,14 +911,21 @@ export class Job {
 			},
 			fallbackBase,
 			task.hiddenMarkers,
-			undefined,
-			{ hiddenPaths: task.hiddenPaths, commonPrompt: "none", blindSelector: true },
+			(selNotes) => {
+				if (!selNotes.trim()) return [`empty reply — output a fenced \`\`\`choice block naming one of: ${validIds.join(", ")}`];
+				const p = parseSelection(selNotes, candidateMap, fallbackBase);
+				if (p.chosen in anonMap) return [];
+				if (/(?:```choice\s*\n\s*KEEP_BASE\b|^\s*KEEP_BASE\b)/im.test(selNotes)) return [];
+				return [`no valid candidate ID parsed — end with a fenced \`\`\`choice block naming one of: ${validIds.join(", ")}`];
+			},
+			{
+				hiddenPaths: task.hiddenPaths,
+				commonPrompt: "none",
+				blindSelector: true,
+				maxTurns: Math.max(this.editorTurnCap(), 12 + 4 * rendered.length),
+			},
 		);
-		const picked = parseSelection(
-			sel.notes,
-			Object.fromEntries(Object.entries(anonMap).map(([id, v]) => [id, v.harness])),
-			fallbackBase,
-		);
+		const picked = parseSelection(sel.notes, candidateMap, fallbackBase);
 		const hit = anonMap[picked.chosen];
 		if (!hit) {
 			this.d.log(`[${task.id}] ${label}: no valid choice parsed (notes=${sel.notes.length} chars); falling back to ${fallbackRunLabel}`);
@@ -1949,6 +1967,8 @@ export class Job {
 					eventsPath: join(od, evName),
 					timeoutSec: this.d.config.editorTimeoutSec,
 					maxTurns: this.reflectTurnCap(used.length),
+					wrapUpSteer:
+						"You have 2 turns left before the turn limit. Write EXPERIENCE.md now (if supported by rollout evidence) and finish with your <edits>...</edits> block.",
 					maxTotalTokens: this.reflectTokenCap(used.length),
 					flags: EDITOR_FLAGS,
 					loopGuard: this.d.config.editorLoopGuard !== false,

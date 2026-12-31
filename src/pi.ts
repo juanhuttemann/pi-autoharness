@@ -54,6 +54,8 @@ export interface PiRun {
 	loopGuard?: boolean | LoopGuardOpts;
 	/** Optional live cap on assistant turns (enforced over RPC). */
 	maxTurns?: number;
+	/** Optional soft steer message injected 2 turns before `maxTurns` so sessions wrap up instead of aborting mid-read. */
+	wrapUpSteer?: string;
 	/** Optional live cap on cumulative assistant output tokens (enforced over RPC). */
 	maxOutputTokens?: number;
 	/** Optional live cap on cumulative total tokens (enforced over RPC). */
@@ -174,6 +176,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	let liveTurns = 0;
 	let liveOutTokens = 0;
 	let liveTotalTokens = 0;
+	let wrapUpSent = false;
 
 	const out = createWriteStream(r.eventsPath);
 	const t0 = Date.now();
@@ -313,6 +316,10 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 					if (budgetExceeded) {
 						send({ id: `abort-${++reqSeq}`, type: "abort" });
 						turnIdx = turns.length;
+					} else if (r.wrapUpSteer && r.maxTurns && r.maxTurns >= 4 && !wrapUpSent && liveTurns === r.maxTurns - 2 && wantsMoreTurns) {
+						wrapUpSent = true;
+						interventions.push(`steer: wrap-up at turn ${liveTurns}/${r.maxTurns}`);
+						send({ id: `steer-${++reqSeq}`, type: "steer", message: r.wrapUpSteer });
 					}
 				}
 			}

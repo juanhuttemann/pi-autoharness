@@ -865,3 +865,170 @@ else {
 		rmrf(root);
 	}
 });
+
+test("Cycle 2 regression #2: runPiRpc sends wrapUpSteer 2 turns before maxTurns, and blind selector retries empty reply", async () => {
+	const root = tmp();
+	const fakeSteer = join(root, "fake-wrapup.mjs");
+	try {
+		const steeredPath = join(root, "steered.txt");
+		writeFileSync(
+			fakeSteer,
+			`import { writeFileSync } from "node:fs";
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+let steered = false;
+process.stdin.on("data", (c) => {
+  buf += c.toString("utf8");
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const cmd = JSON.parse(line);
+    if (cmd.type === "steer") {
+      steered = true;
+      writeFileSync(${JSON.stringify(steeredPath)}, String(cmd.message));
+      out({ id: cmd.id, type: "response", command: "steer", success: true });
+      out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "text", text: "WRAPPED_UP" }] } });
+      out({ type: "agent_settled" });
+    } else if (cmd.type === "prompt") {
+      out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      // Emit 2 toolUse turns (maxTurns=4 -> turn 2 == maxTurns - 2 triggers wrapUpSteer!)
+      out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "toolCall", name: "read", arguments: { path: "a" } }] } });
+      out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "toolCall", name: "read", arguments: { path: "b" } }] } });
+      setTimeout(() => {
+        if (!steered) {
+          out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "text", text: "NO_STEER" }] } });
+          out({ type: "agent_settled" });
+        }
+      }, 250);
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+		);
+		const res = await runPi({
+			agentDir: root,
+			cwd: root,
+			prompt: "test wrapUpSteer",
+			model: "fake/m",
+			eventsPath: join(root, "wrap.jsonl"),
+			timeoutSec: 15,
+			maxTurns: 4,
+			wrapUpSteer: "WRAP_UP_NOW",
+			command: [process.execPath, fakeSteer],
+		});
+		assert.equal(res.final, "WRAPPED_UP");
+		assert.equal(readFileSync(steeredPath, "utf8"), "WRAP_UP_NOW");
+		assert.ok(res.loopInterventions?.some((x) => x.includes("wrap-up at turn 2/4")));
+
+		// Blind selector retry on empty reply via bestOfN
+		const agentDir = join(root, "agent");
+		const stateDir = join(agentDir, "pi-autotune");
+		const workDir = join(root, "work");
+		mkdirSync(stateDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		writeFileSync(join(agentDir, "settings.json"), "{}\n");
+		writeFileSync(join(agentDir, "models.json"), '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","models":[{"id":"m"}]}}}\n');
+		const selTryFile = join(root, "sel-tries.txt");
+		const fakeRetry = join(root, "fake-sel-retry.mjs");
+		writeFileSync(
+			fakeRetry,
+			`import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const isRpc = process.argv.includes("rpc");
+const cwd = process.cwd();
+const tryFile = ${JSON.stringify(selTryFile)};
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const msgEnd = (text, calls = []) => {
+  const content = calls.map((c, i) => ({ type: "toolCall", id: "c" + i, name: c.name, arguments: c.args }));
+  if (text) content.push({ type: "text", text });
+  out({ type: "message_end", message: { role: "assistant", stopReason: "stop", content, usage: { input: 20, output: 10, totalTokens: 30, cost: { total: 0 } } } });
+};
+function handle(prompt) {
+  if (prompt.includes("context/candidates/")) {
+    const n = existsSync(tryFile) ? Number(readFileSync(tryFile, "utf8")) : 0;
+    writeFileSync(tryFile, String(n + 1));
+    if (n === 0) {
+      msgEnd("", []); // First attempt returns empty reply -> selector validator must retry!
+      return;
+    }
+    const dir = join(cwd, "context/candidates");
+    let winner = "candidate_A";
+    for (const f of readdirSync(dir).sort()) {
+      if (readFileSync(join(dir, f), "utf8").includes("WINNER")) winner = f.replace(/\\.md$/, "");
+    }
+    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", []);
+  } else {
+    const idx = existsSync(join(cwd, ".idx")) ? 2 : 1;
+    writeFileSync(join(cwd, "ans.txt"), prompt.includes("BON") ? (process.cwd().includes("try2") ? "WINNER\\n" : "LOSER\\n") : "OK\\n");
+    msgEnd("done " + idx, [{ name: "write", args: { path: "ans.txt" } }]);
+  }
+}
+if (!isRpc) handle(process.argv[process.argv.length - 1] ?? "");
+else {
+  let buf = "";
+  process.stdin.on("data", (c) => {
+    buf += c.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const l = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!l) continue;
+      const cmd = JSON.parse(l);
+      if (cmd.type === "prompt") {
+        out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        handle(String(cmd.message ?? ""));
+        out({ type: "agent_settled" });
+      }
+    }
+  });
+}
+`,
+		);
+		const limiter = new Limiter(() => 2);
+		await limiter.start();
+		try {
+			const job = new Job("sel-retry", {
+				paths: { agentDir, state: stateDir, work: workDir },
+				config: { ...DEFAULTS, worker: "fake/m", improver: "fake/m", sandbox: false, piCommand: [process.execPath, fakeRetry] },
+				worker: "fake/m",
+				improver: "fake/m",
+				limiter,
+				routes: [],
+				owned: {},
+				log: () => {},
+				signal: new AbortController().signal,
+			});
+			await job.init();
+			const res = await job.bestOfN(
+				{
+					id: "t-sel-retry",
+					kind: "folder",
+					fingerprint: () => "t-sel-retry",
+					title: "sel retry",
+					prompt: "BON write WINNER",
+					hiddenMarkers: [],
+					hiddenPaths: [],
+					prepareWorkspace: async (ws) => {
+						mkdirSync(ws, { recursive: true });
+						return ws;
+					},
+					sourceForEditors: async (dst) => {
+						mkdirSync(dst, { recursive: true });
+					},
+					deliverable: async (ws) => (existsSync(join(ws, "ans.txt")) ? readFileSync(join(ws, "ans.txt"), "utf8") : ""),
+					names: async () => [],
+				},
+				2,
+			);
+			assert.equal(readFileSync(selTryFile, "utf8"), "2", "selector must retry once on empty reply");
+			assert.equal(readFileSync(join(res.finalWorkspaceDir, "ans.txt"), "utf8"), "WINNER\n");
+		} finally {
+			await limiter.stop();
+		}
+	} finally {
+		rmrf(root);
+	}
+});
