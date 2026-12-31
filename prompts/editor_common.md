@@ -101,7 +101,12 @@ Do NOT name this workspace's files, functions, modules, columns or values in the
 the validator rejects them. Workspace-specific observations belong in your `<notes>`, not
 in the harness. Ask yourself: would this line still be true and useful in a different repo?
 
-KEEP_BASE (leaving `context/harness/` unchanged) is a valid and often correct answer.
+KEEP_BASE (leaving `context/harness/` unchanged) is a valid and often correct answer —
+but never choose `KEEP_BASE` merely because the worker's own tests printed `OK`. Workers
+routinely write incomplete tests that miss edge cases, error types, or performance bounds
+stated in `context/task.md`, or burn many error/retry loops getting there. Always audit
+`context/deliverables/*.diff` against `context/task.md` and inspect `context/rollouts/`
+for wasted loops or missed constraints before concluding `KEEP_BASE`.
 Do NOT do the task yourself. Do not edit anything outside `context/harness/`.
 
 End your final reply with a `<notes>` block. Write one line per change, naming the

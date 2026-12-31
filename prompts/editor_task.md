@@ -96,7 +96,10 @@ Every edit must trace to a concrete moment in a rollout or a concrete bug visibl
 3. **A risk visible in a trajectory** that wasted turns or threatens budget exhaustion.
 
 Do NOT fix what the reference run already got right. If the evidence does not support any
-change, leave `context/harness/` unchanged and reply `KEEP_BASE -> <why>`.
+change, leave `context/harness/` unchanged and reply `KEEP_BASE -> <why>` — but never
+choose `KEEP_BASE` merely because the worker's own tests printed `OK`: always audit
+`context/deliverables/*.diff` against `context/task.md` for missed requirements, edge
+cases, error types, or performance bounds, and check `context/rollouts/` for error loops.
 Do NOT solve the task inside `context/source/` or edit anything outside `context/harness/`.
 
 End your final reply with ONE `<notes>` block: one line per change citing the rollout
