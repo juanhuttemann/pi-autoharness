@@ -93,18 +93,30 @@ export function validateModelChoice<M extends RegistryModel>(
 	return { ok: true, model, qualified };
 }
 
+const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max)$/i;
+
 /**
- * Normalize a model reference to "provider/id". Session files and message events may
- * already store `model` as "provider/id", while `model.id` alone is bare. Building
- * `${provider}/${model}` on top of an already-prefixed value doubles the provider.
- * Accept both forms and strip any thinking suffix.
+ * Strip a trailing Pi thinking-level suffix (`:high`, `:low`, etc.) while preserving
+ * provider model tags/variants such as OpenRouter `:free` / `:tee` / `:batch` or Ollama `:32b`.
+ */
+export function stripThinkingSuffix(id: string): string {
+	return id.replace(THINKING_SUFFIX, "");
+}
+
+/**
+ * Normalize a model reference to "provider/id". Session files and message events store
+ * `provider` alongside `model`: `model` may be bare (`q`), already start with `${provider}/`
+ * (`arc-inference/qwen4-…`), or carry an org slash under a gateway provider (`openrouter` +
+ * `z-ai/glm-5.3:free`). Prefix `provider/` unless `model` already starts with `${provider}/`,
+ * and strip only trailing Pi thinking suffixes (preserving `:free`, `:tee`, `:batch`, `:32b`, etc.).
  */
 export function normalizeModelId(provider: string | undefined, model: string | undefined): string | null {
 	if (!model) return null;
-	const id = model.split(":")[0];
+	const id = stripThinkingSuffix(model);
 	if (!id) return null;
-	if (id.includes("/")) return id; // already provider/id
-	return provider ? `${provider}/${id}` : null;
+	if (!provider) return id.includes("/") ? id : null;
+	if (id.startsWith(`${provider}/`)) return id;
+	return `${provider}/${id}`;
 }
 
 /**

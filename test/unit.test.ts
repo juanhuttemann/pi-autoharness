@@ -11,7 +11,8 @@ import { parseArgs } from "../src/args.ts";
 import { renderProgress } from "../src/widget.ts";
 import { decodeFilterText, rankModels, renderPicker, stepPickerInput } from "../src/picker.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { familiarModels, normalizeModelId, resolveModelId, searchModels, validateModelChoice } from "../src/pick.ts";
+import { familiarModels, normalizeModelId, resolveModelId, searchModels, stripThinkingSuffix, validateModelChoice } from "../src/pick.ts";
+import { splitModel } from "../src/pi.ts";
 import { checkConsolidateNotes } from "../src/engine.ts";
 import type { Paths } from "../src/config.ts";
 import { leakHits, parseEvents } from "../src/events.ts";
@@ -589,14 +590,26 @@ test("model picker: the user's own models first, typed search for the rest", () 
 	assert.deepEqual(searchModels(all, ""), []);
 });
 
-test("normalizeModelId: bare id, provider/id, thinking suffix — never doubled", () => {
-	// pi 1.8 stores message.model as "provider/id"; naively prefixing again doubles the provider.
+test("normalizeModelId & splitModel: preserve gateway provider and non-thinking colon tags (:free, :tee, :32b)", () => {
+	// pi stores message.model as either bare id, same-provider/id, or gateway org/id:tag.
 	assert.equal(normalizeModelId("arc-inference", "arc-inference/qwen4-35b-a3b-unlocked"), "arc-inference/qwen4-35b-a3b-unlocked");
 	assert.equal(normalizeModelId("vllm", "q"), "vllm/q");
 	assert.equal(normalizeModelId("vllm", "q:high"), "vllm/q");
-	assert.equal(normalizeModelId("vllm", "openai/gpt:high"), "openai/gpt");
+	assert.equal(normalizeModelId("vllm", "openai/gpt:high"), "vllm/openai/gpt");
+	assert.equal(normalizeModelId("openrouter", "z-ai/glm-5.3:free"), "openrouter/z-ai/glm-5.3:free");
+	assert.equal(normalizeModelId("openrouter", "z-ai/glm-5.3:free:high"), "openrouter/z-ai/glm-5.3:free");
+	assert.equal(normalizeModelId("openrouter", "deepseek/deepseek-v4.1-flash:tee"), "openrouter/deepseek/deepseek-v4.1-flash:tee");
+	assert.equal(normalizeModelId("ollama", "qwen3:32b:low"), "ollama/qwen3:32b");
+	assert.equal(normalizeModelId(undefined, "openai/gpt:high"), "openai/gpt");
 	assert.equal(normalizeModelId(undefined, "q"), null);
 	assert.equal(normalizeModelId("vllm", undefined), null);
+	assert.equal(stripThinkingSuffix("z-ai/glm-5.3:free"), "z-ai/glm-5.3:free");
+	assert.equal(stripThinkingSuffix("z-ai/glm-5.3:free:xhigh"), "z-ai/glm-5.3:free");
+	assert.deepEqual(splitModel("openrouter/z-ai/glm-5.3:free"), ["openrouter", "z-ai/glm-5.3:free"]);
+	assert.deepEqual(splitModel("openrouter/z-ai/glm-5.3:free:medium"), ["openrouter", "z-ai/glm-5.3:free"]);
+	assert.deepEqual(splitModel("openrouter/openrouter/free"), ["openrouter", "openrouter/free"]);
+	assert.deepEqual(splitModel("ollama/qwen3:32b"), ["ollama", "qwen3:32b"]);
+	assert.deepEqual(splitModel("vllm/q:high"), ["vllm", "q"]);
 });
 
 test("resolveModelId: registry ids that carry the provider, doubled config ids", () => {
@@ -635,7 +648,7 @@ test("resolveModelId: registry ids that carry the provider, doubled config ids",
 	const loan = resolveModelId(regLoan, "inference-loan/arc-inference/qwen4-35b-a3b-unlocked");
 	assert.equal(loan?.provider, "inference-loan");
 	assert.equal(`${loan?.provider}/${loan?.id}`, "inference-loan/arc-inference/qwen4-35b-a3b-unlocked", "stored role keeps the real provider");
-	assert.notEqual(normalizeModelId(loan!.provider, loan!.id), `${loan!.provider}/${loan!.id}`, "normalizeModelId alone would lose the provider");
+	assert.equal(normalizeModelId(loan!.provider, loan!.id), `${loan!.provider}/${loan!.id}`, "normalizeModelId preserves gateway provider when id carries a different slash prefix");
 });
 
 test("progress widget: readable, fits the width, compact when narrow, no internal labels", () => {

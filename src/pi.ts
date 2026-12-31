@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { parseEvents, type RunStats } from "./events.ts";
 import { LoopGuard, type LoopGuardOpts } from "./loopguard.ts";
+import { stripThinkingSuffix } from "./pick.ts";
 import { type SandboxOpts, sandboxArgs } from "./sandbox.ts";
 import { killTree, rmrf, runProc, writeText } from "./util.ts";
 
@@ -83,10 +84,10 @@ function buildEnv(agentDir: string): NodeJS.ProcessEnv {
 	return env;
 }
 
-function splitModel(model: string): [string, string] {
+export function splitModel(model: string): [string, string] {
 	const slash = model.indexOf("/");
 	if (slash <= 0 || slash === model.length - 1) throw new Error(`invalid model id "${model}": expected "provider/model"`);
-	return [model.slice(0, slash), model.slice(slash + 1).split(":")[0]];
+	return [model.slice(0, slash), stripThinkingSuffix(model.slice(slash + 1))];
 }
 
 export async function runPi(r: PiRun): Promise<PiResult> {
