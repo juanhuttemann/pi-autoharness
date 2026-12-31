@@ -1453,6 +1453,45 @@ process.stdin.on("end", () => process.exit(0));
 			assert.equal(readFileSync(tryFile, "utf8"), "2", "editor must retry after empty/Harmony-glitch reply");
 			assert.equal(res.fellBack, false);
 			assert.ok(res.tree["APPEND_SYSTEM.md"]?.includes("Run tests after each edit"));
+
+			// Also verify zero-tool-call KEEP_BASE ("Without seeing rollouts... KEEP_BASE") triggers a retry!
+			writeFileSync(
+				fakePi,
+				`import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const tryFile = ${JSON.stringify(join(root, "zero-tries.txt"))};
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+process.stdin.on("data", (c) => {
+  buf += c.toString("utf8");
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const l = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!l) continue;
+    const cmd = JSON.parse(l);
+    if (cmd.type === "prompt") {
+      out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      const n = existsSync(tryFile) ? Number(readFileSync(tryFile, "utf8")) : 0;
+      writeFileSync(tryFile, String(n + 1));
+      if (n === 0) {
+        // Attempt 1: zero tool calls, blind KEEP_BASE!
+        out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30, cost: { total: 0 } }, content: [{ type: "text", text: "<notes>KEEP_BASE -> did not inspect</notes>" }] } });
+      } else {
+        // Attempt 2: actually reads context/ before deciding
+        out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 10, output: 5, totalTokens: 15, cost: { total: 0 } }, content: [{ type: "toolCall", id: "r1", name: "read", arguments: { path: "context/task.md" } }] } });
+        out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30, cost: { total: 0 } }, content: [{ type: "text", text: "<notes>KEEP_BASE -> verified clean after reading rollout</notes>" }] } });
+      }
+      out({ type: "agent_settled" });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+			);
+			const res2 = await job.editor("s", "dom1", "Inspect and edit.", async (ctx) => { mkdirSync(ctx, { recursive: true }); }, {}, []);
+			assert.equal(readFileSync(join(root, "zero-tries.txt"), "utf8"), "2", "editor must retry when try 1 makes zero tool calls");
+			assert.equal(res2.fellBack, false);
 		} finally {
 			await limiter.stop();
 		}

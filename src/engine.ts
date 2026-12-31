@@ -772,8 +772,21 @@ export class Job {
 			let tree = opts?.blindSelector ? start : readTree(join(ctx, "harness"));
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
 			const check = async () => {
-				if (opts?.blindSelector) return checkNotes?.(notesOf(notes), tree) ?? [];
 				const loopAbortedNow = loopInterventions.some((x) => x.startsWith("abort:"));
+				if (
+					r.toolCalls === 0 &&
+					(opts?.blindSelector || treesEqual(tree, start)) &&
+					!r.budgetExceeded &&
+					r.rc !== "timeout" &&
+					!loopAbortedNow
+				) {
+					return [
+						opts?.blindSelector
+							? "you made zero tool calls — read context/task.md and context/candidates/*.md before choosing a candidate"
+							: "you made zero tool calls — inspect context/task.md, context/rollouts/, and context/deliverables/ before deciding whether to edit context/harness/ or reply KEEP_BASE",
+					];
+				}
+				if (opts?.blindSelector) return checkNotes?.(notesOf(notes), tree) ?? [];
 				if (
 					treesEqual(tree, start) &&
 					!r.budgetExceeded &&
@@ -2012,9 +2025,9 @@ export class Job {
 				edits.length === 0 &&
 				!r.budgetExceeded &&
 				r.rc !== "timeout" &&
-				(RAW_TOOL_LEAK.test(r.final) || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)) || !r.final.trim())
+				(r.toolCalls === 0 || RAW_TOOL_LEAK.test(r.final) || RAW_TOOL_LEAK.test(r.trajectory.slice(-800)) || !r.final.trim())
 			) {
-				this.d.log(`[${task.id}] reflector emitted empty reply or raw tool-call text; retrying once`);
+				this.d.log(`[${task.id}] reflector made zero tool calls or emitted empty/raw tool-call text; retrying once`);
 				const r2 = await runReflectPi("events_retry.jsonl");
 				r = { ...r2, cost: r.cost + r2.cost, totalTokens: r.totalTokens + r2.totalTokens };
 				experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;

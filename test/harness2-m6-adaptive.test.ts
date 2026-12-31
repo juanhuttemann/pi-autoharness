@@ -172,7 +172,7 @@ function handle(prompt) {
     const candDir = join(cwd, "context/candidates");
     const ids = readdirSync(candDir).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).sort();
     const best = ids.find((id) => readFileSync(join(candDir, id + ".md"), "utf8").includes("ESCALATED_WIN")) ?? ids[0];
-    msgEnd("<why>\\nDELIVERY: picked ESCALATED_WIN\\n</why>\\n\\n\`\`\`choice\\n" + best + "\\n\`\`\`", []);
+    msgEnd("<why>\\nDELIVERY: picked ESCALATED_WIN\\n</why>\\n\\n\`\`\`choice\\n" + best + "\\n\`\`\`", [{ name: "read", args: { path: "context/candidates/" + best + ".md" } }]);
   } else if (prompt.includes("EXPERIENCE REFLECTOR")) {
     msgEnd("NO_EXPERIENCE", []);
   } else if (prompt.includes("EASY_TASK")) {
