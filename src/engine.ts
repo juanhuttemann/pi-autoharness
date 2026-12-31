@@ -22,6 +22,8 @@ const PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
 const prompt = (name: string) => readFileSync(join(PROMPTS, `${name}.md`), "utf8");
 
 const EDITOR_FLAGS = ["-na", "-nc", "--no-mcp", "-ne", "-ns", "-np"];
+/** Harness-blind deliverable selectors are strictly read-only: no bash, write, or edit tools. */
+export const SELECTOR_FLAGS = [...EDITOR_FLAGS, "--tools", "read,grep,find,ls"];
 
 export interface RunMeta {
 	label: string;
@@ -154,7 +156,7 @@ export interface RunSummaryEntry {
 
 export function formatPoolSummary(
 	refs: RunSummaryEntry[],
-	candidates: Array<{ id: string; runs: RunSummaryEntry[] }>,
+	candidates: Array<{ id: string; runs: RunSummaryEntry[]; addedSkills?: string[] }>,
 ): string {
 	const fmtRow = (name: string, e: RunSummaryEntry) => {
 		const m = e.meta;
@@ -193,8 +195,12 @@ export function formatPoolSummary(
 			const cErrs = avg(c.runs.map((r) => r.meta.toolErrors));
 			const cOut = avg(c.runs.map((r) => r.meta.outputTokens));
 			const cBudget = c.runs.filter((r) => !!r.meta.budgetExceeded).length;
+			const unreadNote =
+				c.addedSkills?.length && c.runs.every((r) => r.meta.skillReads === 0)
+					? `; WARNING: added skill(s) [${c.addedSkills.join(", ")}] had skillReads=0 in all probes (never opened — do not carry forward unchanged)`
+					: "";
 			lines.push(
-				`- ${c.id}: turns ${fmtDelta(refTurns, cTurns)}, toolCalls ${fmtDelta(refCalls, cCalls)}, toolErrors ${fmtDelta(refErrs, cErrs)}, outputTokens ${fmtDelta(refOut, cOut)}, budgetExceeded ${refBudget}/${refs.length} -> ${cBudget}/${c.runs.length}`,
+				`- ${c.id}: turns ${fmtDelta(refTurns, cTurns)}, toolCalls ${fmtDelta(refCalls, cCalls)}, toolErrors ${fmtDelta(refErrs, cErrs)}, outputTokens ${fmtDelta(refOut, cOut)}, budgetExceeded ${refBudget}/${refs.length} -> ${cBudget}/${c.runs.length}${unreadNote}`,
 			);
 		}
 	}
@@ -669,10 +675,14 @@ export class Job {
 		task: Task,
 		ctx: string,
 		refLabels: string[],
-		candidates: Array<{ id: string; labels: string[] }>,
+		candidates: Array<{ id: string; labels: string[]; addedSkills?: string[] }>,
 	): void {
 		const refs = refLabels.map((l) => this.summaryEntry(task, l));
-		const cands = candidates.map((c) => ({ id: c.id, runs: c.labels.map((l) => this.summaryEntry(task, l)) }));
+		const cands = candidates.map((c) => ({
+			id: c.id,
+			runs: c.labels.map((l) => this.summaryEntry(task, l)),
+			addedSkills: c.addedSkills,
+		}));
 		writeText(join(ctx, "SUMMARY.md"), formatPoolSummary(refs, cands));
 	}
 
@@ -836,7 +846,7 @@ export class Job {
 					wrapUpSteer,
 					finalTurnSteer,
 					maxTotalTokens: this.editorTokenCap(),
-					flags: EDITOR_FLAGS,
+					flags: opts?.blindSelector ? SELECTOR_FLAGS : EDITOR_FLAGS,
 					loopGuard: loopGuardCfg,
 					signal: this.jobSignal,
 					command: this.d.config.piCommand,
@@ -1447,11 +1457,16 @@ export class Job {
 					async (ctx) => {
 						await this.baseContext(task, ctx, curRefs, lib);
 						if (seqRounds.length) this.writeSequentialHistory(task, ctx, seqRounds);
+						const baseSkillSet = new Set(skillNames(curH));
 						this.writePoolSummary(
 							task,
 							ctx,
 							curRefs,
-							usableCands.map((c) => ({ id: c.id, labels: c.probeLabels })),
+							usableCands.map((c) => ({
+								id: c.id,
+								labels: c.probeLabels,
+								addedSkills: skillNames(c.r.tree).filter((s) => !baseSkillSet.has(s)),
+							})),
 						);
 						for (const c of usableCands) {
 							const pd = join(ctx, "pool", c.id);

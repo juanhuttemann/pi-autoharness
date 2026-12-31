@@ -6,7 +6,16 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, paths } from "../src/config.ts";
-import { BudgetExhaustedError, isBehavioralTimeout, isUsableRun, Job, type RunMeta, shouldRetryRun } from "../src/engine.ts";
+import {
+	BudgetExhaustedError,
+	formatPoolSummary,
+	isBehavioralTimeout,
+	isUsableRun,
+	Job,
+	type RunMeta,
+	SELECTOR_FLAGS,
+	shouldRetryRun,
+} from "../src/engine.ts";
 import { buildRolloutDigest, sanitizeToolPreview } from "../src/events.ts";
 import extension, { detectLiveFriction, summarizeLiveMessages } from "../src/index.ts";
 import { Library } from "../src/library.ts";
@@ -559,4 +568,54 @@ test("surface: rejects phantom skill references in always-on files without false
 		),
 		[],
 	);
+});
+
+test("engine: blind selector is mechanically read-only and prompts forbid executing candidate diffs", () => {
+	const tIdx = SELECTOR_FLAGS.indexOf("--tools");
+	assert.ok(tIdx !== -1 && tIdx + 1 < SELECTOR_FLAGS.length, "SELECTOR_FLAGS must specify --tools");
+	const allowed = SELECTOR_FLAGS[tIdx + 1].split(",");
+	assert.deepEqual(allowed, ["read", "grep", "find", "ls"]);
+	assert.equal(allowed.includes("bash"), false);
+	assert.equal(allowed.includes("write"), false);
+	assert.equal(allowed.includes("edit"), false);
+
+	const selectPrompt = readFileSync(join(REPO, "prompts", "select.md"), "utf8");
+	const taskPrompt = readFileSync(join(REPO, "prompts", "editor_task.md"), "utf8");
+	assert.match(selectPrompt, /reconstructing candidate diffs into `\/tmp`/);
+	assert.match(taskPrompt, /reconstructing diffs into `\/tmp`/);
+});
+
+test("engine: formatPoolSummary warns when added skills had skillReads=0 across all probes", () => {
+	const mkMeta = (label: string, skillReads: number): RunMeta => ({
+		label,
+		task: "t",
+		model: "m/x",
+		rc: 0,
+		secs: 10,
+		queueSecs: 0,
+		requests: 2,
+		cost: 0.001,
+		toolCalls: 4,
+		toolErrors: 0,
+		tools: { read: 2, edit: 2 },
+		firstInputTokens: 1000,
+		outputTokens: 500,
+		modelErrors: [],
+		system: { sections: [], addendum: "", skills: [], chars: 0 },
+		skillReads,
+		skillScriptRuns: 0,
+		touched: [],
+		leaks: [],
+		zeroSettle: false,
+		final: "done",
+	});
+	const summary = formatPoolSummary(
+		[{ label: "ref1", meta: mkMeta("ref1", 0), diffLines: 20 }],
+		[
+			{ id: "dom1", runs: [{ label: "probe_dom1", meta: mkMeta("probe_dom1", 0), diffLines: 20 }], addedSkills: ["tmpl-rules"] },
+			{ id: "dom2", runs: [{ label: "probe_dom2", meta: mkMeta("probe_dom2", 1), diffLines: 20 }], addedSkills: ["tmpl-rules"] },
+		],
+	);
+	assert.match(summary, /dom1:.*WARNING: added skill\(s\) \[tmpl-rules\] had skillReads=0/);
+	assert.doesNotMatch(summary, /dom2:.*WARNING: added skill/);
 });

@@ -46,6 +46,10 @@ Judge downside as heavily as upside:
   hit `budgetExceeded`, copy the clean candidate's `harness/` files unchanged instead of
   merging the budget-hitting candidate into it — adopting a verified clean probe directly
   reuses its proven rollout without risking a broken merge.
+- If **every** candidate probe regressed or failed to improve over the reference runs
+  (e.g., all hit `budgetExceeded`, broke imports/syntax, or raised `toolErrors` without
+  delivering a clearly more complete working artifact), choose `KEEP_BASE` rather than
+  stacking multiple non-improving candidates into a heavier overlay.
 
 An extension is kept or dropped on whether it FIRED in its rollout: a call to its tool, a
 blocked or corrected call, a changed result, the agent sent back. If nothing in the rollout
@@ -53,9 +57,15 @@ shows it acting, drop it. A `[HARNESS ERROR]` line means it crashed: fix it or d
 keep an extension, keep its `.check.json` with it, and update the check when you change the code.
 
 Likewise, if a candidate added a new `skills/<name>/SKILL.md` yet its probe shows
-`skillReads = 0` in `SUMMARY.md` (the agent never read the skill), do not carry the unread
-skill forward unchanged: either drop it (keeping only the proven always-on rules) or
-sharpen its `APPEND_SYSTEM.md` trigger and skill description so the agent actually reads it.
+`skillReads = 0` in `SUMMARY.md` (the agent never read the skill), **never** carry the
+unread skill forward unchanged with the same trigger line: either drop it (keeping only
+the proven always-on rules) or materially rewrite its `APPEND_SYSTEM.md` trigger and skill
+description so the agent actually opens it, and explain why the old trigger missed.
+
+Before finishing any merge across `inv` and `dom`, check the combined character count of
+all always-on files (`APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`, `MEMORY.md`)
+so their sum stays strictly under {alwaysOnMax} chars (collapse duplicate rules instead of
+concatenating both candidates).
 
 Notes format, one line per decision:
 `kept|revised|dropped -> <edit> -> <rollout or deliverable moment>`
