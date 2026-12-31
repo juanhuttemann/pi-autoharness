@@ -712,6 +712,8 @@ function buildReport(
 					const stagedFile = join(entryDir, "harness", f);
 					out.push(`<details><summary><code>${f}</code> (${body.length} chars · <code>${stagedFile}</code>)</summary>`, "", fence, body, fence, "</details>", "");
 				}
+			} else {
+				out.push("_Experience note only (no auto-injected harness components; informs future `/learn` editors)._", "");
 			}
 			const expBody = lib.experience(e).trim();
 			const expFence = fenceFor(expBody);

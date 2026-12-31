@@ -18,6 +18,9 @@ Express knowledge as checkable rules the agent can apply:
 Hard rules:
 - Never invent an authority, identifier, standard, or citation. Ground workspace facts in
   actual files/outputs observed in `context/source/` or `context/rollouts/`.
+- Unless working in task-scoped mode, never copy repo-specific file, class, or method names
+  from `context/source/` or the prompt into `skills/` or rules — express the general concept
+  instead (otherwise the generality validator rejects the proposal).
 - State knowledge the agent can APPLY and CHECK, not background reading.
 - Do not diagnose shell commands, retries, turn budgeting, scripts, or tool errors — the
   parallel `INV` candidate owns how the agent works.

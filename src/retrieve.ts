@@ -142,10 +142,13 @@ export function retrieveForPrompt(
 		if (effLexical < minLexical || effSimilarity < minSimilarity || (effMatched < minMatched && !singleRareMatch)) continue;
 		if (Math.max(r.score, pMatch.score) <= 0) continue;
 
-		// Skip reflection-only entries with no injectable harness files, and entries whose
+		// Skip reflection-only entries with no injectable harness components, and entries whose
 		// probed reuse history (containment > 0) or dedicated components are net-negative.
 		const h = lib.harness(r.entry);
-		if (!Object.keys(h).length) continue;
+		const hasInjectable =
+			GUIDANCE_ORDER.some((f) => Boolean(h[f]?.trim())) ||
+			Object.keys(h).some((rel) => /^skills\/[^/]+\/SKILL\.md$/.test(rel) || rel.startsWith("scripts/"));
+		if (!hasInjectable) continue;
 		const st = lib.stats(r.entry);
 		const triedUses = st.uses.filter((u) => u.containment > 0);
 		const reused = triedUses.length;

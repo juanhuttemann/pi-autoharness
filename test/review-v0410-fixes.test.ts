@@ -519,6 +519,30 @@ test("Review #10: retrieval is prompt-length normalized (long unrelated websocke
 		// Tokens that appear ONLY under ## Unsupported must never trigger retrieval.
 		const unsupportedOnly = retrieveForPrompt(richLib, "WebSocket reconnection heartbeat backoff ping pong listener cleanup", pyRepo);
 		assert.deepEqual(unsupportedOnly.entries, [], "## Unsupported section must not be indexed for retrieval");
+
+		// Cycle 3 regression: an experience-only entry (empty harness={}) must NOT steal an autoRetrieve slot or return empty injection.
+		const emptyHarnessLib = new Library(join(root, "empty-harness-lib"));
+		emptyHarnessLib.add(
+			"prose-only-seglog",
+			{},
+			"## Domain\nstorage\n## Situation\nSegmented binary append-only log with CRC32 checksums and crash recovery.\n## Lessons\n- Store offset base in header.\n",
+			[],
+			"j3",
+			"prose-only-seglog",
+		);
+		emptyHarnessLib.add(
+			"real-seglog-skill",
+			{ "APPEND_SYSTEM.md": "Verify CRC32 framing and torn-tail truncation.\n" },
+			"## Domain\nstorage\n## Situation\nBinary append-only log with CRC32 checksums and recovery.\n## Lessons\n- Check framing.\n",
+			[],
+			"j4",
+			"real-seglog-skill",
+		);
+		const segHit = retrieveForPrompt(emptyHarnessLib, "Implement segmented binary append-only log with CRC32 checksums and crash recovery", pyRepo, {
+			maxEntries: 1,
+		});
+		assert.deepEqual(segHit.entries, ["real-seglog-skill"], "empty-harness entry must not steal autoRetrieveMax slot from real entry");
+		assert.ok(segHit.sectionText.includes("CRC32 framing"));
 	} finally {
 		rmrf(root);
 	}
