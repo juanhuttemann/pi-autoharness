@@ -52,7 +52,26 @@ async function handlePrompt(prompt) {
 	turnCount++;
 	out({ type: "message_end", message: { role: "user", content: [{ type: "text", text: prompt }] } });
 
-	if (prompt.includes("BURN_BUDGET")) {
+	if (prompt.includes("STREAM_THINK_LOOP")) {
+		// Simulate a runaway single-turn thinking_delta storm that never reaches message_end
+		// unless live RPC streaming budget enforcement aborts it.
+		out({ type: "turn_start" });
+		out({ type: "message_start", message: { role: "assistant" } });
+		return new Promise((resolve) => {
+			let i = 0;
+			const chunk = "thinking about every possible edge case repeatedly... ";
+			const tick = () => {
+				if (aborted || i >= 400) return resolve();
+				i++;
+				out({
+					type: "message_update",
+					assistantMessageEvent: { type: "thinking_delta", delta: chunk },
+				});
+				setTimeout(tick, 5);
+			};
+			tick();
+		});
+	} else if (prompt.includes("BURN_BUDGET")) {
 		// Emit 8 assistant turns (each 200 input + 50 cacheRead + 80 output = 330 total) asynchronously
 		// so RPC live turn/token caps can abort mid-run cleanly.
 		return new Promise((resolve) => {

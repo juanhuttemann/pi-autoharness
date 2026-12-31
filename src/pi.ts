@@ -189,6 +189,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	let liveTurns = 0;
 	let liveOutTokens = 0;
 	let liveTotalTokens = 0;
+	let inFlightOutChars = 0;
 	let wrapUpSent = false;
 	let finalSteerSent = false;
 
@@ -276,6 +277,10 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 					usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number; totalTokens?: number };
 					content?: Array<{ type?: string; name?: string; arguments?: unknown }>;
 				};
+				assistantMessageEvent?: {
+					type?: string;
+					delta?: string;
+				};
 			};
 			try {
 				ev = JSON.parse(line);
@@ -310,7 +315,28 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 					send({ id: `steer-${++reqSeq}`, type: "steer", message: act.message });
 				}
 			}
+			if (ev.type === "message_start") {
+				inFlightOutChars = 0;
+			}
+			if (ev.type === "message_update" && typeof ev.assistantMessageEvent?.delta === "string") {
+				inFlightOutChars += ev.assistantMessageEvent.delta.length;
+				if (!budgetExceeded && (r.maxOutputTokens || r.maxTotalTokens)) {
+					// Conservative 5 chars/token floor catches runaway single-turn thinking/text streams
+					// before timeoutSec without falsely tripping normal turns.
+					const estInFlight = Math.floor(inFlightOutChars / 5);
+					if (r.maxOutputTokens && liveOutTokens + estInFlight >= r.maxOutputTokens) {
+						budgetExceeded = `maxOutputTokens (~${liveOutTokens + estInFlight}/${r.maxOutputTokens} in-flight)`;
+					} else if (r.maxTotalTokens && liveTotalTokens + estInFlight >= r.maxTotalTokens) {
+						budgetExceeded = `maxTotalTokens (~${liveTotalTokens + estInFlight}/${r.maxTotalTokens} in-flight)`;
+					}
+					if (budgetExceeded) {
+						send({ id: `abort-${++reqSeq}`, type: "abort" });
+						turnIdx = turns.length;
+					}
+				}
+			}
 			if (ev.type === "message_end" && ev.message?.role === "assistant") {
+				inFlightOutChars = 0;
 				liveTurns++;
 				const u = ev.message.usage ?? {};
 				const outTok = u.output ?? 0;

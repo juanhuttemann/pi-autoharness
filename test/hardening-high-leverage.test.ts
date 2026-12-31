@@ -21,6 +21,7 @@ import extension, { detectLiveFriction, summarizeLiveMessages } from "../src/ind
 import { Library } from "../src/library.ts";
 import { acquireJobLock, activeJobLock, clearStopSentinel, hasStopSentinel, lockFilePath, writeStopSentinel } from "../src/lock.ts";
 import { Limiter } from "../src/proxy.ts";
+import { runPi } from "../src/pi.ts";
 import { retrieveForPrompt } from "../src/retrieve.ts";
 import { hasSkillTrigger, referencedSkillNames, scanGraderGaming, scanScriptSafety, validate } from "../src/surface.ts";
 import { loadFolderTasks } from "../src/tasks.ts";
@@ -618,4 +619,29 @@ test("engine: formatPoolSummary warns when added skills had skillReads=0 across 
 	);
 	assert.match(summary, /dom1:.*WARNING: added skill\(s\) \[tmpl-rules\] had skillReads=0/);
 	assert.doesNotMatch(summary, /dom2:.*WARNING: added skill/);
+});
+
+test("pi: live RPC aborts runaway single-turn thinking_delta streams via maxOutputTokens", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-stream-budget-"));
+	try {
+		const agentDir = join(root, "agent");
+		const ws = join(root, "ws");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(ws, { recursive: true });
+		const res = await runPi({
+			agentDir,
+			cwd: ws,
+			prompt: "STREAM_THINK_LOOP",
+			model: "mock/worker",
+			eventsPath: join(root, "events.jsonl"),
+			timeoutSec: 20,
+			maxOutputTokens: 200,
+			command: [process.execPath, FAKE_PI],
+		});
+		assert.equal(res.rc, 0, "expected clean RPC abort rather than timeout");
+		assert.match(res.budgetExceeded ?? "", /^maxOutputTokens \(~2\d\d\/200 in-flight\)$/);
+		assert.ok(res.secs < 10, `expected prompt abort before timeoutSec, took ${res.secs}s`);
+	} finally {
+		rmrf(root);
+	}
 });
