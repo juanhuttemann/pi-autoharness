@@ -1,4 +1,4 @@
-import { escapeRe, trunc } from "./util.ts";
+import { escapeRe, sha256, trunc } from "./util.ts";
 
 export interface RunStats {
 	trajectory: string;
@@ -236,4 +236,223 @@ export function formatRolloutForEditor(trajectory: string, label: string): strin
 		}
 	}
 	return out.join("\n\n");
+}
+
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
+/**
+ * Sanitize untrusted tool output before placing it in digests or notifications:
+ * strips ANSI escapes, control chars, markdown heading/blockquote prefixes, markdown link URLs,
+ * inline HTML tags, and backticks so hostile tool output cannot inject formatting or prompts.
+ */
+export function sanitizeToolPreview(raw: string, maxLen = 160): string {
+	const cleaned = raw.replace(ANSI_RE, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+	const firstLine =
+		cleaned
+			.split(/\r?\n/)
+			.map((l) => l.trim())
+			.find((l) => l.length > 0) ?? "";
+	if (!firstLine) return "";
+	const safe = firstLine
+		.replace(/`+/g, "'")
+		.replace(/^[#>\-*+=~\t ]+/, "")
+		.replace(/\]\([^)]*\)/g, "]")
+		.replace(/<[^>]{0,120}>/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	return safe.length <= maxLen ? safe : `${safe.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+export interface DigestMeta {
+	rc?: number | "timeout" | null;
+	secs?: number;
+	turns?: number;
+	toolCalls?: number;
+	toolErrors?: number;
+	outputTokens?: number;
+	totalTokens?: number;
+	budgetExceeded?: string;
+	skillReads?: number;
+	model?: string;
+}
+
+export interface RolloutDigest {
+	text: string;
+	capped: boolean;
+	dropped: string[];
+}
+
+function stableDigestSig(tool: string, rawArgs: string): string {
+	try {
+		const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			const p = typeof parsed.path === "string" ? parsed.path : typeof parsed.file_path === "string" ? parsed.file_path : "";
+			// Include payload hash for write/edit so distinct sequential edits to one file are never flagged as rework.
+			if (tool === "write") {
+				const content = typeof parsed.content === "string" ? parsed.content : JSON.stringify(parsed);
+				return `${tool}:${p}:${sha256(content).slice(0, 12)}`;
+			}
+			if (tool === "edit") {
+				const payload = JSON.stringify(parsed.edits ?? parsed.oldText ?? parsed.newText ?? parsed);
+				return `${tool}:${p}:${sha256(payload).slice(0, 12)}`;
+			}
+			const sorted: Record<string, unknown> = {};
+			for (const k of Object.keys(parsed).sort()) sorted[k] = parsed[k];
+			return `${tool}:${JSON.stringify(sorted)}`;
+		}
+	} catch {
+		/* fall back to raw string */
+	}
+	return `${tool}:${rawArgs.trim()}`;
+}
+
+/**
+ * Build a compact, fixed-shape, priority-budgeted digest of a worker rollout.
+ * Sections are dropped WHOLE in reverse priority order when `maxChars` is tight and
+ * explicitly listed in a `dropped-over-budget` footer (never silently sliced mid-section).
+ */
+export function buildRolloutDigest(opts: {
+	label: string;
+	trajectory: string;
+	meta?: DigestMeta;
+	diffLines?: number;
+	rolloutPath?: string;
+	maxChars?: number;
+}): RolloutDigest {
+	const cap = Math.max(200, opts.maxChars ?? 3_000);
+	const blocks = opts.trajectory
+		.trim()
+		.split(/\n\n(?=\[(?:TASK|THINKING|ACTION|OBSERVATION|ERROR|ASSISTANT|HARNESS ERROR|INJECTED LIBRARY ENTRIES))/)
+		.filter(Boolean);
+
+	interface Step {
+		step: number;
+		tool: string;
+		sig: string;
+		isError: boolean;
+		errorPreview?: string;
+	}
+	const steps: Step[] = [];
+	const harnessErrors: string[] = [];
+
+	for (const blk of blocks) {
+		if (blk.startsWith("[ACTION]")) {
+			const rest = blk.slice("[ACTION]".length).trim();
+			const sp = rest.indexOf(" ");
+			const tool = sp >= 0 ? rest.slice(0, sp) : rest;
+			const argsStr = sp >= 0 ? rest.slice(sp + 1) : "";
+			steps.push({ step: steps.length, tool: tool || "?", sig: stableDigestSig(tool || "?", argsStr), isError: false });
+		} else if (blk.startsWith("[ERROR]")) {
+			const nl = blk.indexOf("\n");
+			const head = nl >= 0 ? blk.slice("[ERROR]".length, nl).trim() : blk.slice("[ERROR]".length).trim();
+			const body = nl >= 0 ? blk.slice(nl + 1).trim() : "";
+			const toolFromHead = /^\(([^)]+)\)/.exec(head)?.[1];
+			const preview = sanitizeToolPreview(body || head, 160) || "error";
+			const last = steps.at(-1);
+			if (last && !last.isError && (!toolFromHead || last.tool === toolFromHead)) {
+				last.isError = true;
+				last.errorPreview = preview;
+			} else {
+				steps.push({
+					step: steps.length,
+					tool: toolFromHead ?? "model",
+					sig: `error:${steps.length}`,
+					isError: true,
+					errorPreview: preview,
+				});
+			}
+		} else if (blk.startsWith("[HARNESS ERROR]")) {
+			const msg = sanitizeToolPreview(blk.slice("[HARNESS ERROR]".length), 160);
+			if (msg) harnessErrors.push(msg);
+		}
+	}
+
+	const counts = new Map<string, { total: number; errors: number }>();
+	for (const st of steps) {
+		const cur = counts.get(st.tool) ?? { total: 0, errors: 0 };
+		cur.total++;
+		if (st.isError) cur.errors++;
+		counts.set(st.tool, cur);
+	}
+	const errorSteps = steps.filter((s) => s.isError);
+
+	// Longest consecutive identical tool-call sequence (rework signal).
+	let bestDup: { tool: string; count: number; start: number } | null = null;
+	let runStart = 0;
+	for (let i = 1; i <= steps.length; i++) {
+		const same = i < steps.length && steps[i].sig === steps[i - 1].sig && !steps[i].sig.startsWith("error:");
+		if (same) continue;
+		const len = i - runStart;
+		if (len >= 2 && (!bestDup || len > bestDup.count)) {
+			bestDup = { tool: steps[runStart].tool, count: len, start: steps[runStart].step };
+		}
+		runStart = i;
+	}
+
+	const m = opts.meta ?? {};
+	const headerParts = [
+		`rc=${m.rc ?? "?"}`,
+		...(m.secs !== undefined ? [`${m.secs}s`] : []),
+		...(m.turns !== undefined ? [`turns=${m.turns}`] : []),
+		`calls=${m.toolCalls ?? steps.length}`,
+		`errors=${m.toolErrors ?? errorSteps.length}`,
+		...(m.outputTokens !== undefined ? [`out=${m.outputTokens}`] : []),
+		...(m.budgetExceeded ? [`budget=${m.budgetExceeded}`] : []),
+		...(m.skillReads !== undefined ? [`skillReads=${m.skillReads}`] : []),
+	];
+	const header = `# Digest: ${opts.label} (${headerParts.join(", ")})`;
+
+	const toolsStr =
+		[...counts.entries()]
+			.sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]))
+			.map(([t, c]) => `${t}×${c.total}${c.errors ? ` (${c.errors} err)` : ""}`)
+			.join(" ") || "none";
+
+	const errLines: string[] = ["errors:"];
+	if (!errorSteps.length && !harnessErrors.length) {
+		errLines.push("  none");
+	} else {
+		for (const [idx, st] of errorSteps.slice(0, 3).entries()) {
+			errLines.push(`  ${idx + 1}. @step=${st.step} ${st.tool}: "${st.errorPreview ?? "error"}"`);
+		}
+		if (errorSteps.length > 3) errLines.push(`  ... ${errorSteps.length - 3} more error(s) in rollout`);
+		for (const he of harnessErrors.slice(0, 2)) errLines.push(`  [harness] "${he}"`);
+	}
+
+	const divergence = errorSteps.length
+		? `first_divergence: @step=${errorSteps[0].step} (${errorSteps[0].tool} failed first)`
+		: bestDup
+			? `first_divergence: @step=${bestDup.start} (${bestDup.count} consecutive identical ${bestDup.tool} calls)`
+			: "first_divergence: none";
+	const rework = bestDup ? `rework: ${bestDup.count} consecutive identical ${bestDup.tool} calls (from @step=${bestDup.start})` : "rework: none";
+	const deliverable =
+		opts.diffLines !== undefined ? `deliverable: ${opts.diffLines > 0 ? `${opts.diffLines} diff line(s)` : "empty (0 diff lines)"}` : null;
+	const pointer = opts.rolloutPath ? `rollout: ${opts.rolloutPath}` : null;
+
+	const sections: Array<{ name: string; text: string }> = [
+		{ name: "tools", text: `tools: ${toolsStr}` },
+		{ name: "errors", text: errLines.join("\n") },
+		{ name: "first_divergence", text: divergence },
+		{ name: "rework", text: rework },
+		...(deliverable ? [{ name: "deliverable", text: deliverable }] : []),
+		...(pointer ? [{ name: "pointer", text: pointer }] : []),
+	];
+
+	// Reserve room for an explicit dropped-over-budget notice if any section cannot fit.
+	const worstDropNotice = `\ndropped-over-budget: ${sections.map((s) => s.name).join(", ")}`;
+	const reserve = header.length + worstDropNotice.length <= cap ? worstDropNotice.length : 0;
+	const usable = cap - reserve;
+
+	let out = header.length <= cap ? header : `${header.slice(0, cap - 1)}…`;
+	const dropped: string[] = [];
+	for (const sec of sections) {
+		const cand = `${out}\n${sec.text}`;
+		if (cand.length <= usable) out = cand;
+		else dropped.push(sec.name);
+	}
+	if (dropped.length) {
+		const notice = `\ndropped-over-budget: ${dropped.join(", ")} (inspect full rollout file)`;
+		if (out.length + notice.length <= cap) out += notice;
+	}
+	return { text: `${out}\n`, capped: dropped.length > 0, dropped };
 }

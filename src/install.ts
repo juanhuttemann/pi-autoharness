@@ -162,6 +162,7 @@ function mergeStats(live: EntryStats, staged: EntryStats): EntryStats {
 	};
 	return {
 		...staged,
+		...(staged.baseline ?? live.baseline ? { baseline: staged.baseline ?? live.baseline } : {}),
 		uses: uniqBy([...(live.uses ?? []), ...(staged.uses ?? [])], (u) => `${u.job}\0${u.task}\0${u.at}`),
 		liveUses: uniqBy([...(live.liveUses ?? []), ...(staged.liveUses ?? [])], (u) => `${u.at}\0${u.sessionId ?? ""}`).slice(-50),
 		revisions: uniqBy([...(live.revisions ?? []), ...(staged.revisions ?? [])], (r) => `${r.job}\0${r.task}\0${r.at}`),

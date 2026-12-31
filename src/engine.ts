@@ -6,8 +6,9 @@ import { type AdaptiveDecision, decideAdaptiveBudget, DEFAULT_ADAPTIVE_POLICY, i
 import { configHash, makeEditorAgent, makeProbeAgent, type Route, routeModels, snapshot } from "./agentdir.ts";
 import type { Config, Paths } from "./config.ts";
 import { checkExtensions, extensionErrorsIn, type PiReference, REFERENCE_DOCS } from "./extcheck.ts";
-import { formatRolloutForEditor, leakHits } from "./events.ts";
+import { buildRolloutDigest, formatRolloutForEditor, leakHits } from "./events.ts";
 import { Library, parseReflectEdits, provenance, type ReflectEditRow, retiredReason } from "./library.ts";
+import { hasStopSentinel } from "./lock.ts";
 import { type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
 import { renderDeliverable } from "./render.ts";
@@ -232,9 +233,17 @@ export interface JobDeps {
 }
 
 export class BudgetExhaustedError extends Error {
-	constructor(used: number, limit: number) {
-		super(`learn token budget exhausted (${used}/${limit})`);
+	readonly kind: "tokens" | "usd" | "time";
+	constructor(used: number, limit: number, kind: "tokens" | "usd" | "time" = "tokens") {
+		const msg =
+			kind === "usd"
+				? `learn USD budget exhausted ($${used.toFixed(4)}/$${limit.toFixed(2)})`
+				: kind === "time"
+					? `learn wall-clock budget exhausted (${used.toFixed(1)}m/${limit}m)`
+					: `learn token budget exhausted (${used}/${limit})`;
+		super(msg);
 		this.name = "BudgetExhaustedError";
+		this.kind = kind;
 	}
 }
 
@@ -274,9 +283,22 @@ export class Job {
 	/** Human-readable description of sandbox mode (e.g. "bubblewrap" or why unsandboxed). */
 	sandboxStatus = "pending";
 	private sandboxResolved = false;
+	private readonly startedAt = Date.now();
+	private readonly deadlineAbort = new AbortController();
+	private deadlineTimer?: ReturnType<typeof setTimeout>;
+	private timeExpired = false;
+	private readonly onParentAbort: () => void;
 
 	get totalTokens(): number {
 		return this.workerTokens + this.editorTokens;
+	}
+
+	get totalCost(): number {
+		return this.workerCost + this.editorCost;
+	}
+
+	get jobSignal(): AbortSignal {
+		return this.deadlineAbort.signal;
 	}
 
 	readonly id: string;
@@ -287,6 +309,27 @@ export class Job {
 		this.dir = join(d.paths.work, id);
 		this.snap = join(this.dir, "_snapshot");
 		this.lib = new Library(join(d.paths.state, "library"));
+		this.onParentAbort = () => this.deadlineAbort.abort();
+		if (d.signal.aborted) this.deadlineAbort.abort();
+		else d.signal.addEventListener("abort", this.onParentAbort, { once: true });
+		const maxMin = d.config.learnMaxMinutes;
+		if (maxMin && maxMin > 0) {
+			this.deadlineTimer = setTimeout(() => {
+				this.timeExpired = true;
+				this.d.log(`wall-clock cap reached (${maxMin}m); aborting in-flight runs`);
+				this.deadlineAbort.abort();
+			}, maxMin * 60_000);
+			this.deadlineTimer.unref?.();
+		}
+	}
+
+	/** Release timers and parent abort listeners when the job finishes. */
+	dispose(): void {
+		if (this.deadlineTimer) {
+			clearTimeout(this.deadlineTimer);
+			this.deadlineTimer = undefined;
+		}
+		this.d.signal.removeEventListener("abort", this.onParentAbort);
 	}
 
 	/**
@@ -383,12 +426,23 @@ export class Job {
 	}
 
 	private checkAbort(): void {
-		if (this.d.signal.aborted) throw new Error("stopped");
+		if (this.timeExpired) {
+			const maxMin = this.d.config.learnMaxMinutes ?? 0;
+			throw new BudgetExhaustedError((Date.now() - this.startedAt) / 60_000, maxMin, "time");
+		}
+		if (this.d.signal.aborted || hasStopSentinel(this.d.paths.state)) throw new Error("stopped");
 	}
 
 	private checkBudget(): void {
+		const maxMin = this.d.config.learnMaxMinutes;
+		if (maxMin && maxMin > 0) {
+			const elapsedMin = (Date.now() - this.startedAt) / 60_000;
+			if (this.timeExpired || elapsedMin >= maxMin) throw new BudgetExhaustedError(elapsedMin, maxMin, "time");
+		}
+		const maxUsd = this.d.config.learnMaxUsd;
+		if (maxUsd && maxUsd > 0 && this.totalCost >= maxUsd) throw new BudgetExhaustedError(this.totalCost, maxUsd, "usd");
 		const limit = this.d.config.learnMaxTokens;
-		if (limit && this.totalTokens >= limit) throw new BudgetExhaustedError(this.totalTokens, limit);
+		if (limit && this.totalTokens >= limit) throw new BudgetExhaustedError(this.totalTokens, limit, "tokens");
 	}
 
 	private remainingTokens(): number | undefined {
@@ -474,7 +528,7 @@ export class Job {
 				maxTurns: this.d.config.workerMaxTurns,
 				maxOutputTokens: this.d.config.workerMaxOutputTokens,
 				maxTotalTokens: this.remainingTokens(),
-				signal: this.d.signal,
+				signal: this.jobSignal,
 				command: this.d.config.piCommand,
 			});
 			const q = this.d.limiter.stats(runId);
@@ -587,6 +641,20 @@ export class Job {
 		return { label, meta, diffLines };
 	}
 
+	private writeRolloutDigest(task: Task, dstFile: string, label: string, rolloutRelPath: string): void {
+		const v = this.view(task, label);
+		const entry = this.summaryEntry(task, label);
+		const digest = buildRolloutDigest({
+			label,
+			trajectory: v.trajectory,
+			meta: entry.meta,
+			diffLines: entry.diffLines,
+			rolloutPath: rolloutRelPath,
+			maxChars: this.d.config.digestMaxChars,
+		});
+		writeText(dstFile, digest.text);
+	}
+
 	private writePoolSummary(
 		task: Task,
 		ctx: string,
@@ -632,7 +700,7 @@ export class Job {
 		walk(root);
 	}
 
-	private validateTree(tree: Tree, opts?: { allowWorkspaceFacts?: boolean }): string[] {
+	private validateTree(tree: Tree, opts?: { allowWorkspaceFacts?: boolean; base?: Tree }): string[] {
 		// Skills this tool installed earlier are stripped before each install, so re-proposing
 		// one is legitimate; only the user's own skills collide (job16 dropped overlay skills
 		// it believed the user owned, leaving APPEND rules pointing at nothing).
@@ -647,6 +715,7 @@ export class Job {
 			ownedPrompts,
 			alwaysOnMax: this.d.config.alwaysOnMax,
 			allowWorkspaceFacts: opts?.allowWorkspaceFacts,
+			base: opts?.base,
 		});
 	}
 
@@ -759,7 +828,7 @@ export class Job {
 					maxTotalTokens: this.editorTokenCap(),
 					flags: EDITOR_FLAGS,
 					loopGuard: loopGuardCfg,
-					signal: this.d.signal,
+					signal: this.jobSignal,
 					command: this.d.config.piCommand,
 				});
 			mkdirp(od);
@@ -800,7 +869,7 @@ export class Job {
 					];
 				}
 				const e = [
-					...this.validateTree(tree, { allowWorkspaceFacts: opts?.allowWorkspaceFacts }),
+					...this.validateTree(tree, { allowWorkspaceFacts: opts?.allowWorkspaceFacts, base: start }),
 					...(await checkScripts(tree)),
 					...(checkNotes?.(notesOf(notes), tree) ?? []),
 				];
@@ -864,15 +933,17 @@ export class Job {
 			const v = this.view(task, lab);
 			writeText(join(ctx, "rollouts", `${lab}.md`), formatRolloutForEditor(v.trajectory, lab));
 			writeText(join(ctx, "deliverables", `${lab}.diff`), v.deliverable);
+			this.writeRolloutDigest(task, join(ctx, "digests", `${lab}.md`), lab, `context/rollouts/${lab}.md`);
 		}
 		// A task never sees its own entry (from an earlier /learn of the same session).
-		// When the library grows past `libraryMaxExport`, mount only the top-K task-relevant entries
-		// while keeping the full catalog visible in INDEX.md (Paper Appendix G).
+		// When the library grows past `libraryMaxExport` or `libraryMaxChars`, mount only the
+		// top-K task-relevant entries that fit whole while keeping the full catalog visible in INDEX.md.
 		if (lib) {
 			lib.exportTo(join(ctx, "library"), {
 				exclude: [task.id],
 				query: `${task.title}\n${task.prompt}`,
 				maxEntries: this.d.config.libraryMaxExport ?? 8,
+				maxChars: this.d.config.libraryMaxChars,
 			});
 		} else writeText(join(ctx, "library", "INDEX.md"), "# Library index\n\n(empty)\n");
 	}
@@ -889,6 +960,7 @@ export class Job {
 			const suf = idx === 0 ? "" : `_${idx + 1}`;
 			writeText(join(pd, `rollout${suf}.md`), formatRolloutForEditor(v.trajectory, lab));
 			writeText(join(pd, `deliverable${suf}.diff`), v.deliverable);
+			this.writeRolloutDigest(task, join(pd, `digest${suf}.md`), lab, `rollout${suf}.md`);
 		}
 	}
 
@@ -1555,7 +1627,11 @@ export class Job {
 			}
 			if (refl.edits.length) lib.recordEdits(task.id, this.id, refl.edits);
 			if (refl.experience) {
-				lib.add(task.id, adopted, refl.experience, names, this.id, task.id);
+				const refMeta0 = usableRefLabels[0] ? this.readRunMeta(task, usableRefLabels[0]) : undefined;
+				const baseline = refMeta0
+					? { toolCalls: refMeta0.toolCalls, toolErrors: refMeta0.toolErrors, tools: refMeta0.tools }
+					: undefined;
+				lib.add(task.id, adopted, refl.experience, names, this.id, task.id, baseline);
 				summary.library = true;
 			}
 			let upkeepReport: ReturnType<Library["upkeep"]> | undefined;
@@ -1888,6 +1964,7 @@ export class Job {
 						exclude: [task.id],
 						query: `${task.title}\n${task.prompt}`,
 						maxEntries: this.d.config.libraryMaxExport ?? 8,
+						maxChars: this.d.config.libraryMaxChars,
 					});
 				},
 				H,
@@ -1943,6 +2020,7 @@ export class Job {
 			const ref = this.view(task, primaryRefLabel);
 			writeText(join(rec, "reference", `${primaryRefLabel}.rollout.md`), formatRolloutForEditor(ref.trajectory, primaryRefLabel));
 			writeText(join(rec, "reference", `${primaryRefLabel}.deliverable.diff`), ref.deliverable);
+			this.writeRolloutDigest(task, join(rec, "reference", `${primaryRefLabel}.digest.md`), primaryRefLabel, `${primaryRefLabel}.rollout.md`);
 			for (const c of cands) {
 				const labels = c.probeLabels?.length ? c.probeLabels : [c.probe];
 				const cd = join(rec, "candidates", c.id);
@@ -1965,6 +2043,7 @@ export class Job {
 			writeText(join(rec, "adopted", "diff.patch"), treeDiff(H, adopted) || "(no change: the starting harness was kept)");
 			writeText(join(rec, "adopted", "rollout.md"), formatRolloutForEditor(fin.trajectory, finalLabel));
 			writeText(join(rec, "adopted", "deliverable.diff"), fin.deliverable);
+			this.writeRolloutDigest(task, join(rec, "adopted", "digest.md"), finalLabel, "rollout.md");
 			writeText(join(ws, "context", "library", "INDEX.md"), lib ? lib.indexText([task.id]) : "# Library index\n\n(empty)\n");
 			const libEditsMd = lib ? lib.editsText([task.id]) : "";
 			if (libEditsMd) writeText(join(ws, "context", "library", "EDITS.md"), libEditsMd);
@@ -2014,7 +2093,7 @@ export class Job {
 					maxTotalTokens: this.reflectTokenCap(inspectEntries.length),
 					flags: EDITOR_FLAGS,
 					loopGuard: this.d.config.editorLoopGuard !== false,
-					signal: this.d.signal,
+					signal: this.jobSignal,
 					command: this.d.config.piCommand,
 				});
 			let r = await runReflectPi("events.jsonl");

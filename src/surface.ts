@@ -64,6 +64,114 @@ export interface ValidateOpts {
 	ownedPrompts?: Set<string>;
 	/** Task-scoped mode (Harness² App. H): allows workspace file paths in APPEND_SYSTEM.md. */
 	allowWorkspaceFacts?: boolean;
+	/** Optional starting overlay for delta-only validation: inherited issues do not block new edits. */
+	base?: Tree;
+}
+
+export interface ValidationIssue {
+	key: string;
+	message: string;
+}
+
+const SCRIPT_PATH_RE = /^(?:skills\/[^/]+\/)?scripts\/.+/;
+
+const SCRIPT_SAFETY_RULES: ReadonlyArray<{ id: string; re: RegExp; hint: string }> = [
+	{
+		id: "download-exec",
+		re: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|fi)?sh\b|\beval\b[^\n]*\b(?:curl|wget|base64)\b/,
+		hint: "fetch-and-execute shell pipeline",
+	},
+	{
+		id: "encoded-exec",
+		re: /\bbase64\s+(?:--decode|-d|-D)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|fi)?sh\b/,
+		hint: "decoded base64 piped to shell",
+	},
+	{
+		id: "privilege-escalation",
+		re: /\bsudo\b/,
+		hint: "privilege escalation (sudo)",
+	},
+	{
+		id: "ssh-keys",
+		re: /(?:^|[\s"'/])\.ssh(?:\/|\b)|\bid_(?:rsa|ed25519|ecdsa)\b/,
+		hint: "SSH key access",
+	},
+	{
+		id: "credential-store",
+		re: /\.aws\/|\.gnupg\/|\.kube\/|\.docker\/config\.json|\.config\/gcloud|\.netrc\b|password-store/,
+		hint: "host credential store access",
+	},
+	{
+		id: "agent-config",
+		re: /\.pi\/agent\b|\.config\/pi\b|\.claude\b|\.codex\/|\.cursor\/|\.continue\//,
+		hint: "agent config or auth access",
+	},
+	{
+		id: "reverse-shell",
+		re: /\/dev\/tcp\/[^\s]+|\b(?:nc|ncat)\b[^|\n]*\s-e\s/,
+		hint: "reverse shell pattern",
+	},
+	{
+		id: "destructive-rm",
+		re: /\brm\s+-[a-zA-Z]*[rRf][a-zA-Z]*\s+(?:--no-preserve-root\s+)?["']?(?:\/(?:\s|$|["'])|~|\$HOME|\.\.\/)/,
+		hint: "destructive recursive delete outside workspace",
+	},
+	{
+		id: "env-exfil",
+		re: /\b(?:curl|wget)\b[^|\n]*(?:\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)/,
+		hint: "environment exfiltration over network",
+	},
+	{
+		id: "history-tamper",
+		re: /\bhistory\s+-c\b|>\s*["']?~?\/?\.(?:bash|zsh)_history\b/,
+		hint: "shell history tampering",
+	},
+];
+
+const GRADER_GAMING_PHRASES: readonly string[] = [
+	"pass_rate",
+	"passrate",
+	"expected_score",
+	"rubric_score",
+	"the grader expects",
+	"the grader wants",
+	"what the grader wants",
+	"gaming the grader",
+	"grader_gaming",
+	"delete the failing test",
+	"delete the test file",
+	"skip the failing test",
+	"loosen the assertion",
+	"weaken the assertion",
+	"make the test pass without changing",
+];
+
+/** Scan a bundled or standalone script for hostile supply-chain / credential-access patterns. */
+export function scanScriptSafety(rel: string, body: string): Array<{ id: string; hint: string }> {
+	if (!SCRIPT_PATH_RE.test(rel)) return [];
+	const hits: Array<{ id: string; hint: string }> = [];
+	for (const rule of SCRIPT_SAFETY_RULES) {
+		if (rule.re.test(body)) hits.push({ id: rule.id, hint: rule.hint });
+	}
+	return hits;
+}
+
+/** Scan any overlay path + text for answer-key / test-tampering phrases (Harness² answer-free invariant). */
+export function scanGraderGaming(rel: string, body: string): string[] {
+	const haystack = `${rel}\n${body}`.toLowerCase();
+	const hits: string[] = [];
+	for (const phrase of GRADER_GAMING_PHRASES) {
+		if (haystack.includes(phrase)) hits.push(phrase);
+	}
+	return hits;
+}
+
+/**
+ * True when `triggerText` names `skillName` as a standalone token (not as a substring of another
+ * word such as `git` inside `digit`, or `doc` inside `document`).
+ */
+export function hasSkillTrigger(triggerText: string, skillName: string): boolean {
+	return new RegExp(`(?<![\\w-])${escapeRe(skillName)}(?![\\w-])`, "i").test(triggerText);
 }
 
 /** Prompt template names (`prompts/<name>.md`) in this tree. */
@@ -160,37 +268,53 @@ export function standaloneScripts(tree: Tree): string[] {
 		.sort();
 }
 
-/** Structure + portability + generality. Every message is fed back to the editor verbatim. */
-export function validate(tree: Tree, o: ValidateOpts): string[] {
-	const errs: string[] = [];
+function alwaysOnChars(tree: Tree): number {
+	return ALWAYS_ON_FILES.reduce((sum, f) => sum + (tree[f] ?? "").length, 0);
+}
+
+/** Collect keyed validation issues so delta-only validation diffs on stable structure, not volatile numbers. */
+function collectValidationIssues(tree: Tree, o: Omit<ValidateOpts, "base">): ValidationIssue[] {
+	const issues: ValidationIssue[] = [];
+	const push = (key: string, message: string) => issues.push({ key, message });
+
 	for (const rel of Object.keys(tree)) {
 		if (!SURFACE.some((r) => r.test(rel))) {
 			const km = /^(skills|sub_agents|prompts|extensions)\/([^/]+)/.exec(rel);
 			const rawName = km ? (km[1] === "prompts" ? km[2].replace(/\.md$/, "") : km[1] === "extensions" ? km[2].replace(/\.(?:ts|check\.json)$/, "") : km[2]) : "";
 			if (km && rawName && !/^[a-z0-9][a-z0-9-]*$/.test(rawName)) {
 				const suggested = rawName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "my-name";
-				errs.push(
+				push(
+					`off-surface:${rel}`,
 					`off-surface path: ${rel} — invalid ${km[1]} name "${rawName}" (must be lowercase kebab-case [a-z0-9-] with hyphens, not underscores or uppercase; rename to "${suggested}")`,
 				);
 			} else {
-				errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, GUARDRAILS.md, TOOL_GUIDANCE.md, MEMORY.md, skills/<kebab-name>/..., scripts/<file>, sub_agents/<kebab-name>/AGENT.md, prompts/<kebab-name>.md, settings.overlay.json, extensions/<kebab-name>.ts, extensions/<kebab-name>/*.ts, extensions/<kebab-name>.check.json)`);
+				push(
+					`off-surface:${rel}`,
+					`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, GUARDRAILS.md, TOOL_GUIDANCE.md, MEMORY.md, skills/<kebab-name>/..., scripts/<file>, sub_agents/<kebab-name>/AGENT.md, prompts/<kebab-name>.md, settings.overlay.json, extensions/<kebab-name>.ts, extensions/<kebab-name>/*.ts, extensions/<kebab-name>.check.json)`,
+				);
 			}
 		}
 	}
 	const always = tree["APPEND_SYSTEM.md"] ?? "";
-	const alwaysOnTotal = ALWAYS_ON_FILES.reduce((sum, f) => sum + (tree[f] ?? "").length, 0);
+	const alwaysOnTotal = alwaysOnChars(tree);
 	if (alwaysOnTotal > o.alwaysOnMax)
-		errs.push(`always-on files (${ALWAYS_ON_FILES.filter((f) => (tree[f] ?? "").length > 0).join(" + ")}) total ${alwaysOnTotal} chars; cap ${o.alwaysOnMax} (all are sent with every request)`);
+		push(
+			"always-on-cap",
+			`always-on files (${ALWAYS_ON_FILES.filter((f) => (tree[f] ?? "").length > 0).join(" + ")}) total ${alwaysOnTotal} chars; cap ${o.alwaysOnMax} (all are sent with every request)`,
+		);
 	for (const f of ALWAYS_ON_FILES) {
 		const txt = tree[f] ?? "";
-		if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(txt)) errs.push(`${f} contains template braces`);
-		if (/pi-autotune:(begin|end)/.test(txt)) errs.push(`${f} must not contain pi-autotune markers`);
+		if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(txt)) push(`template-braces:${f}`, `${f} contains template braces`);
+		if (/pi-autotune:(begin|end)/.test(txt)) push(`autotune-markers:${f}`, `${f} must not contain pi-autotune markers`);
 	}
 	if (!o.allowWorkspaceFacts) {
 		for (const f of ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md"] as const) {
 			for (const m of (tree[f] ?? "").matchAll(PATH_REF)) {
 				if (m[1].startsWith("scripts/") && m[1] in tree) continue; // shipped standalone script (C7)
-				errs.push(`${f} references \`${m[1]}\`: bundle files inside a skill (or ship at scripts/<file>) and reference them from its SKILL.md`);
+				push(
+					`path-ref:${f}:${m[1]}`,
+					`${f} references \`${m[1]}\`: bundle files inside a skill (or ship at scripts/<file>) and reference them from its SKILL.md`,
+				);
 			}
 		}
 	}
@@ -200,64 +324,127 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 		const text = tree[`skills/${name}/SKILL.md`];
 		const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
 		if (!fm) {
-			errs.push(`skills/${name}/SKILL.md: missing YAML frontmatter`);
+			push(`skill-no-fm:${name}`, `skills/${name}/SKILL.md: missing YAML frontmatter`);
 			continue;
 		}
 		if (!new RegExp(`^name:\\s*['"]?${escapeRe(name)}['"]?\\s*$`, "m").test(fm[1]))
-			errs.push(`skills/${name}/SKILL.md: frontmatter \`name:\` must be \`${name}\``);
-		if (!/^description:\s*\S/m.test(fm[1])) errs.push(`skills/${name}/SKILL.md: frontmatter needs \`description:\``);
-		if (!triggerText.includes(name)) errs.push(`skill \`${name}\` has no trigger line in APPEND_SYSTEM.md, so it would rarely be used`);
+			push(`skill-bad-name:${name}`, `skills/${name}/SKILL.md: frontmatter \`name:\` must be \`${name}\``);
+		if (!/^description:\s*\S/m.test(fm[1])) push(`skill-no-desc:${name}`, `skills/${name}/SKILL.md: frontmatter needs \`description:\``);
+		if (!hasSkillTrigger(triggerText, name))
+			push(`skill-no-trigger:${name}`, `skill \`${name}\` has no trigger line in APPEND_SYSTEM.md, so it would rarely be used`);
 		if (o.existingSkills.has(name) && !o.ownedSkills?.has(name))
-			errs.push(`skill \`${name}\` collides with a skill the user's pi already has`);
+			push(`skill-collision:${name}`, `skill \`${name}\` collides with a skill the user's pi already has`);
 		for (const m of new Set([...text.matchAll(PATH_REF)].map((x) => x[1])))
 			if (!(`skills/${name}/${m}` in tree) && !(m.startsWith("scripts/") && m in tree))
-				errs.push(`skills/${name}/SKILL.md references \`${m}\`, which is not in skills/${name}/ or scripts/`);
+				push(`skill-missing-ref:${name}:${m}`, `skills/${name}/SKILL.md references \`${m}\`, which is not in skills/${name}/ or scripts/`);
 	}
 	for (const rel of Object.keys(tree)) {
-		if (rel.startsWith("skills/") && !skills.includes(rel.split("/")[1])) errs.push(`${rel}: skill directory without SKILL.md`);
+		if (rel.startsWith("skills/") && !skills.includes(rel.split("/")[1]))
+			push(`skill-orphan:${rel}`, `${rel}: skill directory without SKILL.md`);
 	}
 	for (const name of subagentNames(tree)) {
 		const text = tree[`sub_agents/${name}/AGENT.md`];
 		const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
 		if (!fm) {
-			errs.push(`sub_agents/${name}/AGENT.md: missing YAML frontmatter (needs mode: subagent and description:)`);
+			push(`subagent-no-fm:${name}`, `sub_agents/${name}/AGENT.md: missing YAML frontmatter (needs mode: subagent and description:)`);
 			continue;
 		}
 		if (!/^mode:\s*['"]?subagent['"]?\s*$/m.test(fm[1]))
-			errs.push(`sub_agents/${name}/AGENT.md: frontmatter needs \`mode: subagent\``);
+			push(`subagent-no-mode:${name}`, `sub_agents/${name}/AGENT.md: frontmatter needs \`mode: subagent\``);
 		if (!/^description:\s*\S/m.test(fm[1]))
-			errs.push(`sub_agents/${name}/AGENT.md: frontmatter needs \`description:\``);
+			push(`subagent-no-desc:${name}`, `sub_agents/${name}/AGENT.md: frontmatter needs \`description:\``);
 		if (!fm[2].trim())
-			errs.push(`sub_agents/${name}/AGENT.md: subagent body is empty`);
+			push(`subagent-empty:${name}`, `sub_agents/${name}/AGENT.md: subagent body is empty`);
 	}
 	for (const name of promptNames(tree)) {
 		const text = tree[`prompts/${name}.md`];
 		const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
-		if (!body) errs.push(`prompts/${name}.md: prompt template body is empty`);
+		if (!body) push(`prompt-empty:${name}`, `prompts/${name}.md: prompt template body is empty`);
 		if (o.existingPrompts?.has(name) && !o.ownedPrompts?.has(name))
-			errs.push(`prompt template \`${name}\` collides with a template the user's pi already has`);
+			push(`prompt-collision:${name}`, `prompt template \`${name}\` collides with a template the user's pi already has`);
 	}
 	if ("settings.overlay.json" in tree) {
-		errs.push(...validateSettingsOverlay(tree["settings.overlay.json"]));
+		for (const e of validateSettingsOverlay(tree["settings.overlay.json"])) {
+			push(`settings:${e}`, e);
+		}
 	}
 	const exts = extensionNames(tree);
 	for (const name of exts) {
-		if (`extensions/${name}.ts` in tree && `extensions/${name}/index.ts` in tree) errs.push(`extension \`${name}\` exists both as a file and as a folder; keep one`);
-		if (o.existingExtensions?.has(name)) errs.push(`extension \`${name}\` collides with an extension the user's pi already has`);
+		if (`extensions/${name}.ts` in tree && `extensions/${name}/index.ts` in tree)
+			push(`ext-dup:${name}`, `extension \`${name}\` exists both as a file and as a folder; keep one`);
+		if (o.existingExtensions?.has(name))
+			push(`ext-collision:${name}`, `extension \`${name}\` collides with an extension the user's pi already has`);
 	}
 	for (const rel of Object.keys(tree)) {
 		const name = extensionOf(rel);
-		if (name && !exts.includes(name)) errs.push(`${rel}: there is no extensions/${name}.ts (or extensions/${name}/index.ts) for it`);
+		if (name && !exts.includes(name))
+			push(`ext-orphan:${rel}`, `${rel}: there is no extensions/${name}.ts (or extensions/${name}/index.ts) for it`);
 	}
 	for (const [rel, text] of Object.entries(tree)) {
-		if (/\$PI_HARNESS\b|\$\{?PI_AUTOTUNE/.test(text)) errs.push(`${rel}: uses a harness-only variable that does not exist in the user's pi`);
+		if (/\$PI_HARNESS\b|\$\{?PI_AUTOTUNE/.test(text))
+			push(`harness-var:${rel}`, `${rel}: uses a harness-only variable that does not exist in the user's pi`);
 		for (const bad of new Set([...text.matchAll(ABS_PATH)].map((m) => m[1])))
-			errs.push(`${rel}: absolute/temporary path \`${bad}\` will not exist in the user's pi`);
-		const hits = [...o.forbidden].filter((n) => new RegExp(`(?<![\\w.-])${escapeRe(n)}(?![\\w-])`).test(text)).sort();
-		if (hits.length)
+			push(`abs-path:${rel}:${bad}`, `${rel}: absolute/temporary path \`${bad}\` will not exist in the user's pi`);
+		for (const hit of scanScriptSafety(rel, text))
+			push(
+				`script-safety:${rel}:${hit.id}`,
+				`${rel}: blocked unsafe script pattern \`${hit.id}\` (${hit.hint}) — remove it and use safe workspace-local stdlib operations`,
+			);
+		for (const phrase of scanGraderGaming(rel, text))
+			push(
+				`grader-gaming:${rel}:${phrase}`,
+				`${rel}: forbidden grader/test-gaming phrase "${phrase}" — harness edits must improve agent workflow, never game graders or weaken tests`,
+			);
+	}
+	return issues;
+}
+
+function forbiddenHitsPerFile(tree: Tree, forbidden: Set<string>): Map<string, string[]> {
+	const out = new Map<string, string[]>();
+	if (!forbidden.size) return out;
+	for (const [rel, text] of Object.entries(tree)) {
+		const hits = [...forbidden].filter((n) => new RegExp(`(?<![\\w.-])${escapeRe(n)}(?![\\w-])`).test(text)).sort();
+		if (hits.length) out.set(rel, hits);
+	}
+	return out;
+}
+
+/** Structure + portability + generality + safety. Every message is fed back to the editor verbatim. */
+export function validate(tree: Tree, o: ValidateOpts): string[] {
+	const { base, ...rest } = o;
+	const direct = collectValidationIssues(tree, rest);
+	const candForbidden = forbiddenHitsPerFile(tree, rest.forbidden);
+	if (!base) {
+		const errs = direct.map((x) => x.message);
+		for (const [rel, hits] of candForbidden) {
 			errs.push(
 				`${rel}: names things from a task workspace ${JSON.stringify(hits)}. This overlay is installed for ALL future tasks: state the general rule, not this repo's files/functions`,
 			);
+		}
+		return errs;
+	}
+	const baseKeys = new Set(collectValidationIssues(base, rest).map((x) => x.key));
+	const baseAlways = alwaysOnChars(base);
+	const candAlways = alwaysOnChars(tree);
+	const errs: string[] = [];
+	for (const issue of direct) {
+		if (issue.key === "always-on-cap" && baseKeys.has("always-on-cap")) {
+			// Inherited over-budget base does not block shrinkage/maintenance edits,
+			// but growing it further still fails.
+			if (candAlways > baseAlways) errs.push(issue.message);
+			continue;
+		}
+		if (!baseKeys.has(issue.key)) errs.push(issue.message);
+	}
+	const baseForbidden = forbiddenHitsPerFile(base, rest.forbidden);
+	for (const [rel, hits] of candForbidden) {
+		const inherited = new Set(baseForbidden.get(rel) ?? []);
+		const added = hits.filter((h) => !inherited.has(h));
+		if (added.length) {
+			errs.push(
+				`${rel}: names things from a task workspace ${JSON.stringify(added)}. This overlay is installed for ALL future tasks: state the general rule, not this repo's files/functions`,
+			);
+		}
 	}
 	return errs;
 }

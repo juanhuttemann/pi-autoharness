@@ -27,6 +27,10 @@ export interface Config {
 	reflectMaxTokens?: number;
 	/** Optional total token budget across all worker+editor runs in one /learn job. */
 	learnMaxTokens?: number;
+	/** Optional USD spend ceiling across all worker+editor runs in one /learn job (default 5; 0 disables). */
+	learnMaxUsd?: number;
+	/** Optional wall-clock ceiling in minutes for one /learn job (default 60; 0 disables; guards $0/local models). */
+	learnMaxMinutes?: number;
 	/** Hard cap on the always-on text (sent with every request). */
 	alwaysOnMax: number;
 	/** Runs per arm on each --verify task. */
@@ -70,6 +74,10 @@ export interface Config {
 	adaptiveFastExitMaxTurns?: number;
 	/** Max full library entries exported into editor context (INDEX.md still lists all; default 8). */
 	libraryMaxExport?: number;
+	/** Hard character budget across exported library entries in editor context (omits whole entries cleanly; default 24000). */
+	libraryMaxChars?: number;
+	/** Hard character budget for each structured rollout digest written into editor context (default 3000). */
+	digestMaxChars?: number;
 	/** Auto-run evidence-driven library pruning & consolidation once active entries exceed `libraryMaxExport` (default true). */
 	libraryAutoUpkeep?: boolean;
 	/** Automatically retrieve matching Experience Library entries on normal Pi prompts via before_agent_start (default true). */
@@ -80,12 +88,16 @@ export interface Config {
 	autoRetrieveMinScore?: number;
 	/** Character cap on the injected prompt guidance section (default 4000). */
 	autoRetrieveMaxChars?: number;
+	/** Surface a one-shot zero-cost hint when a live turn hits repeated tool friction (default true). */
+	frictionHints?: boolean;
 }
 
 export const DEFAULTS: Config = {
 	concurrency: {},
 	workerTimeoutSec: 900,
 	editorTimeoutSec: 1200,
+	learnMaxUsd: 5,
+	learnMaxMinutes: 60,
 	alwaysOnMax: 4000,
 	verifyRuns: 5,
 	allowUnsandboxed: false,
@@ -101,11 +113,14 @@ export const DEFAULTS: Config = {
 	adaptiveMaxProbes: 1,
 	adaptiveFastExitMaxTurns: 5,
 	libraryMaxExport: 8,
+	libraryMaxChars: 24_000,
+	digestMaxChars: 3_000,
 	libraryAutoUpkeep: true,
 	autoRetrieve: true,
 	autoRetrieveMax: 2,
 	autoRetrieveMinScore: 1.8,
 	autoRetrieveMaxChars: 4000,
+	frictionHints: true,
 };
 
 export interface Paths {

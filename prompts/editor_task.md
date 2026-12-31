@@ -7,6 +7,9 @@ Read it with your tools; do not guess and do not ask questions.
   them. Read-only.
 - `context/harness/`: the CURRENT harness overlay (may be empty). Edit these files IN
   PLACE. Your edits on disk ARE your proposal.
+- `context/digests/<label>.md`: compact structured digests of each run (tool histogram, top
+  errors with `@step` indices, earliest divergence, and rework). Read these FIRST before
+  grepping full rollouts.
 - `context/rollouts/<label>.md`: full trajectories of the agent under the current harness
   (every action, observation and error). They show BEHAVIOR, not correctness.
 - `context/deliverables/<label>.diff`: what those runs changed in the workspace.

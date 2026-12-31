@@ -10,6 +10,7 @@ import { familiarModels, resolveModelId, searchModels, validateModelChoice } fro
 import { type PickerState, rankModels, renderPicker, stepPickerInput } from "./picker.ts";
 import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
+import { acquireJobLock, activeJobLock, clearStopSentinel, writeStopSentinel } from "./lock.ts";
 import { Limiter, looksLocal } from "./proxy.ts";
 import { applyPromptInjection, type PromptInjection, retrieveForPrompt } from "./retrieve.ts";
 import { sandboxProblem } from "./sandbox.ts";
@@ -35,8 +36,11 @@ export default function (pi: ExtensionAPI) {
 		sessionId?: string;
 		toolCalls: number;
 		toolErrors: number;
+		toolErrorsByTool: Record<string, number>;
 		readPaths: string[];
 	} | null = null;
+	let lastLiveStats: LiveMessageSummary | null = null;
+	let frictionHintShown = false;
 	const prog: Progress = { task: "", taskNo: 0, tasks: 0, steps: [], stage: "", detail: "", started: 0, stageStarted: 0, state: "running" };
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -44,6 +48,8 @@ export default function (pi: ExtensionAPI) {
 		ui = ctx;
 		activeInjection = null;
 		pendingLiveTurn = null;
+		lastLiveStats = null;
+		frictionHintShown = false;
 		try {
 			ctx.ui.setStatus("autotune-lib", undefined);
 		} catch {
@@ -123,6 +129,7 @@ export default function (pi: ExtensionAPI) {
 				sessionId: ctx.sessionManager.getSessionId() || undefined,
 				toolCalls: 0,
 				toolErrors: 0,
+				toolErrorsByTool: {},
 				readPaths: [],
 			};
 			try {
@@ -140,34 +147,57 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 	pi.on("agent_end", (event) => {
-		if (!pendingLiveTurn) return;
 		const stats = summarizeLiveMessages(event.messages as Array<Record<string, unknown>>);
+		lastLiveStats = stats;
+		if (!pendingLiveTurn) return;
 		pendingLiveTurn.toolCalls = stats.toolCalls;
 		pendingLiveTurn.toolErrors = stats.toolErrors;
+		pendingLiveTurn.toolErrorsByTool = stats.toolErrorsByTool;
 		pendingLiveTurn.readPaths = stats.readPaths;
 	});
-	pi.on("agent_settled", (event) => {
-		if (!pendingLiveTurn) return;
-		const turn = pendingLiveTurn;
-		pendingLiveTurn = null;
-		try {
-			const lib = new Library(join(paths(getAgentDir()).state, "library"));
-			const at = new Date().toISOString();
-			for (const entry of turn.entries) {
-				const pathsForEntry = turn.skillPathsByEntry.get(entry) ?? [];
-				const skillRead = pathsForEntry.some((sp) => turn.readPaths.some((rp) => rp === sp || rp.endsWith(sp.slice(-40))));
-				lib.recordLiveUse(entry, {
-					at,
-					sessionId: turn.sessionId,
-					toolCalls: turn.toolCalls,
-					toolErrors: turn.toolErrors,
-					aborted: Boolean(event.aborted),
-					skillRead,
-				});
+	pi.on("agent_settled", (event, ctx) => {
+		const stats = lastLiveStats;
+		lastLiveStats = null;
+		if (pendingLiveTurn) {
+			const turn = pendingLiveTurn;
+			pendingLiveTurn = null;
+			try {
+				const lib = new Library(join(paths(getAgentDir()).state, "library"));
+				const at = new Date().toISOString();
+				for (const entry of turn.entries) {
+					const pathsForEntry = turn.skillPathsByEntry.get(entry) ?? [];
+					const skillRead = pathsForEntry.some((sp) => turn.readPaths.some((rp) => rp === sp || rp.endsWith(sp.slice(-40))));
+					lib.recordLiveUse(entry, {
+						at,
+						sessionId: turn.sessionId,
+						toolCalls: turn.toolCalls,
+						toolErrors: turn.toolErrors,
+						...(Object.keys(turn.toolErrorsByTool).length ? { toolErrorsByTool: turn.toolErrorsByTool } : {}),
+						aborted: Boolean(event.aborted),
+						skillRead,
+					});
+				}
+				lib.writeIndex();
+			} catch {
+				/* never disrupt the user's session */
 			}
-			lib.writeIndex();
-		} catch {
-			/* never disrupt the user's session */
+		}
+		if (!running && !frictionHintShown && !event.aborted && stats && ctx?.hasUI) {
+			try {
+				const cfg = loadConfig(paths(getAgentDir()));
+				if (cfg.frictionHints !== false) {
+					const hint = detectLiveFriction(stats);
+					if (hint) {
+						frictionHintShown = true;
+						ctx.ui.notify(
+							`Repeated tool friction detected (${hint}) — run "/learn" after this session to capture a reusable fix.`,
+							"info",
+						);
+					}
+				}
+			} catch {
+				/* never disrupt the user's session */
+			}
 		}
 	});
 
@@ -225,9 +255,12 @@ export default function (pi: ExtensionAPI) {
 			/* stale */
 		}
 	};
-	const say = (msg: string, level: "info" | "warning" | "error" = "info") => {
+	const say = (msg: string, level: "info" | "warning" | "error" = "info", targetCtx?: ExtensionContext) => {
+		const c = targetCtx ?? ui;
 		try {
-			ui?.ui.notify(msg, level);
+			if (c?.hasUI) c.ui.notify(msg, level);
+			else if (level === "error") console.error(msg);
+			else console.log(msg);
 		} catch {
 			/* stale */
 		}
@@ -241,40 +274,57 @@ export default function (pi: ExtensionAPI) {
 		},
 		handler: async (raw, ctx) => {
 			ui = ctx;
-			if (!ctx.hasUI) {
-				console.error("/learn needs the interactive UI");
-				return;
-			}
+			const headless = !ctx.hasUI;
+			const emit = (msg: string, level: "info" | "warning" | "error" = "info") => say(msg, level, ctx);
 			let args: Args;
 			try {
 				args = parseArgs(raw);
 			} catch (e) {
-				ctx.ui.notify(String((e as Error).message), "error");
+				emit(String((e as Error).message), "error");
 				return;
 			}
 			const p = paths(getAgentDir());
-			if (args.sub === "help") return void ctx.ui.notify(USAGE, "info");
+			if (args.sub === "help") return void emit(USAGE, "info");
 			if (args.sub === "stop") {
-				if (!running) return void ctx.ui.notify("Nothing is running.", "info");
-				running.abort.abort();
-				return void ctx.ui.notify("Stopping after the current step…", "info");
+				if (running) {
+					running.abort.abort();
+					writeStopSentinel(p.state, "stopped in-session");
+					return void emit("Stopping after the current step…", "info");
+				}
+				const foreign = activeJobLock(p.state);
+				if (foreign) {
+					writeStopSentinel(p.state, `stop requested for ${foreign.jobId}`);
+					return void emit(
+						`Signaled ${foreign.jobId} (pid ${foreign.pid}) to stop at its next step.`,
+						"info",
+					);
+				}
+				return void emit("Nothing is running.", "info");
 			}
 			if (args.sub === "undo") {
-				if (running) return void ctx.ui.notify('Learning is still running. Stop it first with "/learn stop".', "info");
+				const foreign = activeJobLock(p.state);
+				if (running || foreign)
+					return void emit('Learning is still running. Stop it first with "/learn stop".', "info");
 				const libBak = lastLibraryBackup(p);
 				const inst = loadInstalled(p);
-				if (!libBak && !inst) return void ctx.ui.notify("Nothing to undo: no saved library or Pi change backup found.", "info");
+				if (!libBak && !inst) return void emit("Nothing to undo: no saved library or Pi change backup found.", "info");
 				const undoLibFirst = !!libBak && (!inst || libBak.created >= inst.installedAt);
 				if (undoLibFirst) {
-					const ok = await ctx.ui.confirm("Undo the last library save?", "Your Experience Library will be restored from the backup taken before it was saved.");
+					const ok = headless
+						? Boolean(args.yes)
+						: await ctx.ui.confirm("Undo the last library save?", "Your Experience Library will be restored from the backup taken before it was saved.");
+					if (headless && !ok) return void emit('Headless "/learn undo" requires --yes to confirm.', "warning");
 					if (ok) {
 						activeInjection = null;
-						ctx.ui.notify(undoLibrary(p) ?? "Nothing to undo.", "info");
+						emit(undoLibrary(p) ?? "Nothing to undo.", "info");
 					}
 					return;
 				}
-				const ok = await ctx.ui.confirm("Undo the last applied Pi config change?", "Your pi files are restored from the backup taken before it was applied.");
-				if (ok) ctx.ui.notify(`${undo(p)} Run /reload to load it.`, "info");
+				const ok = headless
+					? Boolean(args.yes)
+					: await ctx.ui.confirm("Undo the last applied Pi config change?", "Your pi files are restored from the backup taken before it was applied.");
+				if (headless && !ok) return void emit('Headless "/learn undo" requires --yes to confirm.', "warning");
+				if (ok) emit(`${undo(p)} Run /reload to load it.`, "info");
 				return;
 			}
 			if (args.sub === "library") {
@@ -282,29 +332,35 @@ export default function (pi: ExtensionAPI) {
 				if (args.libraryAction === "retire") {
 					const target = args.libraryTarget!;
 					if (!lib.entries().includes(target)) {
-						return void ctx.ui.notify(`No active library entry named "${target}". Run "/learn library" to see active entries.`, "warning");
+						return void emit(`No active library entry named "${target}". Run "/learn library" to see active entries.`, "warning");
 					}
-					const ok = await ctx.ui.confirm(`Retire library entry "${target}"?`, "It will move to _archive/ and stop appearing in future runs (nothing is deleted).");
+					const ok = headless
+						? Boolean(args.yes)
+						: await ctx.ui.confirm(`Retire library entry "${target}"?`, "It will move to _archive/ and stop appearing in future runs (nothing is deleted).");
+					if (headless && !ok) return void emit(`Headless "/learn library retire ${target}" requires --yes.`, "warning");
 					if (ok) {
 						lib.retire(target, "retired manually via /learn library");
 						lib.writeIndex();
-						ctx.ui.notify(`Retired "${target}" to _archive/.`, "info");
+						emit(`Retired "${target}" to _archive/.`, "info");
 					}
 					return;
 				}
 				if (args.libraryAction === "prune") {
 					const preview = lib.upkeep({ dryRun: true });
 					if (!preview.pruned.length && !preview.consolidated.length) {
-						return void ctx.ui.notify(`Library is clean (${preview.activeBefore} active entr${preview.activeBefore === 1 ? "y" : "ies"}; nothing to prune or consolidate).`, "info");
+						return void emit(`Library is clean (${preview.activeBefore} active entr${preview.activeBefore === 1 ? "y" : "ies"}; nothing to prune or consolidate).`, "info");
 					}
 					const lines = [
 						...preview.pruned.map((x) => `- prune ${x.entry}: ${x.reason}`),
 						...preview.consolidated.map((x) => `- consolidate ${x.retired} -> ${x.kept} (${Math.round(x.overlap * 100)}% overlap)`),
 					];
-					const ok = await ctx.ui.confirm(`Clean up ${preview.pruned.length + preview.consolidated.length} library entr${preview.pruned.length + preview.consolidated.length === 1 ? "y" : "ies"}?`, lines.join("\n"));
+					const ok = headless
+						? Boolean(args.yes)
+						: await ctx.ui.confirm(`Clean up ${preview.pruned.length + preview.consolidated.length} library entr${preview.pruned.length + preview.consolidated.length === 1 ? "y" : "ies"}?`, lines.join("\n"));
+					if (headless && !ok) return void emit(`Headless "/learn library prune" requires --yes.\n${lines.join("\n")}`, "warning");
 					if (ok) {
 						const done = lib.upkeep({ job: "manual-prune" });
-						ctx.ui.notify(
+						emit(
 							`Library upkeep complete: pruned ${done.pruned.length}, consolidated ${done.consolidated.length} (${done.activeBefore} -> ${done.activeAfter} active).`,
 							"info",
 						);
@@ -314,7 +370,7 @@ export default function (pi: ExtensionAPI) {
 				const active = lib.entries();
 				const archived = lib.archived();
 				if (!active.length) {
-					return void ctx.ui.notify(
+					return void emit(
 						`Experience Library is empty${archived.length ? ` (${archived.length} archived in _archive/)` : ""}. Run "/learn" to build it.`,
 						"info",
 					);
@@ -329,9 +385,12 @@ export default function (pi: ExtensionAPI) {
 					preview.pruned.length || preview.consolidated.length
 						? `\nUpkeep available: ${preview.pruned.length} prunable, ${preview.consolidated.length} overlapping — run "/learn library prune".`
 						: "";
-				return void ctx.ui.notify(`${header}\n\n${lib.indexText().trim()}${flagHint}${hint}`, "info");
+				return void emit(`${header}\n\n${lib.indexText().trim()}${flagHint}${hint}`, "info");
 			}
 			if (args.sub === "model") {
+				if (headless) {
+					return void emit(`"/learn model" needs the interactive UI. Set "worker" and "improver" in ${join(p.state, "config.json")} instead.`, "error");
+				}
 				const config = loadConfig(p);
 				const sessionModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "?";
 				const improvedNow = config.worker ?? `session model (${sessionModel})`;
@@ -345,16 +404,31 @@ export default function (pi: ExtensionAPI) {
 					if (pick === AUTO) delete config.worker;
 					else config.worker = pick;
 					saveConfig(p, config);
-					return void ctx.ui.notify(`Improved model: ${pick === AUTO ? "session model (whichever model the session used)" : pick}${later}.`, "info");
+					return void emit(`Improved model: ${pick === AUTO ? "session model (whichever model the session used)" : pick}${later}.`, "info");
 				}
 				const pick = await pickModel(ctx, p.agentDir, "Improver model", config.improver);
 				if (!pick) return;
 				config.improver = pick;
 				saveConfig(p, config);
-				return void ctx.ui.notify(`Improver: ${pick}${later}.`, "info");			}
-			if (running || starting) return void ctx.ui.notify('Already running a job in the background.\nTo cancel: "/learn stop"', "info");
+				return void emit(`Improver: ${pick}${later}.`, "info");
+			}
+			if (running || starting) return void emit('Already running a job in the background.\nTo cancel: "/learn stop"', "info");
+			const existingLock = activeJobLock(p.state);
+			if (existingLock) {
+				return void emit(
+					`Another /learn job (${existingLock.jobId}, pid ${existingLock.pid}) is already running for this Pi config.\nWait for it or run "/learn stop".`,
+					"warning",
+				);
+			}
+			if (headless && !args.yes) {
+				return void emit(
+					'Headless /learn requires "--yes" to start (and optional "--commit" to save staged library updates automatically).',
+					"warning",
+				);
+			}
 
 			starting = true;
+			let lockRelease: (() => void) | undefined;
 			try {
 				// ---------------------------------------------------------------- what to learn from
 				let tasks: Task[];
@@ -364,28 +438,28 @@ export default function (pi: ExtensionAPI) {
 					if (args.folders.length) tasks = loadFolderTasks(args.folders);
 					else {
 						const file = ctx.sessionManager.getSessionFile();
-						if (!file) return void ctx.ui.notify("This session isn't saved (--no-session), so there is nothing to learn from.", "warning");
+						if (!file) return void emit("This session isn't saved (--no-session), so there is nothing to learn from.", "warning");
 						const rec = readSession(file, { leafId: ctx.sessionManager.getLeafId?.() });
-						if (!rec.prompts.length) return void ctx.ui.notify("Nothing to learn yet: give pi a task first, then /learn.", "info");
+						if (!rec.prompts.length) return void emit("Nothing to learn yet: give pi a task first, then /learn.", "info");
 						const snap = loadSnap(p.work, rec.id) ?? (await reconstructStart(p.work, rec.id, rec.cwd, rec.started, rec.edits, rec.writes));
 						notes = snap.notes;
 						sessionModel = rec.model;
 						tasks = [learnTask(rec, snap, p.work)];
 					}
 				} catch (e) {
-					return void ctx.ui.notify(`Can't learn from this session: ${(e as Error).message}`, "warning");
+					return void emit(`Can't learn from this session: ${(e as Error).message}`, "warning");
 				}
 				let verifyTasks: Task[] = [];
 				if (args.verify) {
 					try {
 						verifyTasks = loadFolderTasks([args.verify]);
 					} catch (e) {
-						return void ctx.ui.notify(String((e as Error).message), "error");
+						return void emit(String((e as Error).message), "error");
 					}
 					const noCheck = verifyTasks.filter((t) => !t.check).map((t) => t.id);
-					if (noCheck.length) return void ctx.ui.notify(`--verify tasks need a check: ${noCheck.join(", ")}`, "error");
+					if (noCheck.length) return void emit(`--verify tasks need a check: ${noCheck.join(", ")}`, "error");
 					const clash = verifyTasks.filter((v) => tasks.some((t) => t.fingerprint() === v.fingerprint())).map((t) => t.id);
-					if (clash.length) return void ctx.ui.notify(`--verify tasks must be held out from training: ${clash.join(", ")}`, "error");
+					if (clash.length) return void emit(`--verify tasks must be held out from training: ${clash.join(", ")}`, "error");
 				}
 
 				// ---------------------------------------------------------------- one-time setup
@@ -398,12 +472,14 @@ export default function (pi: ExtensionAPI) {
 					...(args.k !== undefined ? { recursionK: args.k } : {}),
 					...(args.mode !== undefined ? { recursionMode: args.mode } : {}),
 					...(args.probes !== undefined ? { probes: args.probes } : {}),
+					...(args.maxUsd !== undefined ? { learnMaxUsd: args.maxUsd } : {}),
+					...(args.maxMinutes !== undefined ? { learnMaxMinutes: args.maxMinutes } : {}),
 					...(args.allowUnsandboxed ? { allowUnsandboxed: true } : {}),
 				};
 				const sbxProb = effectiveConfig.sandbox === false ? "disabled in config.json" : await sandboxProblem();
 				const isSandboxed = effectiveConfig.sandbox !== false && !sbxProb;
 				if (!isSandboxed && effectiveConfig.sandbox !== false && !effectiveConfig.allowUnsandboxed) {
-					return void ctx.ui.notify(
+					return void emit(
 						[
 							`Refusing to run /learn without a sandbox (${sbxProb}).`,
 							"Prompts are replayed verbatim (including absolute file paths), so without bubblewrap a replay can overwrite real files outside the scratch copy.",
@@ -419,9 +495,14 @@ export default function (pi: ExtensionAPI) {
 				const sandboxLine = isSandboxed
 					? "Sandbox: bubblewrap (writes outside scratch discarded)."
 					: `WARNING: running UNSANDBOXED (${sbxProb}) — replayed prompts naming real paths may touch project files.`;
-				const capLabel = effectiveConfig.learnMaxTokens
-					? `${(effectiveConfig.learnMaxTokens / 1_000_000).toFixed(1)}M token job cap`
-					: `up to ~${(est.improverTokenCap / 1_000_000).toFixed(1)}M improver tokens cap`;
+				const capParts = [
+					effectiveConfig.learnMaxTokens
+						? `${(effectiveConfig.learnMaxTokens / 1_000_000).toFixed(1)}M token cap`
+						: `~${(est.improverTokenCap / 1_000_000).toFixed(1)}M improver token cap`,
+					...(effectiveConfig.learnMaxUsd ? [`$${effectiveConfig.learnMaxUsd} USD cap`] : []),
+					...(effectiveConfig.learnMaxMinutes ? [`${effectiveConfig.learnMaxMinutes}m time cap`] : []),
+				];
+				const capLabel = capParts.join(", ");
 				const jobId = `job-${stamp()}`;
 				const abort = new AbortController();
 				if (!args.yes) {
@@ -438,26 +519,60 @@ export default function (pi: ExtensionAPI) {
 					);
 					if (!ok) return;
 				}
+				const acquired = acquireJobLock(p.state, jobId);
+				if (!acquired.ok) {
+					return void emit(
+						`Another /learn job (${acquired.holder.jobId}, pid ${acquired.holder.pid}) started concurrently. Wait for it or run "/learn stop".`,
+						"warning",
+					);
+				}
+				lockRelease = acquired.release;
+				clearStopSentinel(p.state);
 				running = { job: jobId, abort };
-				ctx.ui.notify(
+				emit(
 					[
 						verifyTasks.length
-							? `Learning in the background: up to ${est.workerRuns} worker runs (${workerModel}; ${est.learnWorkerRuns} to learn, ${est.workerRuns - est.learnWorkerRuns} to verify) + up to ${est.improverSessions} improver sessions (${improver}, ${capLabel}).`
-							: `Learning in the background: up to ${est.workerRuns} worker runs (${workerModel}; k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""} + up to ${est.improverSessions} improver sessions (${improver}, ${capLabel}).`,
+							? `Learning${headless ? "" : " in the background"}: up to ${est.workerRuns} worker runs (${workerModel}; ${est.learnWorkerRuns} to learn, ${est.workerRuns - est.learnWorkerRuns} to verify) + up to ${est.improverSessions} improver sessions (${improver}, ${capLabel}).`
+							: `Learning${headless ? "" : " in the background"}: up to ${est.workerRuns} worker runs (${workerModel}; k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""} + up to ${est.improverSessions} improver sessions (${improver}, ${capLabel}).`,
 						sandboxLine,
 						`Requests at once: ${Object.entries(config.concurrency).map(([k, v]) => `${k} ${v}`).join(", ")} (change in ${join(p.state, "config.json")}).`,
-						"Keep working. Nothing in your Experience Library changes until you say yes at the end.",
+						headless
+							? args.commit
+								? "Headless mode: will save staged library updates automatically (--commit)."
+								: "Headless mode: staged library updates will NOT be saved automatically (pass --commit to auto-save)."
+							: "Keep working. Nothing in your Experience Library changes until you say yes at the end.",
 						'To cancel: "/learn stop"',
 						...notes.map((n) => `Note: ${n}`),
 					].join("\n"),
 					isSandboxed ? "info" : "warning",
 				);
 				const frozen = Object.fromEntries(verifyTasks.map((t) => [t.id, t.fingerprint()]));
-				void runJob({ jobId, p, config: effectiveConfig, worker: workerModel, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
+				const release = lockRelease;
+				lockRelease = undefined;
+				const jobPromise = runJob({
+					jobId,
+					p,
+					config: effectiveConfig,
+					worker: workerModel,
+					improver,
+					routes,
+					tasks,
+					verifyTasks,
+					runs,
+					frozen,
+					abort,
+					headless,
+					autoCommit: Boolean(args.commit),
+				}).finally(() => {
 					running = undefined;
+					release();
+					clearStopSentinel(p.state);
 					unmountWidget();
 				});
+				if (headless) await jobPromise;
+				else void jobPromise;
 			} finally {
+				lockRelease?.();
 				starting = false;
 			}
 		},
@@ -477,23 +592,28 @@ export default function (pi: ExtensionAPI) {
 		const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 		const worker = config.worker ?? sessionModel ?? current;
 		if (!worker) {
-			ctx.ui.notify("No model selected. Pick one with /model or /learn model first.", "error");
+			say("No model selected. Pick one with /model or /learn model first.", "error", ctx);
 			return null;
 		}
 		if (!config.improver) {
-			const pick = await pickModel(ctx, p.agentDir, `Improver model (studies the runs of ${worker})`);
-			if (!pick) return null;
-			config.improver = pick;
+			if (!ctx.hasUI) {
+				// Headless fallback: use worker model when improver is unset (Harness² supports worker == improver).
+				config.improver = worker;
+			} else {
+				const pick = await pickModel(ctx, p.agentDir, `Improver model (studies the runs of ${worker})`);
+				if (!pick) return null;
+				config.improver = pick;
+			}
 		}
 		const cfgPath = join(p.state, "config.json");
 		const workerCheck = validateModelChoice(ctx.modelRegistry, worker, cfgPath);
 		if (!workerCheck.ok) {
-			ctx.ui.notify(workerCheck.message, "error");
+			say(workerCheck.message, "error", ctx);
 			return null;
 		}
 		const improverCheck = validateModelChoice(ctx.modelRegistry, config.improver, cfgPath);
 		if (!improverCheck.ok) {
-			ctx.ui.notify(improverCheck.message, "error");
+			say(improverCheck.message, "error", ctx);
 			return null;
 		}
 		if (config.worker) config.worker = workerCheck.qualified;
@@ -520,6 +640,8 @@ export default function (pi: ExtensionAPI) {
 		runs: number;
 		frozen: Record<string, string>;
 		abort: AbortController;
+		headless?: boolean;
+		autoCommit?: boolean;
 	}): Promise<void> {
 		const limiter = new Limiter((prov) => o.config.concurrency[prov] ?? 1);
 		const owned: Tree = activeOverlay(o.p);
@@ -610,7 +732,8 @@ export default function (pi: ExtensionAPI) {
 			const report = buildReport(o, job, stagingLib, summaries, addedEntries, revisedEntries, retiredEntries, abl, changed);
 			const reportPath = join(o.p.state, "reports", `${o.jobId}.md`);
 			writeText(reportPath, report);
-			pi.sendMessage({ customType: "pi-autotune-report", content: report, display: true, details: { reportPath } });
+			if (o.headless) console.log(report);
+			else pi.sendMessage({ customType: "pi-autotune-report", content: report, display: true, details: { reportPath } });
 
 			if (!hasLibraryChanges) {
 				say("/learn finished: no reusable lesson is supported by the runs, so nothing was added to your library.");
@@ -624,19 +747,24 @@ export default function (pi: ExtensionAPI) {
 				revisedEntries.length && `${revisedEntries.length} revised`,
 				retiredEntries.length && `${retiredEntries.length} retired`,
 			].filter(Boolean);
-			const yes = await ui?.ui.confirm(
-				"Save these lessons to your Experience Library?",
-				`${summaryParts.join(", ")}. Matching prompts will load them automatically.\nFull report & staged text: ${reportPath}\nA backup is kept: "/learn undo" restores it.`,
-			);
+			const yes = o.headless
+				? Boolean(o.autoCommit)
+				: await ui?.ui.confirm(
+						"Save these lessons to your Experience Library?",
+						`${summaryParts.join(", ")}. Matching prompts will load them automatically.\nFull report & staged text: ${reportPath}\nA backup is kept: "/learn undo" restores it.`,
+					);
 			if (yes) {
 				const committed = commitLibrary(o.p, stagingLibDir, o.jobId, { baseDir: baseLibDir });
 				const warnNote = committed.warnings?.length ? `\nNote: ${committed.warnings.join("; ")}.` : "";
 				say(`Saved to your Experience Library. Matching prompts will load these lessons automatically. /learn undo reverts.${warnNote}`);
+			} else if (o.headless) {
+				say(`Staged library changes (${summaryParts.join(", ")}) were NOT committed (pass --commit to auto-save). Report: ${reportPath} · Staged: ${stagingLibDir}`);
 			} else say("Not saved. The report stays in the transcript.");
 		} catch (e) {
 			say(o.abort.signal.aborted ? "/learn stopped. Nothing was changed." : `/learn failed: ${(e as Error).message}`, o.abort.signal.aborted ? "info" : "error");
 			job.ledger({ stage: "job-error", error: String(e) });
 		} finally {
+			job.dispose();
 			if (ticker) clearInterval(ticker);
 			ticker = undefined;
 			await limiter.stop();
@@ -784,27 +912,68 @@ export function estimateLearnWork(
 	return { learnWorkerRuns, workerRuns: learnWorkerRuns + verifyWorkerRuns, improverSessions, improverTokenCap };
 }
 
-/** Extract observable tool call counts, tool errors, and read paths from a live Pi turn's messages. */
-export function summarizeLiveMessages(messages: Array<Record<string, unknown>>): {
+export interface LiveMessageSummary {
 	toolCalls: number;
 	toolErrors: number;
+	toolErrorsByTool: Record<string, number>;
 	readPaths: string[];
-} {
+	maxConsecutiveDup: number;
+	dupTool?: string;
+}
+
+/** Extract observable tool call counts, per-tool errors, duplicate-call runs, and read paths from a live Pi turn. */
+export function summarizeLiveMessages(messages: Array<Record<string, unknown>>): LiveMessageSummary {
 	let toolCalls = 0;
 	let toolErrors = 0;
+	const toolErrorsByTool: Record<string, number> = {};
 	const readPaths: string[] = [];
+	const callNameById = new Map<string, string>();
+	let lastSig = "";
+	let curDup = 0;
+	let maxConsecutiveDup = 0;
+	let dupTool: string | undefined;
 	for (const m of messages ?? []) {
 		if (m?.role === "assistant" && Array.isArray(m.content)) {
-			for (const b of m.content as Array<{ type?: string; name?: string; arguments?: Record<string, unknown> }>) {
+			for (const b of m.content as Array<{ type?: string; id?: string; name?: string; arguments?: Record<string, unknown> }>) {
 				if (b?.type !== "toolCall") continue;
 				toolCalls++;
-				if (b.name === "read" && typeof b.arguments?.path === "string") readPaths.push(b.arguments.path);
+				const name = b.name ?? "?";
+				if (b.id) callNameById.set(b.id, name);
+				if (name === "read" && typeof b.arguments?.path === "string") readPaths.push(b.arguments.path);
+				const sig = `${name}:${JSON.stringify(b.arguments ?? {})}`;
+				if (sig === lastSig) curDup++;
+				else {
+					lastSig = sig;
+					curDup = 1;
+				}
+				if (curDup > maxConsecutiveDup) {
+					maxConsecutiveDup = curDup;
+					dupTool = name;
+				}
 			}
 		} else if (m?.role === "toolResult" && m.isError) {
 			toolErrors++;
+			const toolName =
+				typeof m.toolName === "string" && m.toolName
+					? m.toolName
+					: typeof m.toolCallId === "string"
+						? (callNameById.get(m.toolCallId) ?? "unknown")
+						: "unknown";
+			toolErrorsByTool[toolName] = (toolErrorsByTool[toolName] ?? 0) + 1;
 		}
 	}
-	return { toolCalls, toolErrors, readPaths };
+	return { toolCalls, toolErrors, toolErrorsByTool, readPaths, maxConsecutiveDup, ...(dupTool ? { dupTool } : {}) };
+}
+
+/** Return a short human-readable friction reason when a live turn hits repeated errors or duplicate calls, else null. */
+export function detectLiveFriction(stats: LiveMessageSummary): string | null {
+	const repeatedTool = Object.entries(stats.toolErrorsByTool)
+		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+		.find(([, n]) => n >= 2);
+	if (repeatedTool) return `${repeatedTool[0]} failed ${repeatedTool[1]}×`;
+	if (stats.toolErrors >= 3) return `${stats.toolErrors} tool errors`;
+	if (stats.maxConsecutiveDup >= 3 && stats.dupTool) return `${stats.maxConsecutiveDup}× repeated ${stats.dupTool} calls`;
+	return null;
 }
 
 /** Not a model id (it has a space): "improve whichever model the session used". */

@@ -43,9 +43,26 @@ export interface LiveUse {
 	sessionId?: string;
 	toolCalls: number;
 	toolErrors: number;
+	/** Optional per-tool error breakdown from the live turn (observable telemetry only). */
+	toolErrorsByTool?: Record<string, number>;
 	aborted: boolean;
 	/** Whether the assistant read a skill belonging to this entry during the turn. */
 	skillRead: boolean;
+}
+
+/** Observable reference-run baseline recorded when a library entry is learned (never a grader score). */
+export interface LiveBaseline {
+	toolCalls: number;
+	toolErrors: number;
+	tools?: Record<string, number>;
+}
+
+export interface LiveOutcomeSummary {
+	samples: number;
+	improved: number;
+	neutral: number;
+	regressed: number;
+	consecutiveRegressed: number;
 }
 
 export interface LiveFlag {
@@ -54,6 +71,7 @@ export interface LiveFlag {
 	aborted: number;
 	erroredRuns: number;
 	totalToolErrors: number;
+	consecutiveRegressed?: number;
 	reason: string;
 }
 
@@ -64,6 +82,7 @@ export interface EntryStats {
 	task: string;
 	uses: Use[];
 	liveUses?: LiveUse[];
+	baseline?: LiveBaseline;
 	revisions: Array<{ job: string; task: string; at: string; summary: string }>;
 	status: "active" | "retired";
 	retiredReason?: string;
@@ -93,6 +112,8 @@ export interface ExportOpts {
 	query?: string;
 	/** Maximum number of full entry trees to export (INDEX.md still lists all active entries). */
 	maxEntries?: number;
+	/** Optional total character budget across mounted entries; excess entries stay index-only (never mid-file sliced). */
+	maxChars?: number;
 }
 
 export interface RetrievedEntry {
@@ -153,12 +174,24 @@ function normalizeToken(w: string): string {
 	return w;
 }
 
+const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+
 function tokenize(text: string): string[] {
-	return text
-		.toLowerCase()
-		.split(/[^a-z0-9]+/)
-		.filter((w) => w.length >= 3 && !STOP_WORDS.has(w))
-		.map(normalizeToken);
+	const tokens: string[] = [];
+	const lower = text.toLowerCase();
+	for (const m of lower.matchAll(CJK_RUN_RE)) {
+		const run = m[0];
+		if (run.length === 1) tokens.push(run);
+		else {
+			for (let i = 0; i < run.length - 1; i++) tokens.push(run.slice(i, i + 2));
+		}
+	}
+	const nonCjk = lower.replace(CJK_RUN_RE, " ");
+	for (const w of nonCjk.split(/[^\p{L}\p{N}]+/u)) {
+		if (w.length < 3 || STOP_WORDS.has(w)) continue;
+		tokens.push(/^[a-z0-9]+$/.test(w) ? normalizeToken(w) : w);
+	}
+	return tokens;
 }
 
 const VALID_VERDICTS = new Set<ReflectEditRow["verdict"]>(["helped", "hurt", "no observed effect", "confounded"]);
@@ -372,6 +405,7 @@ export class Library {
 			task: s.task ?? e,
 			uses: s.uses ?? [],
 			liveUses: s.liveUses ?? [],
+			...(s.baseline ? { baseline: s.baseline } : {}),
 			revisions: s.revisions ?? [],
 			status: s.status ?? "active",
 			retiredReason: s.retiredReason,
@@ -382,7 +416,7 @@ export class Library {
 		writeJson(join(this.dir, e, "stats.json"), s);
 	}
 
-	add(e: string, harness: Tree, experience: string, names: string[], job: string, task: string): void {
+	add(e: string, harness: Tree, experience: string, names: string[], job: string, task: string, baseline?: LiveBaseline): void {
 		const d = join(this.dir, e);
 		// Re-learning the same task replaces its entry but keeps the entry's track record.
 		const prior = existsSync(join(d, "EXPERIENCE.md")) ? this.stats(e) : null;
@@ -391,6 +425,7 @@ export class Library {
 		writeTree(harness, join(d, "harness"));
 		writeText(join(d, "EXPERIENCE.md"), experience);
 		writeJson(join(d, "names.json"), names);
+		const effBaseline = baseline ?? prior?.baseline;
 		this.saveStats(e, {
 			domain: domainOf(experience),
 			created: prior?.created || new Date().toISOString(),
@@ -398,6 +433,7 @@ export class Library {
 			task,
 			uses: prior?.uses ?? [],
 			liveUses: prior?.liveUses ?? [],
+			...(effBaseline ? { baseline: effBaseline } : {}),
 			revisions: [...(prior?.revisions ?? []), ...(prior ? [{ job, task, at: new Date().toISOString(), summary: "re-learned from the same task" }] : [])],
 			status: "active",
 		});
@@ -419,21 +455,65 @@ export class Library {
 		this.saveStats(e, s);
 	}
 
-	/** Active entries whose everyday live runs repeatedly coincided with user aborts or tool errors. */
+	/**
+	 * Compare everyday live runs against the entry's reference baseline (purely observable
+	 * tool error counts and aborts; never a score).
+	 */
+	liveOutcomeSummary(e: string): LiveOutcomeSummary | null {
+		const st = this.stats(e);
+		const live = st.liveUses ?? [];
+		if (!live.length || !st.baseline) return null;
+		const baseErr = st.baseline.toolErrors;
+		let improved = 0;
+		let neutral = 0;
+		let regressed = 0;
+		let consecutiveRegressed = 0;
+		for (const u of live) {
+			const isRegressed = u.aborted || u.toolErrors > baseErr;
+			const isImproved = !u.aborted && u.toolErrors < baseErr;
+			if (isRegressed) {
+				regressed++;
+				consecutiveRegressed++;
+			} else if (isImproved) {
+				improved++;
+				consecutiveRegressed = 0;
+			} else {
+				neutral++;
+				consecutiveRegressed = 0;
+			}
+		}
+		return { samples: live.length, improved, neutral, regressed, consecutiveRegressed };
+	}
+
+	/** Active entries whose everyday live runs repeatedly coincided with user aborts, tool errors, or baseline regressions. */
 	flaggedLiveEntries(minUses = 3): LiveFlag[] {
 		const out: LiveFlag[] = [];
 		for (const e of this.entries()) {
-			const live = this.stats(e).liveUses ?? [];
-			if (live.length < minUses) continue;
+			const st = this.stats(e);
+			const live = st.liveUses ?? [];
+			const outcome = this.liveOutcomeSummary(e);
+			const consecReg = outcome?.consecutiveRegressed ?? 0;
+			if (live.length < minUses && consecReg < 2) continue;
 			const total = live.length;
 			const aborted = live.filter((u) => u.aborted).length;
 			const erroredRuns = live.filter((u) => u.toolErrors > 0).length;
 			const totalToolErrors = live.reduce((acc, u) => acc + u.toolErrors, 0);
 			const reasons: string[] = [];
-			if (aborted >= 2 && aborted / total >= 0.5) reasons.push(`aborted in ${aborted}/${total} live runs`);
-			if (erroredRuns / total >= 0.67 && totalToolErrors >= 4) reasons.push(`tool errors in ${erroredRuns}/${total} live runs (${totalToolErrors} errors)`);
+			if (total >= minUses && aborted >= 2 && aborted / total >= 0.5) reasons.push(`aborted in ${aborted}/${total} live runs`);
+			if (total >= minUses && erroredRuns / total >= 0.67 && totalToolErrors >= 4) reasons.push(`tool errors in ${erroredRuns}/${total} live runs (${totalToolErrors} errors)`);
+			if (consecReg >= 2 && st.baseline) {
+				reasons.push(`regressed vs baseline (${st.baseline.toolErrors} base err) in ${consecReg} consecutive live runs`);
+			}
 			if (reasons.length) {
-				out.push({ entry: e, total, aborted, erroredRuns, totalToolErrors, reason: reasons.join("; ") });
+				out.push({
+					entry: e,
+					total,
+					aborted,
+					erroredRuns,
+					totalToolErrors,
+					...(consecReg > 0 ? { consecutiveRegressed: consecReg } : {}),
+					reason: reasons.join("; "),
+				});
 			}
 		}
 		return out;
@@ -466,7 +546,7 @@ export class Library {
 	}
 
 	/** One line per active entry, grouped by domain, with its reuse history and edit track record. */
-	indexText(exclude: string[] = [], mounted?: Set<string>): string {
+	indexText(exclude: string[] = [], mounted?: Set<string>, budgetOmitted?: Set<string>): string {
 		const rows = this.entries()
 			.filter((e) => !exclude.includes(e))
 			.map((e) => ({ e, s: this.stats(e) }));
@@ -474,8 +554,11 @@ export class Library {
 		const out = ["# Library index", ""];
 		if (!rows.length) out.push("(empty)", "");
 		else if (mounted && mounted.size < rows.length) {
+			const budgetNote = budgetOmitted?.size
+				? ` (${budgetOmitted.size} omitted whole to stay within the library char budget)`
+				: "";
 			out.push(
-				`_${mounted.size} of ${rows.length} active entries are mounted in this directory (most relevant to this task); entries marked \`index-only\` are listed for awareness._`,
+				`_${mounted.size} of ${rows.length} active entries are mounted in this directory (most relevant to this task)${budgetNote}; entries marked \`index-only\` are listed for awareness._`,
 				"",
 			);
 		}
@@ -489,11 +572,20 @@ export class Library {
 				const live = s.liveUses ?? [];
 				const liveErrors = live.reduce((acc, u) => acc + u.toolErrors, 0);
 				const liveAborts = live.filter((u) => u.aborted).length;
+				const outcome = this.liveOutcomeSummary(e);
+				const trendNote = outcome ? ` [${outcome.improved}↑/${outcome.neutral}=/${outcome.regressed}↓ vs base]` : "";
 				const liveNote = live.length
-					? `; live ${live.length}×${liveAborts ? `, ${liveAborts} aborted` : ""}${liveErrors ? `, ${liveErrors} tool error${liveErrors === 1 ? "" : "s"}` : ""}`
+					? `; live ${live.length}×${liveAborts ? `, ${liveAborts} aborted` : ""}${liveErrors ? `, ${liveErrors} tool error${liveErrors === 1 ? "" : "s"}` : ""}${trendNote}`
 					: "";
 				const flagNote = flagged.has(e) ? `; flagged: ${flagged.get(e)!.reason}` : "";
-				const mountTag = mounted && mounted.size < rows.length ? (mounted.has(e) ? "mounted; " : "index-only; ") : "";
+				const mountTag =
+					mounted && mounted.size < rows.length
+						? mounted.has(e)
+							? "mounted; "
+							: budgetOmitted?.has(e)
+								? "index-only (budget); "
+								: "index-only; "
+						: "";
 				out.push(`- \`${e}/\`: ${cueOf(this.experience(e))}  _(${mountTag}${hist}${s.revisions.length ? `; revised ${s.revisions.length}×` : ""}${liveNote}${flagNote})_`);
 			}
 			out.push("");
@@ -618,18 +710,38 @@ export class Library {
 		return ranked.slice(0, limit).map(({ entry, score, lexical, similarity, matchedTokens }) => ({ entry, score, lexical, similarity, matchedTokens }));
 	}
 
-	/** What a model session gets: INDEX.md, EDITS.md (when present), and active (or top-K retrieved) entries. */
+	/** What a model session gets: INDEX.md, EDITS.md (when present), and active (or top-K / budget-fitted) entries. */
 	exportTo(dst: string, excludeOrOpts: string[] | ExportOpts = []): void {
 		const opts: ExportOpts = Array.isArray(excludeOrOpts) ? { exclude: excludeOrOpts } : excludeOrOpts;
 		const exclude = opts.exclude ?? [];
 		mkdirp(dst);
 		const active = this.entries().filter((x) => !exclude.includes(x));
-		const chosen =
-			opts.maxEntries && opts.maxEntries > 0 && active.length > opts.maxEntries
-				? this.retrieve(opts.query ?? "", { exclude, limit: opts.maxEntries }).map((r) => r.entry)
+		const ranked =
+			opts.query || (opts.maxEntries && opts.maxEntries > 0 && active.length > opts.maxEntries)
+				? this.retrieve(opts.query ?? "", {
+						exclude,
+						limit: opts.maxEntries && opts.maxEntries > 0 ? opts.maxEntries : active.length,
+					}).map((r) => r.entry)
 				: active;
+		const chosen: string[] = [];
+		const budgetOmitted = new Set<string>();
+		const maxChars = opts.maxChars && opts.maxChars > 0 ? opts.maxChars : Number.POSITIVE_INFINITY;
+		let usedChars = 0;
+		for (const e of ranked) {
+			const h = this.harness(e);
+			const exp = this.experience(e);
+			const entryChars = exp.length + Object.values(h).reduce((sum, v) => sum + v.length, 0);
+			// Drop whole entries when over budget (never silently truncate an entry mid-file);
+			// always mount at least the #1 ranked entry when the budget is positive.
+			if (chosen.length > 0 && usedChars + entryChars > maxChars) {
+				budgetOmitted.add(e);
+				continue;
+			}
+			chosen.push(e);
+			usedChars += entryChars;
+		}
 		const mounted = new Set(chosen);
-		writeText(join(dst, "INDEX.md"), this.indexText(exclude, mounted));
+		writeText(join(dst, "INDEX.md"), this.indexText(exclude, mounted, budgetOmitted));
 		const editsMd = this.editsText(exclude);
 		if (editsMd) writeText(join(dst, "EDITS.md"), editsMd);
 		for (const e of chosen) {

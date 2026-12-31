@@ -1,10 +1,13 @@
 export const USAGE = `/learn                  learn reusable lessons from this session into your library (asks before saving)
 /learn --allow-unsandboxed  opt in to running without bubblewrap sandboxing (replayed prompts may touch real files)
-/learn --yes            skip the upfront run-cost confirmation
+/learn --yes            skip the upfront run-cost confirmation (required in headless mode)
+/learn --commit         in headless mode, save staged library changes without interactive confirmation
+/learn --max-usd <n>    override the job USD spend ceiling (0 disables)
+/learn --max-minutes <n> override the job wall-clock ceiling in minutes (0 disables)
 /learn model            change the worker or improver model
 /learn library          inspect your Experience Library (also: prune, retire <entry>)
 /learn undo             restore your library (or last applied Pi config) from backup
-/learn stop             cancel a running /learn job`;
+/learn stop             cancel a running /learn job (works across sessions)`;
 
 export interface Args {
 	sub?: "undo" | "stop" | "help" | "model" | "library";
@@ -18,6 +21,12 @@ export interface Args {
 	probes?: number;
 	/** Skip the upfront run-cost confirmation; --yes is for scripts and the truly determined. */
 	yes?: boolean;
+	/** Auto-commit staged library changes in headless/scripted mode. */
+	commit?: boolean;
+	/** Override whole-job USD ceiling (0 disables). */
+	maxUsd?: number;
+	/** Override whole-job wall-clock ceiling in minutes (0 disables). */
+	maxMinutes?: number;
 	/** Explicitly opt in to running without a sandbox when bubblewrap is unavailable. */
 	allowUnsandboxed?: boolean;
 }
@@ -29,7 +38,14 @@ export function parseArgs(raw: string): Args {
 	const value = (flag: string, i: number): string => {
 		const v = toks[i + 1];
 		if (v === undefined || v.startsWith("--") || v === "undo" || v === "stop" || v === "help" || v === "model" || v === "library") {
-			const want = flag === "--verify" ? "a directory" : flag === "--mode" ? "parallel or sequential" : "a number >= 1";
+			const want =
+				flag === "--verify"
+					? "a directory"
+					: flag === "--mode"
+						? "parallel or sequential"
+						: flag === "--max-usd" || flag === "--max-minutes"
+							? "a number >= 0"
+							: "a number >= 1";
 			throw new Error(`${flag} needs ${want}\n\n${USAGE}`);
 		}
 		return v;
@@ -72,7 +88,16 @@ export function parseArgs(raw: string): Args {
 			const n = Number(value("--probes", i++));
 			if (!Number.isInteger(n) || n < 1) throw new Error(`--probes needs an integer >= 1\n\n${USAGE}`);
 			a.probes = n;
+		} else if (t === "--max-usd") {
+			const n = Number(value("--max-usd", i++));
+			if (!Number.isFinite(n) || n < 0) throw new Error(`--max-usd needs a number >= 0\n\n${USAGE}`);
+			a.maxUsd = n;
+		} else if (t === "--max-minutes") {
+			const n = Number(value("--max-minutes", i++));
+			if (!Number.isFinite(n) || n < 0) throw new Error(`--max-minutes needs a number >= 0\n\n${USAGE}`);
+			a.maxMinutes = n;
 		} else if (t === "--yes") a.yes = true;
+		else if (t === "--commit") a.commit = true;
 		else if (t === "--allow-unsandboxed") a.allowUnsandboxed = true;
 		else if (t.startsWith("--")) throw new Error(`unknown option ${t}\n\n${USAGE}`);
 		else a.folders.push(t);

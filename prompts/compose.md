@@ -9,12 +9,12 @@ and never sees the others' output.
 - `context/pool/<id>/harness/`: a candidate harness proposed by an editor.
 - `context/pool/<id>/diff.patch`: that candidate's changes against the current harness.
 - `context/pool/<id>/notes.md`: the editor's stated reasons.
-- `context/pool/<id>/rollout.md` and `deliverable.diff`: what happened when the agent ran
-  THIS SAME task under that candidate.
-- `context/rollouts/` and `context/deliverables/`: the reference runs under the current
-  harness.
+- `context/pool/<id>/digest.md`, `rollout.md`, and `deliverable.diff`: structured digest
+  and full transcript of what happened when the agent ran THIS SAME task under that candidate.
+- `context/digests/`, `context/rollouts/`, and `context/deliverables/`: the reference runs
+  under the current harness.
 
-Read `context/SUMMARY.md` first before inspecting transcripts. Contrast each candidate's
+Read `context/SUMMARY.md` and `digest.md` files first before inspecting full transcripts. Contrast each candidate's
 rollout and deliverable with the reference rollouts. When multiple base rollouts are present,
 read them as draws from ONE distribution: a failure that repeats across base rollouts is a
 real property of the base harness, whereas a one-off defect in 1/k is noise.
