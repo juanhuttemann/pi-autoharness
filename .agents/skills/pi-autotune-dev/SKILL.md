@@ -36,7 +36,7 @@ Use this continuous, **fully unattended** loop whenever testing or improving `pi
 6. **Repeat autonomously and evolve the loop itself (infinite unattended loop — never ask for confirmation).**
    - **Never pause to ask the developer** whether to fix a bug, re-run, or continue: when you hit a wall, diagnose and fix it immediately, verify with tests, and restart the cycle.
    - Rotate domains and **scale difficulty progressively** after each passing cycle (stepping up one notch at a time, and stepping back a notch if a task proves completely out of reach for both base and refined runs), repeating Steps 1–5 continuously.
-   - **Commit verified progress proactively (never push):** whenever a cycle produces verified progress (a real bug/friction fix with a regression test, or a validated `SKILL.md` / `loop-quirks.md` improvement) and `npm run typecheck && npm test` passes (plus `AUTOTUNE_REQUIRE_SANDBOX=1` `test/extcheck.test.ts` on Linux with `bwrap`), make a clean local commit right away (honoring `.githooks/commit-msg` — no AI attribution trailers) so verified progress is never lost on crashes or hangs. Never push, tag, or publish without explicit user instruction.
+   - **Commit and push verified progress proactively:** whenever a cycle produces verified progress (a real bug/friction fix with a regression test, or a validated `SKILL.md` / `loop-quirks.md` improvement) and all checks pass (`npm run typecheck && npm test`, plus `AUTOTUNE_REQUIRE_SANDBOX=1` `test/extcheck.test.ts` on Linux with `bwrap`), make a clean local commit (honoring `.githooks/commit-msg` — no AI attribution trailers) and push it to `origin` right away so verified progress is safely synced. Never tag releases or publish to npm without explicit user instruction.
 
 ## 2. Offline Benchmark / Autoresearch Studies
 
@@ -44,7 +44,7 @@ For formal benchmark evaluation and statistical gating, follow [`research/PROGRA
 
 ## Non-negotiable rules
 
-1. **Never push, tag releases, or publish to npm.** The human decides what ships remotely. For formal Section 2 autoresearch studies, work on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments); for Section 1 dogfooding fixes, commit verified progress proactively on the local working branch once checks pass.
+1. **Never tag releases or publish to npm.** The human decides when a version release ships to npm. For formal Section 2 autoresearch studies, work on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments); for Section 1 dogfooding fixes, proactively commit and push verified progress once typecheck, unit tests, and `bubblewrap` sandbox tests all pass.
 2. **Never touch live Pi config.** Always isolate `PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, and `XDG_CACHE_HOME` in private directories.
 3. **Never hardcode personal providers/models** into `src/`, `prompts/`, `review/`, or `research/`. Pass `--worker` and `--improver` explicitly per study.
 4. **Evaluate only through `research/evaluate.ts`** (frozen evaluator worktree after Phase 0.10). Do not use `review/unattended.ts start` (legacy gate disabled) or claim product gains from `review/bench.ts` alone.
