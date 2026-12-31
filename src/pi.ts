@@ -75,12 +75,18 @@ export interface PiResult extends RunStats {
 	budgetExceeded?: string;
 }
 
-function buildEnv(agentDir: string): NodeJS.ProcessEnv {
+function buildEnv(agentDir: string, sandboxed = false): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("PI_")) env[k] = v;
 	env.PI_CODING_AGENT_DIR = agentDir;
 	env.PI_SKIP_VERSION_CHECK = "1";
 	env[CHILD_ENV] = "1"; // pi-autotune stays inert inside the pi processes it starts
+	if (sandboxed) {
+		// Inside bwrap, `/tmp` is always a writable tmpfs while a host-overridden XDG_CACHE_HOME
+		// or TMPDIR (e.g. under /var/tmp) may sit on a read-only mount and break go/cargo/pip builds.
+		env.TMPDIR = "/tmp";
+		env.XDG_CACHE_HOME = "/tmp/.cache";
+	}
 	return env;
 }
 
@@ -94,7 +100,7 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 	const multiTurn = !!r.turns && r.turns.length > 1;
 	const hasBudget = !!(r.maxTurns || r.maxOutputTokens || r.maxTotalTokens);
 	if (multiTurn || r.forkSession || r.loopGuard || hasBudget) return runPiRpc(r);
-	const env = buildEnv(r.agentDir);
+	const env = buildEnv(r.agentDir, Boolean(r.sandbox));
 	const [cmd, ...pre] = piCommand(r.command);
 	const [provider, id] = splitModel(r.model);
 	const args = [
@@ -146,7 +152,7 @@ export async function runPi(r: PiRun): Promise<PiResult> {
  *   - Strict LF framing (per docs/rpc.md; never uses readline, which splits on U+2028/U+2029).
  */
 export async function runPiRpc(r: PiRun): Promise<PiResult> {
-	const env = buildEnv(r.agentDir);
+	const env = buildEnv(r.agentDir, Boolean(r.sandbox));
 	const [cmd, ...pre] = piCommand(r.command);
 	const [provider, id] = splitModel(r.model);
 	const useFork = !!r.forkSession && r.forkSession.fromTurn >= 2;

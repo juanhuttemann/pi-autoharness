@@ -136,6 +136,11 @@ export function isUsableRun(r: RunMeta): boolean {
 	return r.rc !== "timeout" && r.rc !== null && !r.modelErrors.length && !r.leaks.length && r.toolCalls > 0 && !r.zeroSettle;
 }
 
+/** True when a run timed out AFTER doing real tool work (e.g. hung test/deadlock) with no provider errors or leaks. */
+export function isBehavioralTimeout(r: RunMeta): boolean {
+	return r.rc === "timeout" && r.toolCalls > 0 && !r.modelErrors.length && !r.leaks.length && !r.zeroSettle;
+}
+
 export interface RunSummaryEntry {
 	label: string;
 	meta: RunMeta;
@@ -1195,7 +1200,14 @@ export class Job {
 		}
 
 		const refs = resolvedRefs.map((x) => x.meta);
-		const usableRefLabels = resolvedRefs.filter((x) => isUsableRun(x.meta)).map((x) => x.label);
+		let usableRefLabels = resolvedRefs.filter((x) => isUsableRun(x.meta)).map((x) => x.label);
+		if (!usableRefLabels.length) {
+			const timeoutRefs = resolvedRefs.filter((x) => isBehavioralTimeout(x.meta)).map((x) => x.label);
+			if (timeoutRefs.length) {
+				this.d.log(`[${task.id}] reference timed out after real tool work (${timeoutRefs.join(", ")}); passing to editors to diagnose the hang`);
+				usableRefLabels = timeoutRefs;
+			}
+		}
 		for (const ref of refs) {
 			for (const s of ref.system.skills) if (!skillNames(H).includes(s)) this.existingSkills.add(s);
 		}

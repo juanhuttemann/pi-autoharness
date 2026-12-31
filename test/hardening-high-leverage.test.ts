@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, paths } from "../src/config.ts";
-import { BudgetExhaustedError, Job } from "../src/engine.ts";
+import { BudgetExhaustedError, isBehavioralTimeout, isUsableRun, Job, type RunMeta } from "../src/engine.ts";
 import { buildRolloutDigest, sanitizeToolPreview } from "../src/events.ts";
 import extension, { detectLiveFriction, summarizeLiveMessages } from "../src/index.ts";
 import { Library } from "../src/library.ts";
@@ -483,4 +483,34 @@ test("library: baseline-vs-live outcome tracking flags consecutive regressions a
 	} finally {
 		rmrf(root);
 	}
+});
+
+test("engine: isBehavioralTimeout distinguishes real hung work from zero-call startup timeouts", () => {
+	const baseMeta: RunMeta = {
+		label: "ref1",
+		task: "t",
+		model: "m/x",
+		rc: "timeout",
+		secs: 360,
+		queueSecs: 0,
+		requests: 5,
+		cost: 0.01,
+		toolCalls: 12,
+		toolErrors: 2,
+		tools: { bash: 4 },
+		firstInputTokens: 1000,
+		outputTokens: 2000,
+		modelErrors: [],
+		system: { sections: [], addendum: "", skills: [], chars: 0 },
+		skillReads: 0,
+		skillScriptRuns: 0,
+		touched: [],
+		leaks: [],
+		zeroSettle: false,
+		final: "",
+	};
+	assert.equal(isUsableRun(baseMeta), false);
+	assert.equal(isBehavioralTimeout(baseMeta), true);
+	assert.equal(isBehavioralTimeout({ ...baseMeta, toolCalls: 0, zeroSettle: true }), false);
+	assert.equal(isBehavioralTimeout({ ...baseMeta, modelErrors: ["502"] }), false);
 });
