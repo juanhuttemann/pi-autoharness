@@ -148,4 +148,4 @@ To run the tests in temporary Pi and cache directories without copying credentia
 npm run pi:isolated -- --test --clean --no-auth
 ```
 
-See the [research protocol](research/PROGRAM.md) for evaluation procedures, the [changelog](CHANGELOG.md) for release history, and the [roadmap](ROADMAP.md) for planned work.
+See the [development-only loop skill](.agents/skills/pi-autotune-dev/SKILL.md) for the unattended `/learn` dogfooding loop (repo-local only, not shipped in the npm package), the [research protocol](research/PROGRAM.md) for offline evaluation procedures, the [changelog](CHANGELOG.md) for release history, and the [roadmap](ROADMAP.md) for milestone status.
