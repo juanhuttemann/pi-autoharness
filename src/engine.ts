@@ -736,6 +736,9 @@ export class Job {
 			const wrapUpSteer = opts?.blindSelector
 				? "You have 2 turns left before the turn limit. Stop reading more files and output your final decision now, ending with a fenced ```choice block naming the winning candidate ID."
 				: "You have 2 turns left before the turn limit. Finish writing your edits to context/harness/ and reply with your <notes>...</notes> block now.";
+			const finalTurnSteer = opts?.blindSelector
+				? "FINAL TURN: do NOT call any tools. Reply directly in plain text with your fenced ```choice block naming the winning candidate ID now."
+				: "FINAL TURN: do NOT call any tools. Reply directly in plain text with your <notes>...</notes> block summarizing what you wrote now.";
 			const go = (p: string, n: number) =>
 				runPi({
 					agentDir: join(wd, "agent"),
@@ -748,6 +751,7 @@ export class Job {
 					timeoutSec: this.d.config.editorTimeoutSec,
 					maxTurns: turnCap,
 					wrapUpSteer,
+					finalTurnSteer,
 					maxTotalTokens: this.editorTokenCap(),
 					flags: EDITOR_FLAGS,
 					loopGuard: loopGuardCfg,
@@ -1976,6 +1980,8 @@ export class Job {
 					maxTurns: this.reflectTurnCap(inspectEntries.length),
 					wrapUpSteer:
 						"You have 2 turns left before the turn limit. Write EXPERIENCE.md now (if supported by rollout evidence) and finish with your <edits>...</edits> block.",
+					finalTurnSteer:
+						"FINAL TURN: do NOT call any tools. Reply directly in plain text with your <edits>...</edits> block now (or NO_EXPERIENCE if nothing is supported).",
 					maxTotalTokens: this.reflectTokenCap(inspectEntries.length),
 					flags: EDITOR_FLAGS,
 					loopGuard: this.d.config.editorLoopGuard !== false,

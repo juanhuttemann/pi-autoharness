@@ -897,10 +897,10 @@ test("Cycle 2 regression #2: runPiRpc sends wrapUpSteer 2 turns before maxTurns,
 		const steeredPath = join(root, "steered.txt");
 		writeFileSync(
 			fakeSteer,
-			`import { writeFileSync } from "node:fs";
+			`import { appendFileSync } from "node:fs";
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 let buf = "";
-let steered = false;
+let steerCount = 0;
 process.stdin.on("data", (c) => {
   buf += c.toString("utf8");
   let nl;
@@ -910,22 +910,27 @@ process.stdin.on("data", (c) => {
     if (!line) continue;
     const cmd = JSON.parse(line);
     if (cmd.type === "steer") {
-      steered = true;
-      writeFileSync(${JSON.stringify(steeredPath)}, String(cmd.message));
+      steerCount++;
+      appendFileSync(${JSON.stringify(steeredPath)}, String(cmd.message) + "\\n");
       out({ id: cmd.id, type: "response", command: "steer", success: true });
-      out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "text", text: "WRAPPED_UP" }] } });
-      out({ type: "agent_settled" });
+      if (steerCount === 1) {
+        // Still calls one tool on turn 3 (maxTurns - 1) -> must trigger finalTurnSteer!
+        out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "toolCall", name: "write", arguments: { path: "EXPERIENCE.md" } }] } });
+      } else {
+        out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "text", text: "WRAPPED_UP" }] } });
+        out({ type: "agent_settled" });
+      }
     } else if (cmd.type === "prompt") {
       out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
       // Emit 2 toolUse turns (maxTurns=4 -> turn 2 == maxTurns - 2 triggers wrapUpSteer!)
       out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "toolCall", name: "read", arguments: { path: "a" } }] } });
       out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "toolCall", name: "read", arguments: { path: "b" } }] } });
       setTimeout(() => {
-        if (!steered) {
+        if (steerCount < 2) {
           out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "text", text: "NO_STEER" }] } });
           out({ type: "agent_settled" });
         }
-      }, 250);
+      }, 300);
     }
   }
 });
@@ -941,11 +946,13 @@ process.stdin.on("end", () => process.exit(0));
 			timeoutSec: 15,
 			maxTurns: 4,
 			wrapUpSteer: "WRAP_UP_NOW",
+			finalTurnSteer: "FINAL_NO_TOOLS",
 			command: [process.execPath, fakeSteer],
 		});
 		assert.equal(res.final, "WRAPPED_UP");
-		assert.equal(readFileSync(steeredPath, "utf8"), "WRAP_UP_NOW");
+		assert.equal(readFileSync(steeredPath, "utf8").trim(), "WRAP_UP_NOW\nFINAL_NO_TOOLS");
 		assert.ok(res.loopInterventions?.some((x) => x.includes("wrap-up at turn 2/4")));
+		assert.ok(res.loopInterventions?.some((x) => x.includes("final-turn at turn 3/4")));
 
 		// Blind selector retry on empty reply via bestOfN
 		const agentDir = join(root, "agent");

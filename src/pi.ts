@@ -56,6 +56,8 @@ export interface PiRun {
 	maxTurns?: number;
 	/** Optional soft steer message injected 2 turns before `maxTurns` so sessions wrap up instead of aborting mid-read. */
 	wrapUpSteer?: string;
+	/** Optional final-turn steer injected 1 turn before `maxTurns` instructing the model not to call tools and emit its final text. */
+	finalTurnSteer?: string;
 	/** Optional live cap on cumulative assistant output tokens (enforced over RPC). */
 	maxOutputTokens?: number;
 	/** Optional live cap on cumulative total tokens (enforced over RPC). */
@@ -177,6 +179,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	let liveOutTokens = 0;
 	let liveTotalTokens = 0;
 	let wrapUpSent = false;
+	let finalSteerSent = false;
 
 	const out = createWriteStream(r.eventsPath);
 	const t0 = Date.now();
@@ -316,6 +319,10 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 					if (budgetExceeded) {
 						send({ id: `abort-${++reqSeq}`, type: "abort" });
 						turnIdx = turns.length;
+					} else if (r.finalTurnSteer && r.maxTurns && r.maxTurns >= 3 && !finalSteerSent && liveTurns === r.maxTurns - 1 && wantsMoreTurns) {
+						finalSteerSent = true;
+						interventions.push(`steer: final-turn at turn ${liveTurns}/${r.maxTurns}`);
+						send({ id: `steer-${++reqSeq}`, type: "steer", message: r.finalTurnSteer });
 					} else if (r.wrapUpSteer && r.maxTurns && r.maxTurns >= 4 && !wrapUpSent && liveTurns === r.maxTurns - 2 && wantsMoreTurns) {
 						wrapUpSent = true;
 						interventions.push(`steer: wrap-up at turn ${liveTurns}/${r.maxTurns}`);
