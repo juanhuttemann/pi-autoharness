@@ -725,3 +725,143 @@ else {
 		rmrf(root);
 	}
 });
+
+test("Cycle 2 regression: F10 fallback with multiple clean probes uses blind selector and drops discarded compose1 citations", async () => {
+	const root = tmp();
+	const agentDir = join(root, "agent");
+	const stateDir = join(agentDir, "pi-autotune");
+	const workDir = join(root, "work");
+	const fakePi = join(root, "fake-c2-f10.mjs");
+	mkdirSync(stateDir, { recursive: true });
+	mkdirSync(workDir, { recursive: true });
+	writeFileSync(join(agentDir, "settings.json"), "{}\n");
+	writeFileSync(join(agentDir, "models.json"), '{"providers":{"fake":{"baseUrl":"http://127.0.0.1:9","api":"openai-completions","models":[{"id":"m"}]}}}\n');
+
+	const lib = new Library(join(stateDir, "library"));
+	lib.add("prior-entry", { "APPEND_SYSTEM.md": "Prior unrelated rule.\n" }, "## Domain\nd\n## Situation\ns\n## Lessons\n- L\n", [], "j0", "prior-entry");
+
+	writeFileSync(
+		fakePi,
+		`import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const isRpc = process.argv.includes("rpc");
+const cwd = process.cwd();
+const agent = process.env.PI_CODING_AGENT_DIR ?? "";
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const msgEnd = (text, calls = [], usage = { input: 30, output: 15, totalTokens: 45, cost: { total: 0 } }) => {
+  const content = calls.map((c, i) => ({ type: "toolCall", id: "c" + i, name: c.name, arguments: c.args }));
+  if (text) content.push({ type: "text", text });
+  out({ type: "message_end", message: { role: "assistant", stopReason: "stop", content, usage } });
+};
+const toolErr = (name) => out({ type: "message_end", message: { role: "toolResult", toolName: name, isError: true, content: [{ type: "text", text: "err" }] } });
+
+function handle(prompt) {
+  if (prompt.includes("context/candidates/")) {
+    // Blind selector picks the candidate whose deliverable has COMPLETE_DOM_DELIVERABLE.
+    const dir = join(cwd, "context/candidates");
+    let winner = "candidate_A";
+    for (const f of readdirSync(dir).sort()) {
+      if (readFileSync(join(dir, f), "utf8").includes("COMPLETE_DOM_DELIVERABLE")) winner = f.replace(/\\.md$/, "");
+    }
+    msgEnd("\`\`\`choice\\n" + winner + "\\n\`\`\`\\n", []);
+  } else if (prompt.includes("INVARIANT editor")) {
+    writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "Inv concise rule.\\n");
+    msgEnd("<notes>inv rule</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (prompt.includes("DOMAIN editor")) {
+    writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "Dom thorough rule.\\n");
+    msgEnd("<notes>dom rule</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (prompt.includes("COMPOSER")) {
+    writeFileSync(join(cwd, "context/harness/APPEND_SYSTEM.md"), "Merged bloated rule.\\n");
+    // Composer cites prior-entry in a kept line, but its merged final1 will hit the budget cap and be discarded!
+    msgEnd("<notes>kept -> prior-entry -> merged</notes>", [{ name: "write", args: { path: "context/harness/APPEND_SYSTEM.md" } }]);
+  } else if (prompt.includes("EXPERIENCE REFLECTOR")) {
+    msgEnd("NO_EXPERIENCE", []);
+  } else {
+    const app = existsSync(join(agent, "APPEND_SYSTEM.md")) ? readFileSync(join(agent, "APPEND_SYSTEM.md"), "utf8") : "";
+    if (app.includes("Merged bloated rule")) {
+      // final1 hits output budget cap -> triggers F10 fallback
+      writeFileSync(join(cwd, "out.txt"), "CAPPED\\n");
+      msgEnd("capped", [{ name: "write", args: { path: "out.txt" } }], { input: 30, output: 50000, totalTokens: 50030, cost: { total: 0 } });
+    } else if (app.includes("Inv concise rule")) {
+      // probe_inv1 has 0 tool errors (would win naive toolErrors sort!) but incomplete deliverable
+      writeFileSync(join(cwd, "out.txt"), "PARTIAL_INV_DELIVERABLE\\n");
+      msgEnd("inv", [{ name: "write", args: { path: "out.txt" } }]);
+    } else if (app.includes("Dom thorough rule")) {
+      // probe_dom1 has 2 tool errors yet produces the complete deliverable!
+      writeFileSync(join(cwd, "out.txt"), "COMPLETE_DOM_DELIVERABLE\\n");
+      toolErr("bash");
+      toolErr("bash");
+      msgEnd("dom", [{ name: "write", args: { path: "out.txt" } }]);
+    } else {
+      writeFileSync(join(cwd, "out.txt"), "BASE_DELIVERABLE\\n");
+      msgEnd("base", [{ name: "write", args: { path: "out.txt" } }]);
+    }
+  }
+}
+if (!isRpc) handle(process.argv[process.argv.length - 1] ?? "");
+else {
+  let buf = "";
+  process.stdin.on("data", (c) => {
+    buf += c.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const l = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!l) continue;
+      const cmd = JSON.parse(l);
+      if (cmd.type === "prompt") {
+        out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        handle(String(cmd.message ?? ""));
+        out({ type: "agent_settled" });
+      }
+    }
+  });
+}
+`,
+	);
+
+	const limiter = new Limiter(() => 4);
+	await limiter.start();
+	try {
+		const job = new Job("c2-f10-blind", {
+			paths: { agentDir, state: stateDir, work: workDir },
+			config: { ...DEFAULTS, worker: "fake/m", improver: "fake/m", sandbox: false, workerMaxOutputTokens: 1000, piCommand: [process.execPath, fakePi] },
+			worker: "fake/m",
+			improver: "fake/m",
+			limiter,
+			routes: [],
+			owned: {},
+			log: () => {},
+			signal: new AbortController().signal,
+		});
+		await job.init();
+		const solved = await job.solveTask(
+			{
+				id: "t-c2-f10",
+				kind: "folder",
+				fingerprint: () => "t-c2-f10",
+				title: "f10 blind test",
+				prompt: "Write COMPLETE_DOM_DELIVERABLE to out.txt",
+				hiddenMarkers: [],
+				hiddenPaths: [],
+				prepareWorkspace: async (ws) => {
+					mkdirSync(ws, { recursive: true });
+					return ws;
+				},
+				sourceForEditors: async (dst) => {
+					mkdirSync(dst, { recursive: true });
+				},
+				deliverable: async (ws) => (existsSync(join(ws, "out.txt")) ? readFileSync(join(ws, "out.txt"), "utf8") : ""),
+				names: async () => [],
+			},
+			{ write: false },
+		);
+		assert.equal(solved.finalLabel, "probe_dom1", "F10 with multiple clean probes must use blind selector (picking complete deliverable over fewer-error partial probe)");
+		assert.ok(solved.summary.notes.select_k1, "blind selector must run on F10 fallback with multiple clean probes");
+		const priorUse = solved.summary.used.find((u) => u.entry === "prior-entry");
+		assert.ok(!priorUse || !priorUse.kept, "discarded compose1 citation must NOT mark prior-entry as kept");
+	} finally {
+		await limiter.stop();
+		rmrf(root);
+	}
+});

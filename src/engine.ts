@@ -1366,54 +1366,74 @@ export class Job {
 		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
 		let finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : opts.adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
 
+		const k1SelectMode = this.d.config.finalSelectAtK1 ?? "novel";
+		let f10Pool: Array<{ harness: Tree; runLabel: string; notes: string; isBase: boolean }> | null = null;
+
 		if (finalLabel === `${arm}final1`) {
 			st("check", "running the merged fix once, to see it work as a whole");
 			const finMeta = await this.execute(task, adopted, finalLabel, { keepWorkspace });
 			// F10 mechanical safeguard (zero grader access): if the newly merged final run crashed,
-			// was unusable, or hit a turn/output budget cap while a clean non-capped probe (or ref)
-			// already exists, fall back to the cleanest non-capped verified run.
+			// was unusable, or hit a turn/output budget cap while clean non-capped probe(s) (or ref)
+			// already exist, fall back cleanly — using the harness-blind selector whenever multiple
+			// distinct clean probes compete (Harness² §2.2.2) instead of a toolErrors heuristic alone.
 			if (!isUsableRun(finMeta) || finMeta.budgetExceeded) {
 				const cleanProbes = allCands
-					.flatMap((c) => c.probeLabels.map((lab) => ({ lab, tree: c.r.tree, meta: this.readRunMeta(task, lab) })))
+					.flatMap((c) => c.probeLabels.map((lab) => ({ lab, tree: c.r.tree, notes: c.r.notes, meta: this.readRunMeta(task, lab) })))
 					.filter((x) => isUsableRun(x.meta) && !x.meta.budgetExceeded)
 					.sort((a, b) => a.meta.toolErrors - b.meta.toolErrors || (a.meta.turns ?? 999) - (b.meta.turns ?? 999));
+				const uniqueClean: typeof cleanProbes = [];
+				const seenHashes = new Set<string>([treeHash(H)]);
+				for (const p of cleanProbes) {
+					const h = treeHash(p.tree);
+					if (seenHashes.has(h)) continue;
+					seenHashes.add(h);
+					uniqueClean.push(p);
+				}
 				const refMeta0 = this.readRunMeta(task, usableRefLabels[0]);
-				const cleanRef = isUsableRun(refMeta0) && !refMeta0.budgetExceeded ? { lab: usableRefLabels[0], tree: H, meta: refMeta0 } : null;
-				const fallback = cleanProbes[0] ?? cleanRef;
-				if (fallback) {
+				const cleanRef = isUsableRun(refMeta0) && !refMeta0.budgetExceeded ? { lab: usableRefLabels[0], tree: H, notes: "KEEP_BASE -> unmodified base harness selected", meta: refMeta0 } : null;
+				if (k === 1 && k1SelectMode !== "off" && uniqueClean.length >= 2) {
 					this.d.log(
-						`[${task.id}] F10 fallback: ${finalLabel} degraded (${finMeta.budgetExceeded ?? `rc=${finMeta.rc}`}); using clean ${fallback.lab} (${fallback.meta.turns ?? "?"}t, err=${fallback.meta.toolErrors})`,
+						`[${task.id}] F10 fallback: ${finalLabel} degraded (${finMeta.budgetExceeded ?? `rc=${finMeta.rc}`}); comparing ${uniqueClean.length} clean probes + base blindly`,
 					);
-					adopted = fallback.tree;
-					finalLabel = fallback.lab;
+					f10Pool = [
+						{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+						...uniqueClean.map((p) => ({ harness: p.tree, runLabel: p.lab, notes: p.notes, isBase: false })),
+					];
+				} else {
+					const fallback = uniqueClean[0] ?? cleanRef;
+					if (fallback) {
+						this.d.log(
+							`[${task.id}] F10 fallback: ${finalLabel} degraded (${finMeta.budgetExceeded ?? `rc=${finMeta.rc}`}); using clean ${fallback.lab} (${fallback.meta.turns ?? "?"}t, err=${fallback.meta.toolErrors})`,
+						);
+						adopted = fallback.tree;
+						finalLabel = fallback.lab;
+						// Replace discarded compose1 notes so provenance/citedKept reflects only the adopted fallback.
+						composeSummaryNotes = `F10_FALLBACK (${finMeta.budgetExceeded ?? `rc=${finMeta.rc}`}) -> ${fallback.lab}\n\n${fallback.notes}`.trim();
+					}
 				}
 			}
 		}
 
-		const k1SelectMode = this.d.config.finalSelectAtK1 ?? "novel";
 		const ranNovelFinal = finalLabel === `${arm}final1`;
 		const shouldBlindSelectK1 =
-			k === 1 &&
-			!treesEqual(adopted, H) &&
-			finalLabel !== usableRefLabels[0] &&
-			(k1SelectMode === "always" || (k1SelectMode === "novel" && ranNovelFinal));
+			f10Pool !== null ||
+			(k === 1 &&
+				!treesEqual(adopted, H) &&
+				finalLabel !== usableRefLabels[0] &&
+				(k1SelectMode === "always" || (k1SelectMode === "novel" && ranNovelFinal)));
 		if (shouldBlindSelectK1) {
-			st("compose", "anonymized selector verifying deliverable against base (harness-blind)");
-			const selected = await this.runFinalSelector(
-				task,
-				scope,
-				"select_k1",
-				[
-					{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
-					{ harness: adopted, runLabel: finalLabel, notes: composeSummaryNotes, isBase: false },
-				],
-				H,
-				usableRefLabels[0],
-			);
+			const pool = f10Pool ?? [
+				{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+				{ harness: adopted, runLabel: finalLabel, notes: composeSummaryNotes, isBase: false },
+			];
+			st("compose", `anonymized selector choosing among ${pool.length} deliverables (harness-blind)`);
+			const selected = await this.runFinalSelector(task, scope, "select_k1", pool, H, usableRefLabels[0]);
 			notes.select_k1 = selected.notes;
 			adopted = selected.tree;
 			finalLabel = selected.probe;
-			composeSummaryNotes = `${composeSummaryNotes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim();
+			composeSummaryNotes = f10Pool
+				? `F10_FALLBACK -> blind selection\n\n### Final Selection (k=1)\n${selected.notes}`.trim()
+				: `${composeSummaryNotes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim();
 		}
 		writeJson(join(this.dir, scope, "adopted.json"), adopted);
 		return { adopted, finalLabel, composeSummaryNotes };
