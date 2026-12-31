@@ -1608,25 +1608,34 @@ export class Job {
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			mkdirp(od);
 			this.d.log(`[${task.id}] reflector: working`);
-			const r = await runPi({
-				agentDir: join(wd, "agent"),
-				...(sandboxed ? { sandbox: { writable: [wd, auth], hidden: this.sandboxHidden(task.hiddenPaths), roBind: this.d.roBindPaths, network: true } } : {}),
-				cwd: ws,
-				prompt: prompt("reflect"),
-				model: this.d.improver,
-				thinking: editorThinking,
-				eventsPath: join(od, "events.jsonl"),
-				timeoutSec: this.d.config.editorTimeoutSec,
-				maxTurns: this.reflectTurnCap(used.length),
-				maxTotalTokens: this.reflectTokenCap(used.length),
-				flags: EDITOR_FLAGS,
-				loopGuard: this.d.config.editorLoopGuard !== false,
-				signal: this.d.signal,
-				command: this.d.config.piCommand,
-			});
+			const runReflectPi = (evName: string) =>
+				runPi({
+					agentDir: join(wd, "agent"),
+					...(sandboxed ? { sandbox: { writable: [wd, auth], hidden: this.sandboxHidden(task.hiddenPaths), roBind: this.d.roBindPaths, network: true } } : {}),
+					cwd: ws,
+					prompt: prompt("reflect"),
+					model: this.d.improver,
+					thinking: editorThinking,
+					eventsPath: join(od, evName),
+					timeoutSec: this.d.config.editorTimeoutSec,
+					maxTurns: this.reflectTurnCap(used.length),
+					maxTotalTokens: this.reflectTokenCap(used.length),
+					flags: EDITOR_FLAGS,
+					loopGuard: this.d.config.editorLoopGuard !== false,
+					signal: this.d.signal,
+					command: this.d.config.piCommand,
+				});
+			let r = await runReflectPi("events.jsonl");
 			const f = join(ws, "EXPERIENCE.md");
-			const experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
-			const edits = parseReflectEdits(r.final);
+			let experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
+			let edits = parseReflectEdits(r.final);
+			if (experience === null && edits.length === 0 && /<tool_call>|<function=/i.test(r.final)) {
+				this.d.log(`[${task.id}] reflector emitted raw <tool_call> text; retrying once`);
+				const r2 = await runReflectPi("events_retry.jsonl");
+				r = { ...r2, cost: r.cost + r2.cost, totalTokens: r.totalTokens + r2.totalTokens };
+				experience = existsSync(f) && readFileSync(f, "utf8").trim() ? readFileSync(f, "utf8") : null;
+				edits = parseReflectEdits(r.final);
+			}
 			const revisions: Record<string, string> = {};
 			for (const u of used) {
 				const p = join(ws, "context", "library_used", u.entry, "EXPERIENCE.md");

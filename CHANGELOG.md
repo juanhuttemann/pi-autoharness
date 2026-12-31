@@ -4,6 +4,11 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.4.7] - 2026-12-30
+
+### Fixed
+- **Retry reflector on raw `<tool_call>` text leak (`src/engine.ts`):** When a local model emits `<tool_call>` / `<function=` XML as plain assistant text instead of a structured tool call and leaves `EXPERIENCE.md` and `<edits>` empty, `reflect()` now retries once automatically.
+
 ## [0.4.6] - 2026-12-30
 
 ### Fixed
