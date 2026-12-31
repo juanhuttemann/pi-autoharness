@@ -24,10 +24,8 @@ Use this continuous, **fully unattended** loop whenever testing or improving `pi
    - Check `tasks/<id>/train/final_label.json` (`finalLabel` vs `refLabel`), `tasks/<id>/train/adopted.json`, `tasks/<id>/runs/*/meta.json` (`rc`, `secs`, `toolErrors`, `zeroSettle`, `budgetExceeded`), and `tasks/<id>/edits/reflect/result.json` + `events.jsonl`.
 5. **Verify or diagnose & fix:**
    - **If a candidate was produced (`finalLabel !== refLabel` or `adopted.json` has edits):**
-     Test by **reusing the exact Step 2 prompt** **with** the generated candidate in a fresh workspace and isolated `--agent-dir` (base config + `adopted.json` overlay), and optionally run a **held-out variant prompt** in the same domain to check generalization. Confirm:
-     1. The candidate fires as intended (e.g., skill read early, guardrail followed).
-     2. All tests/checks pass with no steering needed.
-     3. It improves over the baseline (fewer turns/events, fewer tool errors, or bugs avoided).
+     1. **Same-task check:** Re-run the **exact Step 2 prompt** **with** the generated candidate in a fresh workspace and isolated `--agent-dir` (base config + `adopted.json` overlay). Confirm the candidate fires, all checks pass without steering, and it improves over baseline.
+     2. **Unseen-task variance check (Harness² generalization):** Generate a **new, unseen prompt** (either a structurally different variant in the same domain or a fresh unseen task with the accumulated Experience Library mounted) and run `pi` on it to verify the learned harness transfers to unseen tasks without regressing or over-triggering.
    - **If no candidate was produced (`KEEP_BASE` / `experience: null`):**
      Diagnose the root cause from the artifacts:
      - False unusable run (`rc: null`, `zeroSettle`, `timeout`, `budgetExceeded`)?
@@ -35,8 +33,9 @@ Use this continuous, **fully unattended** loop whenever testing or improving `pi
      - Multi-turn user steering rescued `ref1` before blind deliverable selection?
      - `propose` / `compose` / validator rejected a valid edit?
      Fix the root cause in `src/` or `prompts/`, run the test suite (`npm run typecheck && npm test` or `node --test "test/*.test.ts"`), and re-run from Step 3 (or Step 2).
-6. **Repeat (infinite unattended loop).**
-   - Generate a fresh random prompt in a different domain/shape (or a multi-turn steered session) and repeat Steps 1–5 without stopping for developer input.
+6. **Repeat autonomously (infinite unattended loop — never ask for confirmation).**
+   - **Never pause to ask the developer** whether to fix a bug, re-run, or continue: when you hit a wall, diagnose and fix it immediately, verify with tests, and restart the cycle.
+   - Generate a fresh random prompt in a different domain/shape (or a multi-turn steered session, or a harder concurrency/state-machine task) and repeat Steps 1–5 continuously.
 
 ## 2. Offline Benchmark / Autoresearch Studies
 
