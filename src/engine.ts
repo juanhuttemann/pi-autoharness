@@ -713,13 +713,14 @@ export class Job {
 			const sandboxed = await this.resolveSandbox();
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			const useLoopGuard = opts?.loopGuard ?? this.d.config.editorLoopGuard !== false;
+			const turnCap = opts?.maxTurns ?? this.editorTurnCap();
 			const loopGuardCfg = useLoopGuard
 				? opts?.blindSelector
 					? {}
 					: {
 							allowedWritePrefix: "context/harness/",
 							commitNudge: {
-								afterCalls: 8,
+								afterCalls: Math.max(11, turnCap - 4),
 								afterMs: Math.max(45_000, Math.round(this.d.config.editorTimeoutSec * 250)),
 							},
 						}
@@ -735,7 +736,6 @@ export class Job {
 					)
 				: rawBase;
 			const text = basePrompt + instructions.replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax));
-			const turnCap = opts?.maxTurns ?? this.editorTurnCap();
 			const wrapUpSteer = opts?.blindSelector
 				? "You are nearly out of turns or token budget. Stop reading more files and output your final decision now, ending with a fenced ```choice block naming the winning candidate ID."
 				: "You are nearly out of turns or token budget. Finish writing your edits to context/harness/ and reply with your <notes>...</notes> block now.";

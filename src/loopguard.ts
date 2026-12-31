@@ -220,7 +220,8 @@ export class LoopGuard {
 				reason: `no harness write after ${this.totalCalls} tool calls`,
 				message:
 					`You have spent ${this.totalCalls} tool calls exploring without writing anything to context/harness/. ` +
-					`Commit now: write your first minimal version into context/harness/ immediately, or reply with <notes>KEEP_BASE -> why</notes>.`,
+					`Finish inspecting and act on your next turn: if the rollouts or deliverables show any real failure, skipped verification command, or error loop, write your minimal fix into context/harness/ now; ` +
+					`only reply <notes>KEEP_BASE -> why</notes> if the reference run actually ran its checks and verified cleanly with no gaps.`,
 			};
 		}
 		return this.checkTime();
