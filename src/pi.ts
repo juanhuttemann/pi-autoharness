@@ -54,9 +54,9 @@ export interface PiRun {
 	loopGuard?: boolean | LoopGuardOpts;
 	/** Optional live cap on assistant turns (enforced over RPC). */
 	maxTurns?: number;
-	/** Optional soft steer message injected 2 turns before `maxTurns` so sessions wrap up instead of aborting mid-read. */
+	/** Optional soft steer message injected before `maxTurns` or `maxTotalTokens` exhaustion so sessions wrap up instead of aborting mid-read. */
 	wrapUpSteer?: string;
-	/** Optional final-turn steer injected 1 turn before `maxTurns` instructing the model not to call tools and emit its final text. */
+	/** Optional final-turn steer injected 1 turn before `maxTurns` or `maxTotalTokens` exhaustion instructing the model not to call tools and emit its final text. */
 	finalTurnSteer?: string;
 	/** Optional live cap on cumulative assistant output tokens (enforced over RPC). */
 	maxOutputTokens?: number;
@@ -309,24 +309,36 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 				if (!budgetExceeded) {
 					const hasToolCalls = Array.isArray(ev.message.content) && ev.message.content.some((b) => b.type === "toolCall");
 					const wantsMoreTurns = hasToolCalls || ev.message.stopReason === "toolUse" || turnIdx < turns.length;
+					const prevTotalTokens = liveTotalTokens - totTok;
 					if (r.maxTurns && (liveTurns > r.maxTurns || (liveTurns >= r.maxTurns && wantsMoreTurns))) {
 						budgetExceeded = `maxTurns (${liveTurns}/${r.maxTurns})`;
 					} else if (r.maxOutputTokens && liveOutTokens >= r.maxOutputTokens) {
 						budgetExceeded = `maxOutputTokens (${liveOutTokens}/${r.maxOutputTokens})`;
-					} else if (r.maxTotalTokens && liveTotalTokens >= r.maxTotalTokens) {
+					} else if (r.maxTotalTokens && liveTotalTokens >= r.maxTotalTokens && (wantsMoreTurns || prevTotalTokens >= r.maxTotalTokens)) {
 						budgetExceeded = `maxTotalTokens (${liveTotalTokens}/${r.maxTotalTokens})`;
 					}
 					if (budgetExceeded) {
 						send({ id: `abort-${++reqSeq}`, type: "abort" });
 						turnIdx = turns.length;
-					} else if (r.finalTurnSteer && r.maxTurns && r.maxTurns >= 3 && !finalSteerSent && liveTurns === r.maxTurns - 1 && wantsMoreTurns) {
-						finalSteerSent = true;
-						interventions.push(`steer: final-turn at turn ${liveTurns}/${r.maxTurns}`);
-						send({ id: `steer-${++reqSeq}`, type: "steer", message: r.finalTurnSteer });
-					} else if (r.wrapUpSteer && r.maxTurns && r.maxTurns >= 4 && !wrapUpSent && liveTurns === r.maxTurns - 2 && wantsMoreTurns) {
-						wrapUpSent = true;
-						interventions.push(`steer: wrap-up at turn ${liveTurns}/${r.maxTurns}`);
-						send({ id: `steer-${++reqSeq}`, type: "steer", message: r.wrapUpSteer });
+					} else if (wantsMoreTurns) {
+						const remTok = r.maxTotalTokens ? r.maxTotalTokens - liveTotalTokens : Infinity;
+						const turnFinal = Boolean(r.maxTurns && r.maxTurns >= 3 && liveTurns === r.maxTurns - 1);
+						const turnWrap = Boolean(r.maxTurns && r.maxTurns >= 4 && liveTurns === r.maxTurns - 2);
+						// Token-budget-aware steering: each next turn replays at least `totTok` context,
+						// so warn with ~2–3 turns of token headroom and force a plain-text reply at <= 1.5 turns.
+						const tokFinal = Boolean(r.maxTotalTokens && totTok > 0 && (remTok <= totTok * 1.5 || liveTotalTokens >= r.maxTotalTokens * 0.9));
+						const tokWrap = Boolean(r.maxTotalTokens && totTok > 0 && (remTok <= totTok * 3 || liveTotalTokens >= r.maxTotalTokens * 0.75));
+						if (r.finalTurnSteer && !finalSteerSent && (turnFinal || tokFinal)) {
+							finalSteerSent = true;
+							const reason = turnFinal ? `turn ${liveTurns}/${r.maxTurns}` : `tokens ${liveTotalTokens}/${r.maxTotalTokens}`;
+							interventions.push(`steer: final-turn at ${reason}`);
+							send({ id: `steer-${++reqSeq}`, type: "steer", message: r.finalTurnSteer });
+						} else if (r.wrapUpSteer && !wrapUpSent && (turnWrap || tokWrap)) {
+							wrapUpSent = true;
+							const reason = turnWrap ? `turn ${liveTurns}/${r.maxTurns}` : `tokens ${liveTotalTokens}/${r.maxTotalTokens}`;
+							interventions.push(`steer: wrap-up at ${reason}`);
+							send({ id: `steer-${++reqSeq}`, type: "steer", message: r.wrapUpSteer });
+						}
 					}
 				}
 			}

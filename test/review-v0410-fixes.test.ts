@@ -1196,3 +1196,111 @@ else {
 		rmrf(root);
 	}
 });
+
+test("runPi token-budget steering triggers wrapUpSteer and finalTurnSteer before maxTotalTokens abort", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-toksteer-"));
+	try {
+		const steeredPath = join(root, "steered.txt");
+		const fakeTok = join(root, "fake-tok.mjs");
+		// Use 200k per turn with maxTotalTokens=1_000_000 so wrapUp fires at cum=400k (rem=600k <= 3*200k)
+		// and finalTurn fires at cum=800k (rem=200k <= 1.5*200k).
+		writeFileSync(
+			fakeTok,
+			`import { appendFileSync } from "node:fs";
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+let steerCount = 0;
+process.stdin.on("data", (c) => {
+  buf += c.toString("utf8");
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const l = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!l) continue;
+    const cmd = JSON.parse(l);
+    if (cmd.type === "steer") {
+      steerCount++;
+      appendFileSync(${JSON.stringify(steeredPath)}, String(cmd.message) + "\\n");
+      out({ id: cmd.id, type: "response", command: "steer", success: true });
+      if (steerCount === 1) {
+        // Turn 3: cum=750k/1000k (rem=250k <= 1.5*350k) -> triggers finalTurnSteer
+        out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 349000, output: 1000, totalTokens: 350000 }, content: [{ type: "toolCall", name: "write", arguments: { path: "EXPERIENCE.md" } }] } });
+      } else {
+        // Turn 4: clean final text reply pushing cum to 1100k -> completes cleanly without abort
+        out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 349000, output: 1000, totalTokens: 350000 }, content: [{ type: "text", text: "FINAL_EDITS" }] } });
+        out({ type: "agent_settled" });
+      }
+    } else if (cmd.type === "abort") {
+      out({ id: cmd.id, type: "response", command: "abort", success: true });
+    } else if (cmd.type === "prompt") {
+      out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      // T1: 200k (rem 800k > 600k), T2: 200k (cum 400k, rem 600k <= 600k -> wrapUpSteer!)
+      out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 199000, output: 1000, totalTokens: 200000 }, content: [{ type: "toolCall", name: "read", arguments: { path: "a" } }] } });
+      out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 199000, output: 1000, totalTokens: 200000 }, content: [{ type: "toolCall", name: "read", arguments: { path: "b" } }] } });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+		);
+		const res = await runPi({
+			agentDir: root,
+			cwd: root,
+			prompt: "test token steer",
+			model: "fake/m",
+			eventsPath: join(root, "tok.jsonl"),
+			timeoutSec: 15,
+			maxTurns: 30,
+			maxTotalTokens: 1_000_000,
+			wrapUpSteer: "TOK_WRAP",
+			finalTurnSteer: "TOK_FINAL",
+			command: [process.execPath, fakeTok],
+		});
+		assert.equal(res.final, "FINAL_EDITS");
+		assert.equal(res.budgetExceeded, undefined, "clean plain-text completion after finalTurnSteer should not be flagged budgetExceeded");
+		assert.equal(readFileSync(steeredPath, "utf8").trim(), "TOK_WRAP\nTOK_FINAL");
+		assert.ok(res.loopInterventions?.some((x) => x.includes("wrap-up at tokens 400000/1000000")));
+		assert.ok(res.loopInterventions?.some((x) => x.includes("final-turn at tokens")));
+
+		// If the model ignores steering and keeps calling tools past maxTotalTokens, it MUST still hard-abort.
+		const fakeRunaway = join(root, "fake-runaway.mjs");
+		writeFileSync(
+			fakeRunaway,
+			`const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+process.stdin.on("data", (c) => {
+  buf += c.toString("utf8");
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const l = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!l) continue;
+    const cmd = JSON.parse(l);
+    if (cmd.type === "prompt") {
+      out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 600000, output: 1000, totalTokens: 601000 }, content: [{ type: "toolCall", name: "read", arguments: { path: "a" } }] } });
+      out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 600000, output: 1000, totalTokens: 601000 }, content: [{ type: "toolCall", name: "read", arguments: { path: "b" } }] } });
+    } else if (cmd.type === "abort") {
+      out({ id: cmd.id, type: "response", command: "abort", success: true });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+		);
+		const run2 = await runPi({
+			agentDir: root,
+			cwd: root,
+			prompt: "test runaway",
+			model: "fake/m",
+			eventsPath: join(root, "runaway.jsonl"),
+			timeoutSec: 15,
+			maxTurns: 30,
+			maxTotalTokens: 1_000_000,
+			command: [process.execPath, fakeRunaway],
+		});
+		assert.match(run2.budgetExceeded ?? "", /^maxTotalTokens \(1202000\/1000000\)$/);
+	} finally {
+		rmrf(root);
+	}
+});
