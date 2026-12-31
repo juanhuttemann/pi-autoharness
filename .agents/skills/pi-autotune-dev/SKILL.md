@@ -9,7 +9,22 @@ description: Repo-local development skill for running disciplined autoresearch s
 
 ## 1. Interactive `/learn` Dogfooding Loop (Infinite Improvement Cycle)
 
-Use this continuous, **fully unattended** loop whenever testing or improving `pi-autotune` — the developer only invokes this skill, and the agent generates/reuses prompts autonomously:
+Use this continuous, **fully unattended** loop whenever testing or improving `pi-autotune` — the developer only invokes this skill (from a plain `pi --no-extensions` session in the repo root, never loading `-e ./src/index.ts` in the outer dev session), confirms the `--worker` and `--improver` models, and the agent generates/reuses prompts autonomously:
+
+### Isolated Runner Recipe (Zero-Ramp-Up Setup)
+
+Keep all scratch workspaces, isolated agent dirs, and caches under `/var/tmp/pi-autotune-dogfood/` (so Linux `bubblewrap` overlayfs works cleanly and live `~/.pi/agent` / `~/.cache/pi-autotune` are never touched):
+
+- **Isolated agent dir:** create `/var/tmp/pi-autotune-dogfood/cN/agent` and copy **only** `~/.pi/agent/auth.json` (and `~/.pi/agent/models.json` if present, plus an optional copy of the accumulated `library/` from the previous cycle into `agent/pi-autotune/library/`). Always pass `PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, and `XDG_CACHE_HOME` pointing inside `/var/tmp/pi-autotune-dogfood/cN/` when spawning inner `pi` processes.
+- **Step 2 (baseline session):** initialize a scratch git repo at `/var/tmp/pi-autotune-dogfood/cN/ws`, call `captureStart(work, sessionId, ws)` from `src/snapshot.ts` **before** the run, then run `pi -p --mode json --no-extensions --session-dir <sessDir> --model <worker> <prompt>` (or pass `-e <repo>/src/index.ts` on a chained cycle to test live `before_agent_start` library injection).
+- **Step 3 (`/learn` via `Job.trainTask`):** run a small `.ts` driver script with `node` (Node 22.18+/24+ strips types natively; or `node --import jiti/register` if needed) that imports:
+  - `DEFAULTS, paths` (`src/config.ts`), `captureStart` (`src/snapshot.ts`), `readSession, learnTask` (`src/tasks.ts`),
+  - `Limiter` (`src/proxy.ts`), `Job` (`src/engine.ts`),
+  - `Library` (`src/library.ts`), `commitLibrary` (`src/install.ts`), `retrieveForPrompt` (`src/retrieve.ts`).
+  Start `const limiter = new Limiter(...)`, `await limiter.start()`, construct `new Job(jobId, { paths: p, config, worker, improver, limiter, routes: [], owned: {}, log, signal })`, run `await job.init()`, `const summary = await job.trainTask(task, {}, { library: stagingLib, write: true, keepWorkspace: true })`, commit via `commitLibrary(p, stagingLib.dir, jobId, { baseDir })`, and `await limiter.stop()`.
+- **Step 5 (verification):** evaluate deliverables offline with your hidden check **strictly outside** `/learn` (never pass graders into `Task.check` during training); for Step 5.2 unseen retrieval checks, call `retrieveForPrompt(liveLib, fullPrompt, wsDir)` on both a matching unseen prompt and an unrelated prompt.
+
+### Loop Steps
 
 1. **Refresh against the paper (mandatory first step).**
    - Check [`research/references/paper-method.md`](../../../research/references/paper-method.md) and Harness² ([arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) before diagnosing behavior.

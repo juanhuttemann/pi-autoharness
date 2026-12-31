@@ -156,16 +156,28 @@ npm run pi:isolated -- --test --clean --no-auth
 
 ### Continuous `/learn` Dogfooding Loop
 
-To continuously harden `pi-autotune` against real models and real tasks (the repo-local workflow in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md), excluded from the published npm package), make sure Linux `bubblewrap` (`bwrap`) and `npm install` are set up and your provider credentials exist in `~/.pi/agent/auth.json`, then **copy-paste this prompt into any coding agent**:
+To continuously harden `pi-autotune` against real models and real tasks using only `pi` and a local git checkout of this repo (the repo-local workflow in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md), excluded from the published npm package):
+
+1. Make sure you have a local git checkout with `npm install` done, Linux `bubblewrap` (`bwrap`) installed, git push auth configured, and provider credentials in `~/.pi/agent/auth.json`.
+2. Start **plain `pi` without extensions** in the repo root (using a strong coding model as the outer engineer, and passing `--no-extensions` so the extension under test never hooks your outer dev session):
+
+```bash
+pi --no-extensions
+```
+
+3. **Copy-paste this prompt:**
 
 ```text
 Follow `.agents/skills/pi-autotune-dev/SKILL.md` (Section 1) and run the continuous,
 fully unattended `/learn` dogfooding loop on this repo.
 
 Setup (before Cycle 1):
-- First ask me which `--worker` and `--improver` models (`provider/model` IDs) I want
-  to use (they can be the same model, or a fast/cheap worker paired with a stronger
-  improver). Once I confirm the models, run the loop unattended without pausing again.
+- Run a quick preflight check (git checkout of pi-autotune, `node_modules` installed,
+  `bwrap --version`, `~/.pi/agent/auth.json` present; report anything missing).
+- Ask me which `--worker` and `--improver` models (`provider/model` IDs) I want to use
+  inside `/learn` (they can be the same model, or a fast/cheap worker paired with a
+  stronger improver). Once I confirm the models, run the loop unattended without pausing
+  again.
 
 Rules:
 - Treat `research/references/paper-method.md` and Harness² (arXiv:2610.14224v1) as the
@@ -173,6 +185,7 @@ Rules:
   harness-blind and per-task Experience Library isolation intact.
 - Never touch live `~/.pi/agent` or `~/.cache/pi-autotune`; isolate `PI_CODING_AGENT_DIR`,
   `PI_AGENT_DIR`, `XDG_CACHE_HOME`, and scratch workspaces under `/var/tmp/pi-autotune-dogfood/`
+  (copying only `auth.json`, and `models.json` if present, into the isolated agent dir)
   so Linux `bubblewrap` overlayfs works cleanly.
 - Rotate domains (greenfield, bug-fix, CLI, concurrency, multi-turn steered sessions,
   chained `/learn` over the accumulated library) using stdlib test runners (`node --test`,
