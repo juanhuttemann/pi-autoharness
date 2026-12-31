@@ -156,16 +156,35 @@ npm run pi:isolated -- --test --clean --no-auth
 
 ### Continuous `/learn` Dogfooding Loop
 
-To continuously harden `pi-autotune` against real models and real tasks (the repo-local workflow in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md), excluded from the published npm package):
+To continuously harden `pi-autotune` against real models and real tasks (the repo-local workflow in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md), excluded from the published npm package), make sure Linux `bubblewrap` (`bwrap`) and `npm install` are set up and provider credentials exist in `~/.pi/agent/auth.json`, then **copy-paste this prompt into any coding agent** (swap the model IDs as needed):
 
-1. **Prerequisites:** Linux with `bubblewrap` (`bwrap`), `npm install`, and provider credentials in `~/.pi/agent/auth.json` (copied into an isolated scratch directory — live `~/.pi/agent` is never modified).
-2. **Start the loop with a coding agent:** Point your agent at [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md) (for example, `/skill:pi-autotune-dev` in Pi, or *"Follow `.agents/skills/pi-autotune-dev/SKILL.md` using worker `openrouter/openai/gpt-oss-120b` and improver `openrouter/openai/gpt-5.4-mini`"*).
-3. **What each unattended cycle does:**
-   - **Check against Harness²:** Verify every diagnosis against [paper-method.md](research/references/paper-method.md) and `arXiv:2610.14224v1` (no grader scores steering `/learn`, harness-blind deliverable selection, per-task Experience Library isolation).
-   - **Run a live baseline session:** Generate a self-contained task with a zero-dependency runner (`node --test`, `go test -race`, or `python3 -m unittest`) and run `pi -e ./src/index.ts` in an isolated scratch workspace (`PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, and `XDG_CACHE_HOME` under `/var/tmp/...` so `bwrap` overlayfs works).
-   - **Run `/learn` in `bubblewrap`:** Replay the session through `Job.trainTask` against an isolated copy of the accumulated Experience Library (rotating domains, single-turn and multi-turn steered sessions, chained `/learn` runs, and same-model vs. split `worker`/`improver` pairs).
-   - **Inspect, diagnose, and fix:** Check `final_label.json`, `adopted.json`, `runs/*/meta.json`, and `edits/reflect/result.json`. Fix any bugs, validator/prompt friction, retrieval misfires, or budget aborts in `src/` or `prompts/` and add unit regression tests.
-   - **Verify generalization & scale difficulty:** Re-test adopted candidates on both the **same task** and a **fresh unseen task** (checking `retrieveForPrompt` on full matching and unrelated prompts). Step difficulty up one notch after passing cycles, or back one notch if a task is out of reach.
-   - **Gate, commit, and continue:** Run `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` (0 failures, 0 skips), commit verified fixes cleanly (honoring `.githooks/commit-msg`), push, and roll into the next cycle.
+```text
+Follow `.agents/skills/pi-autotune-dev/SKILL.md` (Section 1) and run the continuous,
+fully unattended `/learn` dogfooding loop on this repo.
+
+Models:
+- worker: openrouter/openai/gpt-oss-120b
+- improver: openrouter/openai/gpt-5.4-mini
+
+Rules:
+- Treat `research/references/paper-method.md` and Harness² (arXiv:2610.14224v1) as the
+  bible: no grader scores or verdicts may ever steer `/learn`; keep deliverable selection
+  harness-blind and per-task Experience Library isolation intact.
+- Never touch live `~/.pi/agent` or `~/.cache/pi-autotune`; isolate `PI_CODING_AGENT_DIR`,
+  `PI_AGENT_DIR`, `XDG_CACHE_HOME`, and scratch workspaces under `/var/tmp/pi-autotune-dogfood/`
+  so Linux `bubblewrap` overlayfs works cleanly.
+- Rotate domains (greenfield, bug-fix, CLI, concurrency, multi-turn steered sessions,
+  chained `/learn` over the accumulated library) using stdlib test runners (`node --test`,
+  `go test -race`, `python3 -m unittest`). Scale difficulty up one notch after passing
+  cycles (or back a notch if out of reach).
+- Never pause to ask for confirmation: diagnose every bug, validator/prompt friction,
+  retrieval misfire, or budget abort in `src/` or `prompts/`, add regression tests, verify
+  same-task + unseen-task transfer, and evolve `.agents/skills/pi-autotune-dev/SKILL.md`
+  when new operational lessons appear.
+- Proactively commit and push verified fixes to `origin` whenever
+  `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and
+  0 skips (honor `.githooks/commit-msg` with plain commit messages, no AI trailers; never
+  tag releases, publish to npm, or modify frozen files in `research/manifest.json`).
+```
 
 See the [research protocol](research/PROGRAM.md) for offline benchmark evaluation procedures, the [changelog](CHANGELOG.md) for release history, and the [roadmap](ROADMAP.md) for milestone status.
