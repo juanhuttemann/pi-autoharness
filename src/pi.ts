@@ -73,6 +73,9 @@ export interface PiResult extends RunStats {
 	loopInterventions?: string[];
 	/** Set when the run was stopped early by maxTurns, maxOutputTokens, or maxTotalTokens. */
 	budgetExceeded?: string;
+	/** For multi-turn RPC replays, how many user prompts were actually sent vs scheduled. */
+	userPromptsSent?: number;
+	userPromptsTotal?: number;
 }
 
 function buildEnv(agentDir: string, sandboxed = false): NodeJS.ProcessEnv {
@@ -187,6 +190,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	const interventions: string[] = [];
 	let budgetExceeded: string | undefined;
 	let liveTurns = 0;
+	let promptsSent = 0;
 	let liveOutTokens = 0;
 	let liveTotalTokens = 0;
 	let inFlightOutChars = 0;
@@ -248,6 +252,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 				return;
 			}
 			const message = turns[turnIdx++];
+			promptsSent++;
 			send({ id: `turn-${turnIdx}`, type: "prompt", message });
 		};
 
@@ -453,5 +458,6 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 		stderrTail: res.stderr.slice(-2000),
 		...(interventions.length ? { loopInterventions: interventions } : {}),
 		...(budgetExceeded ? { budgetExceeded } : {}),
+		...(allTurns.length > 1 ? { userPromptsSent: promptsSent, userPromptsTotal: turns.length } : {}),
 	};
 }

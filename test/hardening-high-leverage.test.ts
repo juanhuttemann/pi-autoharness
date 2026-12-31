@@ -645,3 +645,76 @@ test("pi: live RPC aborts runaway single-turn thinking_delta streams via maxOutp
 		rmrf(root);
 	}
 });
+
+test("multi-turn replay: surfaces undelivered user prompts in RunStats, digest, and SUMMARY.md", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-multiturn-prompts-"));
+	try {
+		const agentDir = join(root, "agent");
+		const ws = join(root, "ws");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(ws, { recursive: true });
+		const res = await runPi({
+			agentDir,
+			cwd: ws,
+			prompt: "BURN_BUDGET",
+			turns: ["BURN_BUDGET", "Second turn never reached"],
+			model: "mock/worker",
+			eventsPath: join(root, "events.jsonl"),
+			timeoutSec: 20,
+			maxTurns: 3,
+			command: [process.execPath, FAKE_PI],
+		});
+		assert.equal(res.userPromptsSent, 1);
+		assert.equal(res.userPromptsTotal, 2);
+
+		const digest = buildRolloutDigest({
+			label: "ref1",
+			trajectory: res.trajectory,
+			meta: {
+				rc: res.rc,
+				turns: res.turns,
+				toolCalls: res.toolCalls,
+				toolErrors: res.toolErrors,
+				budgetExceeded: res.budgetExceeded,
+				userPromptsSent: res.userPromptsSent,
+				userPromptsTotal: res.userPromptsTotal,
+			},
+		});
+		assert.match(digest.text, /prompts=1\/2 \(later user turns never delivered!\)/);
+
+		const mkMeta = (label: string, sent: number): RunMeta => ({
+			label,
+			task: "t",
+			model: "m/x",
+			rc: 0,
+			secs: 10,
+			queueSecs: 0,
+			requests: 3,
+			cost: 0.001,
+			toolCalls: 3,
+			toolErrors: 0,
+			tools: { bash: 3 },
+			firstInputTokens: 1000,
+			outputTokens: 500,
+			turns: 3,
+			budgetExceeded: "maxTurns (3/3)",
+			userPromptsSent: sent,
+			userPromptsTotal: 2,
+			modelErrors: [],
+			system: { sections: [], addendum: "", skills: [], chars: 0 },
+			skillReads: 0,
+			skillScriptRuns: 0,
+			touched: [],
+			leaks: [],
+			zeroSettle: false,
+			final: "",
+		});
+		const summary = formatPoolSummary(
+			[{ label: "ref1", meta: mkMeta("ref1", 1), diffLines: 10 }],
+			[{ id: "inv1", runs: [{ label: "probe_inv1", meta: mkMeta("probe_inv1", 1), diffLines: 10 }] }],
+		);
+		assert.match(summary, /WARNING: multi-turn session delivered only 1\/2 user prompts before stopping/);
+	} finally {
+		rmrf(root);
+	}
+});

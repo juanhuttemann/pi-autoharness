@@ -44,6 +44,8 @@ export interface RunMeta {
 	totalTokens?: number;
 	turns?: number;
 	budgetExceeded?: string;
+	userPromptsSent?: number;
+	userPromptsTotal?: number;
 	modelErrors: string[];
 	system: PiResult["system"];
 	skillReads: number;
@@ -199,8 +201,17 @@ export function formatPoolSummary(
 				c.addedSkills?.length && c.runs.every((r) => r.meta.skillReads === 0)
 					? `; WARNING: added skill(s) [${c.addedSkills.join(", ")}] had skillReads=0 in all probes (never opened — do not carry forward unchanged)`
 					: "";
+			const undelivered = c.runs.filter(
+				(r) =>
+					r.meta.userPromptsTotal &&
+					r.meta.userPromptsTotal > 1 &&
+					(r.meta.userPromptsSent ?? r.meta.userPromptsTotal) < r.meta.userPromptsTotal,
+			);
+			const promptNote = undelivered.length
+				? `; WARNING: multi-turn session delivered only ${undelivered.map((r) => `${r.meta.userPromptsSent}/${r.meta.userPromptsTotal}`).join(",")} user prompts before stopping (do not blame worker for ignoring undelivered later turns)`
+				: "";
 			lines.push(
-				`- ${c.id}: turns ${fmtDelta(refTurns, cTurns)}, toolCalls ${fmtDelta(refCalls, cCalls)}, toolErrors ${fmtDelta(refErrs, cErrs)}, outputTokens ${fmtDelta(refOut, cOut)}, budgetExceeded ${refBudget}/${refs.length} -> ${cBudget}/${c.runs.length}${unreadNote}`,
+				`- ${c.id}: turns ${fmtDelta(refTurns, cTurns)}, toolCalls ${fmtDelta(refCalls, cCalls)}, toolErrors ${fmtDelta(refErrs, cErrs)}, outputTokens ${fmtDelta(refOut, cOut)}, budgetExceeded ${refBudget}/${refs.length} -> ${cBudget}/${c.runs.length}${unreadNote}${promptNote}`,
 			);
 		}
 	}
@@ -575,6 +586,9 @@ export class Job {
 				totalTokens: r.totalTokens,
 				turns: r.turns,
 				...(r.budgetExceeded ? { budgetExceeded: r.budgetExceeded } : {}),
+				...(r.userPromptsTotal !== undefined
+					? { userPromptsSent: r.userPromptsSent, userPromptsTotal: r.userPromptsTotal }
+					: {}),
 				modelErrors: r.modelErrors,
 				system: r.system,
 				skillReads: r.skillReads,

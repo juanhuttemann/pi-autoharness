@@ -297,6 +297,8 @@ export interface DigestMeta {
 	budgetExceeded?: string;
 	skillReads?: number;
 	model?: string;
+	userPromptsSent?: number;
+	userPromptsTotal?: number;
 }
 
 export interface RolloutDigest {
@@ -421,6 +423,13 @@ export function buildRolloutDigest(opts: {
 		`errors=${m.toolErrors ?? errorSteps.length}`,
 		...(m.outputTokens !== undefined ? [`out=${m.outputTokens}`] : []),
 		...(m.budgetExceeded ? [`budget=${m.budgetExceeded}`] : []),
+		...(m.userPromptsTotal && m.userPromptsTotal > 1
+			? [
+					`prompts=${m.userPromptsSent ?? m.userPromptsTotal}/${m.userPromptsTotal}${
+						(m.userPromptsSent ?? m.userPromptsTotal) < m.userPromptsTotal ? " (later user turns never delivered!)" : ""
+					}`,
+				]
+			: []),
 		...(m.skillReads !== undefined ? [`skillReads=${m.skillReads}`] : []),
 	];
 	const header = `# Digest: ${opts.label} (${headerParts.join(", ")})`;
