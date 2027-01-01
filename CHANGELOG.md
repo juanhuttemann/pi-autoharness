@@ -4,6 +4,20 @@ All notable user-facing changes to `pi-autotune` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.5.0] - 2027-01-01
+
+### Added
+- **Scoped library extension dispatch (`src/libext.ts`, `src/retrieve.ts`, `src/index.ts`):** When `enableExtensions: true` is configured, matched Experience Library `extensions/*.ts` files now load and dispatch per prompt (with a Pi `jiti` loader fallback for package imports) while unrelated prompts remain untouched.
+- **Evidence-filtered live retrieval (`src/retrieve.ts`):** Live retrieval now filters out components marked unsupported by reflection, surfaces verified lessons alongside matched skill paths, and mirrors retrieved skills and lessons into `forceSystemPrompt` when sibling Pi extensions override the system prompt.
+- **Auto-trigger repair & reflector ID resolution (`src/surface.ts`, `src/engine.ts`):** Automatically appends missing skill trigger lines from frontmatter descriptions before validator rejection, writes `context/record/adoption.json` so reflectors can resolve anonymous selector IDs, logs parallel `k > 1` composition diversity (`treeDiversity`), and enforces structured grader-verdict leak tripwires on context trees and `EXPERIENCE.md`.
+- **Full-fidelity selection rendering & rollout observation floor (`src/render.ts`, `src/events.ts`):** Raised editor observation truncation from `2,000` to `12,000` chars (`24,000` on parse) with explicit render-truncation markers, raised selection diff rendering to `250,000` chars with a navigation header and final-response fallback for non-diff tasks, and added clean-probe rescue to `k = 1` blind selection.
+- **Dated external benchmark results (`docs/BENCHMARKS.md`):** Added reproducible Terminal-Bench 2.0 via Harbor benchmark reports covering gains, losses, and caveats.
+
+### Fixed
+- **Friendly `/learn` message on empty sessions (`src/index.ts`):** Running `/learn` in a brand-new session before its `.jsonl` file is flushed now shows `"Nothing to learn yet: give pi a task first, then /learn."` instead of a raw `ENOENT` error.
+- **Windows drive-path false positive in validator (`src/surface.ts`):** Escaped string sequences such as `print("passed:\n")` are no longer misclassified as Windows `d:\...` absolute paths.
+- **Linux `bubblewrap` compatibility & sandbox hardening (`src/sandbox.ts`, `src/engine.ts`):** Added workspace bind-mounts, `bwrap 0.9` overlay fallback, dangling-symlink handling, original repo-root masking, live in-flight output/total token enforcement, read-only blind selector tools, and exclusion of `.check.json` canary fixtures from reflector edit attribution.
+
 ## [0.4.10] - 2026-12-30
 
 ### Fixed
