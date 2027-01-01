@@ -6,3 +6,6 @@ __pycache__/
 .pytest_cache/
 review/logs/
 review/tmp/
+scripts/demo/raw.mp4
+scripts/demo/run*/
+scripts/demo/vframes/
