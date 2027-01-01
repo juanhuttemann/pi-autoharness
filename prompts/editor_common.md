@@ -70,6 +70,8 @@ The library is how this improvement process learns across tasks. Use it, but cri
   - `GUARDRAILS.md`: hard operational invariants, deliverable-shape/safety boundaries;
   - `TOOL_GUIDANCE.md`: tool-specific usage constraints, flag rules, and recovery bounds;
   - `MEMORY.md`: durable domain facts persisted across tasks (never single-workspace facts).
+  Before finishing, check `wc -c context/harness/*.md` so the sum of always-on files stays
+  strictly under {alwaysOnMax} chars (avoiding a try-2 cap rejection).
 - `skills/<name>/SKILL.md`: pi lists only the skill's `name` and `description` in the system
   prompt. The agent reads the full file with its `read` tool when it decides the skill fits.
   `<name>` MUST be lowercase kebab-case (`[a-z0-9-]+`, hyphens not underscores).

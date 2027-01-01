@@ -225,6 +225,8 @@ export const REUSE_MIN = 0.2;
 export const SCOPES = ["inv", "dom"] as const;
 /** Per-editor turn and token bounds so a single editor session cannot exhaust the whole replicate budget. */
 export const EDITOR_MAX_TURNS = 15;
+/** Mechanism editors also inspect Pi extension docs/examples and write both .ts and .check.json. */
+export const MECH_EDITOR_MAX_TURNS = 24;
 export const REFLECT_MAX_TURNS = 30;
 export const EDITOR_MAX_TOKENS = 1_000_000;
 export const REFLECT_MAX_TOKENS = 2_000_000;
@@ -929,14 +931,19 @@ export class Job {
 				attempts.push(errs);
 			}
 			let fellBack = false;
-			// Running out of time or hitting the repeat-call abort is not a decision to change nothing.
+			// Running out of time, hitting the repeat-call abort, or exhausting the editor's turn/token
+			// budget before writing anything is NOT an intentional KEEP_BASE decision.
 			const loopAborted = loopInterventions.some((x) => x.startsWith("abort:"));
-			if (!errs.length && (r.rc === "timeout" || loopAborted)) {
+			const budgetAborted = Boolean(r.budgetExceeded && treesEqual(tree, start) && !opts?.blindSelector);
+			if (!errs.length && (r.rc === "timeout" || loopAborted || budgetAborted)) {
 				const whyStop = loopAborted
 					? `LOOP_ABORTED (${loopInterventions.join("; ")})`
-					: `TIMED OUT after ${this.d.config.editorTimeoutSec}s`;
+					: r.rc === "timeout"
+						? `TIMED OUT after ${this.d.config.editorTimeoutSec}s`
+						: `BUDGET_EXHAUSTED (${r.budgetExceeded})`;
 				this.d.log(`editor ${label}: ${whyStop}`);
 				notes = `${whyStop}; ${treesEqual(tree, start) ? "nothing was written, which is not evidence that nothing is needed" : "this is the last state it wrote"}\n\n${notesOf(notes)}`;
+				if (budgetAborted) fellBack = true;
 			}
 			if (errs.length) {
 				this.d.log(`editor ${label}: rejected ${attempts.length} times; keeping its starting harness`);
@@ -952,7 +959,7 @@ export class Job {
 			this.editorCost += cost;
 			this.editorTokens += tokens;
 			rmrf(wd);
-			this.ledger({ stage: "edit", scope: scopeDir, label, cost, totalTokens: tokens, rejected: attempts.map((a) => a.length), fellBack, rc: r.rc, ...(loopInterventions.length ? { loopInterventions } : {}) });
+			this.ledger({ stage: "edit", scope: scopeDir, label, cost, totalTokens: tokens, rejected: attempts.map((a) => a.length), fellBack, rc: r.rc, ...(r.budgetExceeded ? { budgetExceeded: r.budgetExceeded } : {}), ...(loopInterventions.length ? { loopInterventions } : {}) });
 			this.d.log(`editor ${label}: done ($${cost.toFixed(4)})`);
 			return res;
 		});
@@ -1387,7 +1394,7 @@ export class Job {
 						hiddenPaths: task.hiddenPaths,
 						allowWorkspaceFacts: taskScoped,
 						commonPrompt: editorPromptMode,
-						...(s === "mech" ? { rollout: primaryRollout } : {}),
+						...(s === "mech" ? { rollout: primaryRollout, maxTurns: Math.max(this.editorTurnCap(), MECH_EDITOR_MAX_TURNS) } : {}),
 					},
 				);
 			}),

@@ -8,10 +8,12 @@ import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, paths } from "../src/config.ts";
 import {
 	BudgetExhaustedError,
+	EDITOR_MAX_TURNS,
 	formatPoolSummary,
 	isBehavioralTimeout,
 	isUsableRun,
 	Job,
+	MECH_EDITOR_MAX_TURNS,
 	type RunMeta,
 	SELECTOR_FLAGS,
 	shouldRetryRun,
@@ -714,6 +716,55 @@ test("multi-turn replay: surfaces undelivered user prompts in RunStats, digest, 
 			[{ id: "inv1", runs: [{ label: "probe_inv1", meta: mkMeta("probe_inv1", 1), diffLines: 10 }] }],
 		);
 		assert.match(summary, /WARNING: multi-turn session delivered only 1\/2 user prompts before stopping/);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("engine: mech editor gets expanded turn cap and budget-exhausted zero-write editors record fellBack", async () => {
+	assert.ok(MECH_EDITOR_MAX_TURNS > EDITOR_MAX_TURNS, `expected MECH_EDITOR_MAX_TURNS (${MECH_EDITOR_MAX_TURNS}) > EDITOR_MAX_TURNS (${EDITOR_MAX_TURNS})`);
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-mech-budget-"));
+	try {
+		const agentDir = join(root, "agent");
+		const workDir = join(root, "work");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		const p = paths(agentDir);
+		p.work = workDir;
+		const limiter = new Limiter(() => 2);
+		await limiter.start();
+		try {
+			const job = new Job("job-budget-ed", {
+				paths: p,
+				config: {
+					...DEFAULTS,
+					worker: "mock/worker",
+					improver: "mock/improver",
+					piCommand: [process.execPath, FAKE_PI],
+					sandbox: false,
+					allowUnsandboxed: true,
+					editorMaxTurns: 2,
+					editorLoopGuard: false,
+				},
+				worker: "mock/worker",
+				improver: "mock/improver",
+				limiter,
+				routes: [],
+				owned: {},
+				log: () => {},
+				signal: new AbortController().signal,
+			});
+			await job.init();
+			// Invoke internal editor with BURN_BUDGET prompt so fake-pi burns 2 turns with 0 writes.
+			const res = await (job as unknown as {
+				editor: (...args: unknown[]) => Promise<{ fellBack: boolean; notes: string; tree: Record<string, string> }>;
+			}).editor("t", "mech1", "BURN_BUDGET", async () => {}, {}, [], undefined, { commonPrompt: "none" });
+			assert.equal(res.fellBack, true, "budget-exhausted zero-write editor must set fellBack=true");
+			assert.match(res.notes, /^BUDGET_EXHAUSTED \(maxTurns/);
+			job.dispose();
+		} finally {
+			await limiter.stop();
+		}
 	} finally {
 		rmrf(root);
 	}
