@@ -1654,8 +1654,20 @@ export class Job {
 		const provAdopted = lib && !treesEqual(adopted, H) ? provenance(adopted, H, lib, entries) : {};
 		const provCands = allCands.map((c) => (lib ? provenance(c.r.tree, H, lib, entries) : {}));
 		const cited = lib ? lib.cited([...allEdits.map((r) => r.notes), composeSummaryNotes].join("\n")) : [];
-		const keptLines = composeSummaryNotes.split("\n").filter((l) => /^[\s>*`-]*(kept|revised|select)\b/i.test(l)).join("\n");
-		const citedKept = lib ? lib.cited(keptLines) : [];
+		const keptLines = composeSummaryNotes
+			.split("\n")
+			.filter((l) => /^[\s>*`-]*(kept|revised|select|reused)\b/i.test(l) && !/\b(dropped|not kept|not reused)\b/i.test(l))
+			.join("\n");
+		// Also credit entries explicitly cited by a candidate whose tree was adopted wholesale
+		// (e.g., when a prose lesson is promoted into an extension or skill, so line containment < REUSE_MIN).
+		const adoptedCandNotes =
+			!treesEqual(adopted, H)
+				? allCands
+						.filter((c) => treesEqual(c.r.tree, adopted))
+						.map((c) => c.r.notes)
+						.join("\n")
+				: "";
+		const citedKept = lib ? lib.cited(`${keptLines}\n${adoptedCandNotes}`) : [];
 		const used: UsedEntry[] = entries
 			.map((e) => {
 				const containment = Math.max(0, ...provCands.map((pc) => pc[e] ?? 0));

@@ -769,3 +769,81 @@ test("engine: mech editor gets expanded turn cap and budget-exhausted zero-write
 		rmrf(root);
 	}
 });
+
+test("engine: provenance marks reused library entry kept=true when promoted across component forms", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-crossform-prov-"));
+	try {
+		const agentDir = join(root, "agent");
+		const workDir = join(root, "work");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		const p = paths(agentDir);
+		p.work = workDir;
+		const lib = new Library(join(root, "lib"));
+		lib.add(
+			"prev-entry",
+			{ "GUARDRAILS.md": "Add tests/__init__.py when bare unittest finds 0 tests.\n" },
+			"# Experience: python-cli-tools\n\n## Domain\npython-cli-tools\n\n## Situation\nSubdir tests.\n\n## Lessons\n- Add __init__.py.\n",
+			[],
+			"job-prev",
+			"prev-entry",
+		);
+		const limiter = new Limiter(() => 2);
+		await limiter.start();
+		try {
+			const job = new Job("job-prov", {
+				paths: p,
+				config: {
+					...DEFAULTS,
+					worker: "mock/worker",
+					improver: "mock/improver",
+					piCommand: [process.execPath, FAKE_PI],
+					sandbox: false,
+					allowUnsandboxed: true,
+				},
+				worker: "mock/worker",
+				improver: "mock/improver",
+				limiter,
+				routes: [],
+				owned: {},
+				log: () => {},
+				signal: new AbortController().signal,
+			});
+			await job.init();
+			const adopted = {
+				"extensions/guard.ts": "export default function() {}\n",
+				"extensions/guard.check.json": '{"cases":[]}\n',
+			};
+			// Invoke recordAndReflect directly with write=false so no model calls occur.
+			const task = { id: "new-task", kind: "session", title: "t", prompt: "p", hiddenMarkers: [] };
+			const summary = await (job as unknown as {
+				recordAndReflect: (t: unknown, opts: Record<string, unknown>) => Promise<{ used: Array<{ entry: string; cited: boolean; kept: boolean }> }>;
+			}).recordAndReflect(task, {
+				H: {},
+				scope: "tasks/new-task/train",
+				base: { task: "new-task", title: "t", adoptedChanged: false, adopted: {}, notes: {}, library: false, provenance: {}, used: [], revised: [], retired: [] },
+				lib,
+				write: false,
+				names: [],
+				usableRefLabels: ["ref1"],
+				allEdits: [{ tree: adopted, notes: "reused prev-entry -> promoted prose rule into guard extension", cost: 0, validator: [[]], fellBack: false }],
+				allCands: [{ id: "mech1", r: { tree: adopted, notes: "reused prev-entry -> promoted prose rule into guard extension", cost: 0, validator: [[]], fellBack: false }, probe: "probe_mech1", probeLabels: ["probe_mech1"], base: {} }],
+				checkpoints: [],
+				adopted,
+				finalLabel: "probe_mech1",
+				composeSummaryNotes: "kept -> extensions/guard.ts -> fired\nreused prev-entry -> promoted to extension -> fired",
+				notes: {},
+				st: () => {},
+			});
+			assert.equal(summary.used.length, 1);
+			assert.equal(summary.used[0].entry, "prev-entry");
+			assert.equal(summary.used[0].cited, true);
+			assert.equal(summary.used[0].kept, true, "reused entry promoted into adopted extension must count as kept=true");
+			job.dispose();
+		} finally {
+			await limiter.stop();
+		}
+	} finally {
+		rmrf(root);
+	}
+});
