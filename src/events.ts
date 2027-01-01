@@ -95,6 +95,7 @@ export function parseEvents(jsonl: string): RunStats {
 			errorMessage?: string;
 			isError?: boolean;
 			toolName?: string;
+			customType?: string;
 		};
 		const content: Block[] = typeof m.content === "string" ? [{ type: "text", text: m.content }] : (m.content ?? []);
 		if (m.role === "system") {
@@ -136,8 +137,14 @@ export function parseEvents(jsonl: string): RunStats {
 					s.toolCalls++;
 					s.tools[c.name] = (s.tools[c.name] ?? 0) + 1;
 					const args = JSON.stringify(c.arguments ?? {});
-					if (c.name === "read" && /\/skills\//.test(args)) s.skillReads++;
-					else if (c.name === "bash" && /skills\//.test(args)) s.skillScriptRuns++;
+					if (
+						(c.name === "read" && /\/skills\//.test(args)) ||
+						(c.name === "bash" && /skills\/[^"'\s]*SKILL\.md/.test(args))
+					) {
+						s.skillReads++;
+					} else if (c.name === "bash" && /skills\//.test(args)) {
+						s.skillScriptRuns++;
+					}
 					const a = (c.arguments ?? {}) as Record<string, unknown>;
 					for (const k of ["path", "file_path", "filePath"]) if (typeof a[k] === "string") touched.add(a[k] as string);
 					lines.push(`[ACTION] ${c.name} ${args}`);
@@ -154,6 +161,13 @@ export function parseEvents(jsonl: string): RunStats {
 				.join("");
 			if (m.isError) s.toolErrors++;
 			lines.push(`${m.isError ? "[ERROR]" : "[OBSERVATION]"} (${m.toolName ?? "?"})\n${trunc(text, OBS_TRUNC)}`);
+		} else if (m.role === "custom") {
+			const text = content
+				.filter((c) => c.type === "text")
+				.map((c) => c.text ?? "")
+				.join("")
+				.trim();
+			if (text) lines.push(`[EXTENSION_MESSAGE] (${m.customType ?? "custom"})\n${trunc(text, OBS_TRUNC)}`);
 		}
 	}
 	s.trajectory = lines.join("\n\n");
@@ -209,7 +223,7 @@ export function formatRolloutForEditor(trajectory: string, label: string): strin
 	].join("\n");
 	if (!trajectory.trim()) return `${header}\n\n(empty rollout)\n`;
 
-	const blocks = trajectory.split(/\n\n(?=\[(?:TASK|THINKING|ACTION|OBSERVATION|ERROR|ASSISTANT|HARNESS ERROR|INJECTED LIBRARY ENTRIES))/);
+	const blocks = trajectory.split(/\n\n(?=\[(?:TASK|THINKING|ACTION|OBSERVATION|ERROR|ASSISTANT|EXTENSION_MESSAGE|HARNESS ERROR|INJECTED LIBRARY ENTRIES))/);
 	const out: string[] = [header];
 	for (const blk of blocks) {
 		if (blk.startsWith("[THINKING]\n") || blk === "[THINKING]") {
@@ -229,6 +243,8 @@ export function formatRolloutForEditor(trajectory: string, label: string): strin
 			out.push(`[WORKER_ERROR]${blk.slice("[ERROR]".length)}`);
 		} else if (blk.startsWith("[ASSISTANT]")) {
 			out.push(`[WORKER_ASSISTANT]${blk.slice("[ASSISTANT]".length)}`);
+		} else if (blk.startsWith("[EXTENSION_MESSAGE]")) {
+			out.push(`[WORKER_EXTENSION_MESSAGE]${blk.slice("[EXTENSION_MESSAGE]".length)}`);
 		} else if (blk.startsWith("[HARNESS ERROR]")) {
 			out.push(`[WORKER_HARNESS_ERROR]${blk.slice("[HARNESS ERROR]".length)}`);
 		} else {

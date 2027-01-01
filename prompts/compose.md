@@ -62,6 +62,14 @@ unread skill forward unchanged with the same trigger line: either drop it (keepi
 the proven always-on rules) or materially rewrite its `APPEND_SYSTEM.md` trigger and skill
 description so the agent actually opens it, and explain why the old trigger missed.
 
+Audit every kept skill's step ordering and assumptions before adopting it:
+- If a skill says to preserve or copy inputs before mutating/decoding them, verify that
+  **Step 1** performs non-destructive backup and raw inspection rather than opening the
+  original file with an owner tool that can silently truncate or discard sidecars.
+- Strip any unverified guess baked in as a rigid constant (e.g. a load base or parameter
+  default extrapolated from one prompt example without runtime verification); replace it
+  with a check against the workspace files, headers, or runtime behavior.
+
 Before finishing any merge across `inv` and `dom`, check the combined character count of
 all always-on files (`APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`, `MEMORY.md`)
 so their sum stays strictly under {alwaysOnMax} chars (collapse duplicate rules instead of

@@ -17,17 +17,40 @@ export interface RetrieveOpts {
 	maxChars?: number;
 	/** Skill names already loaded in Pi so retrieved entries never collide with user skills. */
 	existingSkillNames?: Set<string>;
+	/** Include matched library `extensions/*.ts` for scoped runtime dispatch (default false). */
+	enableExtensions?: boolean;
+}
+
+export interface RetrievedExtension {
+	entry: string;
+	name: string;
+	filePath: string;
 }
 
 export interface PromptInjection {
 	entries: string[];
 	skills: Skill[];
+	extensions: RetrievedExtension[];
 	sectionText: string;
 	scores: RetrievedEntry[];
 }
 
+export interface ParsedExperience {
+	supportedComponents: Set<string>;
+	unsupportedComponents: Set<string>;
+	lessons: string[];
+}
+
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__", ".cache"]);
 const GUIDANCE_ORDER = ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md", "MEMORY.md"] as const;
+const COMPONENT_RE =
+	/(?:APPEND_SYSTEM|GUARDRAILS|TOOL_GUIDANCE|MEMORY)\.md|skills\/[a-z0-9-]+\/SKILL\.md|scripts\/[^\s`'",)]+|extensions\/[a-z0-9-]+\.ts/g;
+const NEGATIVE_COMPONENT_RE =
+	/\b(?:not supported|not reusable|do not install|no observed effect|never opened|never read|never fired|not adopted)\b/i;
+const META_LESSON_START_RE =
+	/^(?:an?\s+)?(?:always-on|on-demand|one-line|narrow\s+`?tool_call`?|generic\b.*?\brule|skill\s+placed|skill\s+plus|before-settle|the\s+only\s+arm|extension\b)/i;
+const META_TERM_RE =
+	/\b(?:APPEND_SYSTEM\.md|GUARDRAILS\.md|TOOL_GUIDANCE\.md|MEMORY\.md|SKILL\.md|skillReads|rollout|probe|candidate|this_task_use\.json|before-settle|tool_call|turn_end|overlay|deliverable\.diff|ref1|dom1|inv1|mech1|final1)\b/i;
 
 const LANG_HINTS: Record<string, string> = {
 	"go.mod": "golang go",
@@ -40,6 +63,97 @@ const LANG_HINTS: Record<string, string> = {
 	"pom.xml": "java maven",
 	"build.gradle": "java gradle",
 };
+
+/** Split a markdown section's top-level bullet or numbered items into normalized single strings. */
+function splitListItems(section: string): string[] {
+	const items: string[] = [];
+	let cur: string[] = [];
+	for (const line of section.split(/\r?\n/)) {
+		if (/^\s*(?:[-*]|\d+\.)\s+/.test(line)) {
+			if (cur.length) items.push(cur.join(" ").replace(/\s+/g, " ").trim());
+			cur = [line.replace(/^\s*(?:[-*]|\d+\.)\s+/, "").trim()];
+		} else if (cur.length && line.trim()) {
+			cur.push(line.trim());
+		} else if (!line.trim() && cur.length) {
+			items.push(cur.join(" ").replace(/\s+/g, " ").trim());
+			cur = [];
+		}
+	}
+	if (cur.length) items.push(cur.join(" ").replace(/\s+/g, " ").trim());
+	return items.filter(Boolean);
+}
+
+/** Extract markdown sections keyed by lower-cased `## Heading` title. */
+function markdownSections(md: string): Map<string, string> {
+	const out = new Map<string, string>();
+	let key = "";
+	let buf: string[] = [];
+	for (const line of md.split(/\r?\n/)) {
+		const m = /^##\s+(.+?)\s*$/.exec(line);
+		if (m) {
+			if (key) out.set(key, buf.join("\n").trim());
+			key = m[1].toLowerCase();
+			buf = [];
+		} else if (key) {
+			buf.push(line);
+		}
+	}
+	if (key) out.set(key, buf.join("\n").trim());
+	return out;
+}
+
+/**
+ * Parse an entry's `EXPERIENCE.md` for live worker retrieval:
+ * - identifies components explicitly rejected/unsupported by reflection so dead prose is skipped,
+ * - extracts clean, actionable worker-facing `## Lessons` (stripped of rollout/evidence meta-text).
+ */
+export function parseExperienceForLive(md: string): ParsedExperience {
+	const supportedComponents = new Set<string>();
+	const unsupportedComponents = new Set<string>();
+	const lessons: string[] = [];
+	if (!md.trim()) return { supportedComponents, unsupportedComponents, lessons };
+
+	const secs = markdownSections(md);
+
+	for (const item of splitListItems(secs.get("components") ?? "")) {
+		const comps = [...new Set(item.match(COMPONENT_RE) ?? [])];
+		if (!comps.length) continue;
+		if (NEGATIVE_COMPONENT_RE.test(item)) {
+			for (const c of comps) unsupportedComponents.add(c);
+		} else {
+			for (const c of comps) supportedComponents.add(c);
+		}
+	}
+
+	for (const item of splitListItems(secs.get("unsupported") ?? "")) {
+		if (/^none\.?$/i.test(item)) continue;
+		const comps = [...new Set(item.match(COMPONENT_RE) ?? [])];
+		for (const c of comps) {
+			if (!supportedComponents.has(c)) unsupportedComponents.add(c);
+		}
+	}
+
+	for (const item of splitListItems(secs.get("lessons") ?? "")) {
+		// Strip rollout/evidence citations after "*Evidence:*" / "Evidence:" / "Confidence:"
+		let lead = item
+			.replace(/\s*(?:\*Evidence:\*|\*\*Evidence:\*\*|Evidence:)[\s\S]*$/i, "")
+			.replace(/\s*(?:\*Confidence:\*|\*\*Confidence:\*\*|Confidence:)[\s\S]*$/i, "")
+			.replace(/\*\*/g, "")
+			.replace(/\s+/g, " ")
+			.trim();
+		if (!lead) continue;
+		if (META_LESSON_START_RE.test(lead)) continue;
+		// Keep only sentences free of Harness² meta-terms (rollouts, probes, harness filenames)
+		const cleanSentences = lead
+			.split(/(?<=[.!?])\s+/)
+			.map((s) => s.trim())
+			.filter((s) => s && !META_TERM_RE.test(s) && !/\b(?:finish hook|harness|skill(?:'s)?|guardrail)\b/i.test(s));
+		lead = cleanSentences.join(" ").trim();
+		if (lead.length >= 16) lessons.push(lead);
+	}
+
+	return { supportedComponents, unsupportedComponents, lessons };
+}
 
 /**
  * Lightweight, sub-millisecond workspace signals from top-level filenames and manifests.
@@ -98,8 +212,9 @@ export function parseSkillMeta(skillMd: string, fallbackName: string): { name: s
 
 /**
  * Task-conditioned library retrieval for normal Pi prompts (Harness² Fig. 7 / App. G):
- * returns matching native Pi `Skill` entries and a compact guidance section ONLY when an entry
- * clears strict lexical overlap thresholds. Unrelated prompts get zero injection.
+ * returns matching native Pi `Skill` entries, optional scoped `extensions/*.ts`, and a compact
+ * guidance section ONLY when an entry clears strict lexical overlap thresholds.
+ * Unrelated prompts get zero injection.
  */
 export function retrieveForPrompt(
 	lib: Library,
@@ -107,7 +222,7 @@ export function retrieveForPrompt(
 	cwd: string,
 	opts: RetrieveOpts = {},
 ): PromptInjection {
-	const empty: PromptInjection = { entries: [], skills: [], sectionText: "", scores: [] };
+	const empty: PromptInjection = { entries: [], skills: [], extensions: [], sectionText: "", scores: [] };
 	const cleanPrompt = prompt.trim();
 	if (!cleanPrompt) return empty;
 	const active = lib.entries();
@@ -118,6 +233,7 @@ export function retrieveForPrompt(
 	const minMatched = opts.minMatchedTokens ?? 2;
 	const minSimilarity = opts.minSimilarity ?? 0.12;
 	const maxChars = opts.maxChars ?? 4000;
+	const allowExtensions = Boolean(opts.enableExtensions);
 
 	const wsCtx = workspaceContextTokens(cwd);
 	const query = wsCtx ? `${cleanPrompt}\n${wsCtx}` : cleanPrompt;
@@ -129,7 +245,7 @@ export function retrieveForPrompt(
 	const promptOnly = new Map(lib.retrieve(cleanPrompt).map((r) => [r.entry, r]));
 
 	const editByComp = new Map(lib.editStats().map((s) => [s.component, s]));
-	const candidates: Array<{ r: RetrievedEntry; effSimilarity: number; effScore: number }> = [];
+	const candidates: Array<{ r: RetrievedEntry; effSimilarity: number; effScore: number; exp: ParsedExperience }> = [];
 	for (const r of ranked) {
 		const pMatch = promptOnly.get(r.entry);
 		if (!pMatch || pMatch.matchedTokens < 1) continue;
@@ -145,12 +261,19 @@ export function retrieveForPrompt(
 		if (effLexical < minLexical || effSimilarity < minSimilarity || (effMatched < minMatched && !singleRareMatch)) continue;
 		if (effScore <= 0) continue;
 
-		// Skip reflection-only entries with no injectable harness components, and entries whose
+		// Skip reflection-only entries with no supported injectable components, and entries whose
 		// probed reuse history (containment > 0) or dedicated components are net-negative.
 		const h = lib.harness(r.entry);
-		const hasInjectable =
-			GUIDANCE_ORDER.some((f) => Boolean(h[f]?.trim())) ||
-			Object.keys(h).some((rel) => /^skills\/[^/]+\/SKILL\.md$/.test(rel) || rel.startsWith("scripts/"));
+		const exp = parseExperienceForLive(lib.experience(r.entry));
+		const hasSupportedGuidance = GUIDANCE_ORDER.some((f) => Boolean(h[f]?.trim()) && !exp.unsupportedComponents.has(f));
+		const hasSupportedSkillOrScript = Object.keys(h).some(
+			(rel) =>
+				(/^skills\/[^/]+\/SKILL\.md$/.test(rel) || rel.startsWith("scripts/")) &&
+				!exp.unsupportedComponents.has(rel),
+		);
+		const hasExtension =
+			allowExtensions && Object.keys(h).some((rel) => /^extensions\/[^/]+\.ts$/.test(rel));
+		const hasInjectable = hasSupportedGuidance || hasSupportedSkillOrScript || hasExtension;
 		if (!hasInjectable) continue;
 		const st = lib.stats(r.entry);
 		const triedUses = st.uses.filter((u) => u.containment > 0);
@@ -164,29 +287,32 @@ export function retrieveForPrompt(
 		});
 		if (netHurt) continue;
 
-		candidates.push({ r, effSimilarity, effScore });
+		candidates.push({ r, effSimilarity, effScore, exp });
 	}
 	// Rank passing matches by cosine similarity first (length-invariant across terse vs verbose
 	// EXPERIENCE.md files), breaking ties by lexical+track score.
 	candidates.sort((a, b) => b.effSimilarity - a.effSimilarity || b.effScore - a.effScore);
-	const picked = candidates.slice(0, maxEntries).map((c) => c.r);
+	const picked = candidates.slice(0, maxEntries);
 
 	if (!picked.length) return empty;
 
 	const seenSkills = new Set<string>(opts.existingSkillNames ?? []);
 	const skills: Skill[] = [];
+	const extensions: RetrievedExtension[] = [];
 	const blocks: string[] = [];
+	const pickedEntries: RetrievedEntry[] = [];
 
-	for (const r of picked) {
+	for (const { r, exp } of picked) {
 		const entry = r.entry;
 		const h = lib.harness(entry);
 		const st = lib.stats(entry);
 		const entryHarnessDir = join(lib.dir, entry, "harness");
+		let entryContributed = false;
 
-		// 1. Mount skills natively (Pi lists only name + description until the model reads SKILL.md).
+		// 1. Mount supported skills natively (Pi lists only name + description until the model reads SKILL.md).
 		for (const rel of Object.keys(h).sort()) {
 			const sm = /^skills\/([^/]+)\/SKILL\.md$/.exec(rel);
-			if (!sm) continue;
+			if (!sm || exp.unsupportedComponents.has(rel)) continue;
 			const meta = parseSkillMeta(h[rel], sm[1]);
 			if (seenSkills.has(meta.name)) continue;
 			const filePath = join(entryHarnessDir, rel);
@@ -205,16 +331,33 @@ export function retrieveForPrompt(
 				}),
 				disableModelInvocation: false,
 			});
+			entryContributed = true;
 		}
 
-		// 2. Collect concise guidance text + on-disk helper script paths.
+		// 2. Collect adopted extensions when enabled (dispatched per-prompt by LibraryExtensionHost).
+		if (allowExtensions) {
+			for (const rel of Object.keys(h).sort()) {
+				const em = /^extensions\/([^/]+)\.ts$/.exec(rel);
+				if (!em) continue;
+				const filePath = join(entryHarnessDir, rel);
+				if (!existsSync(filePath)) continue;
+				extensions.push({ entry, name: em[1], filePath });
+				entryContributed = true;
+			}
+		}
+
+		// 3. Collect verified worker-facing lessons + supported guidance files + on-disk helper script paths.
 		const parts: string[] = [];
+		if (exp.lessons.length) {
+			parts.push(`Key lessons from prior runs (verify in this workspace):\n${exp.lessons.map((l) => `- ${l}`).join("\n")}`);
+		}
 		for (const f of GUIDANCE_ORDER) {
+			if (exp.unsupportedComponents.has(f)) continue;
 			const body = h[f]?.trim();
 			if (body) parts.push(body);
 		}
 		const scripts = Object.keys(h)
-			.filter((rel) => rel.startsWith("scripts/"))
+			.filter((rel) => rel.startsWith("scripts/") && !exp.unsupportedComponents.has(rel))
 			.sort()
 			.map((rel) => join(entryHarnessDir, rel))
 			.filter((p) => existsSync(p));
@@ -223,7 +366,9 @@ export function retrieveForPrompt(
 		}
 		if (parts.length) {
 			blocks.push(`### ${entry} (${st.domain})\n${parts.join("\n\n")}`);
+			entryContributed = true;
 		}
+		if (entryContributed) pickedEntries.push(r);
 	}
 
 	let sectionText = "";
@@ -235,13 +380,14 @@ export function retrieveForPrompt(
 		sectionText = full.length <= maxChars ? full : `${full.slice(0, Math.max(0, maxChars - 18)).trimEnd()}\n\n…(truncated)`;
 	}
 
-	if (!skills.length && !sectionText) return empty;
+	if (!skills.length && !extensions.length && !sectionText) return empty;
 
 	return {
-		entries: picked.map((p) => p.entry),
+		entries: pickedEntries.map((p) => p.entry),
 		skills,
+		extensions,
 		sectionText,
-		scores: picked,
+		scores: pickedEntries,
 	};
 }
 

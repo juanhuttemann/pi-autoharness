@@ -18,6 +18,14 @@ Express knowledge as checkable rules the agent can apply:
 Hard rules:
 - Never invent an authority, identifier, standard, or citation. Ground workspace facts in
   actual files/outputs observed in `context/source/` or `context/rollouts/`.
+- Never freeze an unverified guess inferred from a single prompt example (e.g. an assumed
+  memory load base, default parameter value, or single format guess) as a rigid rule in a
+  skill or guardrail. When a convention or contract detail is ambiguous in the request, tell
+  the agent how to verify it against actual workspace files, headers, or runtime behavior.
+- In recovery, migration, or repair procedures (e.g. databases with WAL/journal sidecars,
+  corrupted or obfuscated artifacts), put non-destructive backup and raw-byte inspection as
+  **Step 1** — never instruct the agent to open or query the file with its owner tool first,
+  because owner tools can silently truncate or discard rejected sidecars on open.
 - Unless working in task-scoped mode, never copy repo-specific file, class, or method names
   from `context/source/` or the prompt into `skills/` or rules — express the general concept
   instead (otherwise the generality validator rejects the proposal).

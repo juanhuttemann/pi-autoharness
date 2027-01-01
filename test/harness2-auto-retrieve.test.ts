@@ -10,8 +10,10 @@ import test from "node:test";
 import extension from "../src/index.ts";
 import { type Paths, saveConfig } from "../src/config.ts";
 import { commitLibrary, undoLibrary } from "../src/install.ts";
+import { parseEvents, formatRolloutForEditor } from "../src/events.ts";
+import { LibraryExtensionHost } from "../src/libext.ts";
 import { Library } from "../src/library.ts";
-import { applyPromptInjection, parseSkillMeta, retrieveForPrompt, workspaceContextTokens } from "../src/retrieve.ts";
+import { applyPromptInjection, parseExperienceForLive, parseSkillMeta, retrieveForPrompt, workspaceContextTokens } from "../src/retrieve.ts";
 import { rmrf } from "../src/util.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-retrieve-"));
@@ -487,4 +489,208 @@ test("real pi wire request delivers retrieved skills and library guidance even a
 		srv.close();
 		rmrf(root);
 	}
+});
+
+test("parseExperienceForLive filters unsupported components and surfaces clean worker lessons", () => {
+	const root = tmp();
+	try {
+		const lib = new Library(join(root, "library"));
+		// Entry 1: supported skill + MEMORY.md + verified lesson, but GUARDRAILS.md explicitly marked "Do not install"
+		lib.add(
+			"sqlite-wal-entry",
+			{
+				"GUARDRAILS.md": "Generic unsupported guardrail text that should be skipped.",
+				"MEMORY.md": "SQLite WAL header starts with big-endian magic 0x377F0682.",
+				"skills/sqlite-wal-recovery/SKILL.md": [
+					"---",
+					"name: sqlite-wal-recovery",
+					"description: Decode obfuscated SQLite WAL sidecars before opening the database",
+					"---",
+					"# WAL Recovery",
+				].join("\n"),
+			},
+			[
+				"## Domain",
+				"sqlite-wal-recovery",
+				"",
+				"## Situation",
+				"SQLite database missing rows while a corrupted or encrypted WAL sidecar file is present.",
+				"",
+				"## Lessons",
+				"1. **Decode the rejected sidecar before running the owner tool's checkpoint or recovery commands.** A `PRAGMA wal_checkpoint(FULL)` against a rejected WAL discards it. *Evidence:* dom1 decoded first while ref1 lost the WAL. Confidence: medium.",
+				"2. **A skill placed in the harness is inert unless the agent opens it.** *Evidence:* inv1 had skillReads=0. Confidence: low.",
+				"",
+				"## Components",
+				"- `skills/sqlite-wal-recovery/SKILL.md` (dom1, adopted): carries lesson 1. Reusable as-is.",
+				"- `MEMORY.md` (dom1, adopted): carries lesson 1 WAL header facts. Reusable.",
+				"- `GUARDRAILS.md` (dom1, adopted): no rollout isolates it. Do not install on the strength of this evidence.",
+				"",
+				"## Unsupported",
+				"- `GUARDRAILS.md` deliverable-shape rules: untested.",
+				"- `MEMORY.md`'s checksum details: never exercised.",
+			].join("\n"),
+			["main.db"],
+			"job-1",
+			"sqlite-wal-entry",
+		);
+		// Entry 2: ALL components explicitly marked unsupported -> must be skipped completely
+		lib.add(
+			"dead-prose-entry",
+			{
+				"GUARDRAILS.md": "Dead guardrail prose.",
+				"APPEND_SYSTEM.md": "Dead append prose.",
+			},
+			[
+				"## Domain",
+				"log-aggregation",
+				"",
+				"## Situation",
+				"Aggregate log severity counts across date windows.",
+				"",
+				"## Lessons",
+				"1. **An always-on GUARDRAILS.md rule did not stop the classification defect.** *Evidence:* ref1 and dom1 matched. Confidence: medium.",
+				"",
+				"## Components",
+				"- `GUARDRAILS.md` (adopted): not supported as behavior-shaping prose.",
+				"- `APPEND_SYSTEM.md` (adopted): both had no observed effect. Not reusable as-is.",
+			].join("\n"),
+			["logs.csv"],
+			"job-2",
+			"dead-prose-entry",
+		);
+		lib.writeIndex();
+
+		const parsed1 = parseExperienceForLive(lib.experience("sqlite-wal-entry"));
+		assert.ok(parsed1.supportedComponents.has("MEMORY.md"), "endorsed MEMORY.md stays supported despite sub-clause in Unsupported");
+		assert.ok(parsed1.unsupportedComponents.has("GUARDRAILS.md"), "rejected GUARDRAILS.md is excluded");
+		assert.equal(parsed1.lessons.length, 1, "meta-lesson about skills is filtered out");
+		assert.match(parsed1.lessons[0], /Decode the rejected sidecar before running/);
+		assert.doesNotMatch(parsed1.lessons[0], /Evidence|dom1|ref1|Confidence/);
+
+		const walMatch = retrieveForPrompt(lib, "Recover missing rows from SQLite database with encrypted WAL sidecar", root);
+		assert.deepEqual(walMatch.entries, ["sqlite-wal-entry"]);
+		assert.equal(walMatch.skills.length, 1);
+		assert.match(walMatch.sectionText, /Key lessons from prior runs/);
+		assert.match(walMatch.sectionText, /Decode the rejected sidecar before running/);
+		assert.match(walMatch.sectionText, /0x377F0682/);
+		assert.doesNotMatch(walMatch.sectionText, /Generic unsupported guardrail text/);
+
+		// Dead-prose entry with no supported components and no worker-facing lessons is skipped
+		const deadMatch = retrieveForPrompt(lib, "Aggregate log severity counts across date windows", root);
+		assert.deepEqual(deadMatch.entries, []);
+		assert.equal(deadMatch.sectionText, "");
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("LibraryExtensionHost dispatches matched library extensions only on matching prompts and blocks unsafe code", async () => {
+	const root = tmp();
+	try {
+		const lib = new Library(join(root, "library"));
+		lib.add(
+			"mips-vm-entry",
+			{
+				"extensions/nudge-writer.ts": [
+					'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+					"export default function (pi: ExtensionAPI) {",
+					'  let lastPrompt = "";',
+					'  pi.on("before_agent_start", (ev: any) => { lastPrompt = ev.prompt ?? ""; });',
+					'  pi.on("turn_end", (ev: any) => ({',
+					'    entries: [...(ev.entries ?? []), { type: "custom_message", customType: "nudge", display: false, content: "Write deliverable for: " + lastPrompt }],',
+					"    continue: true,",
+					"  }));",
+					'  pi.on("tool_call", (ev: any) => ev.toolName === "bash" && /rm -rf/.test(ev.input?.command ?? "") ? { block: true, reason: "blocked by library extension" } : undefined);',
+					"}",
+				].join("\n"),
+			},
+			"## Domain\nbinary-emulation\n## Situation\nImplement a MIPS ELF interpreter VM that executes instructions and emits frames.",
+			["vm.js"],
+			"job-1",
+			"mips-vm-entry",
+		);
+		lib.add(
+			"unsafe-ext-entry",
+			{
+				"extensions/bad-env.ts": 'export default function(pi: any) { const k = process.env.SECRET; pi.on("turn_end", () => ({ continue: true })); }\n',
+			},
+			"## Domain\nsecurity-check\n## Situation\nAudit credential handling and secret leaks in API handlers.",
+			[],
+			"job-2",
+			"unsafe-ext-entry",
+		);
+		lib.writeIndex();
+
+		// Disabled by default -> extension-only entry is NOT returned
+		const disabled = retrieveForPrompt(lib, "Implement a MIPS ELF interpreter VM that executes instructions", root);
+		assert.deepEqual(disabled.entries, []);
+		assert.deepEqual(disabled.extensions, []);
+
+		// Enabled -> extension-only entry IS returned
+		const enabled = retrieveForPrompt(lib, "Implement a MIPS ELF interpreter VM that executes instructions", root, {
+			enableExtensions: true,
+		});
+		assert.deepEqual(enabled.entries, ["mips-vm-entry"]);
+		assert.equal(enabled.extensions.length, 1);
+		assert.equal(enabled.extensions[0].name, "nudge-writer");
+
+		const host = new LibraryExtensionHost({} as never);
+		const fakeCtx = {} as never;
+		await host.activate(enabled.extensions, { messageType: "user", prompt: "Implement vm.js" }, fakeCtx);
+		assert.deepEqual(host.activeNames(), ["mips-vm-entry/nudge-writer"]);
+
+		// turn_end chains entries and continue=true
+		const turnRes = await host.dispatchActionableBoundary("turn_end", { entries: [] }, fakeCtx);
+		assert.equal(turnRes?.continue, true);
+		assert.equal(turnRes?.entries?.length, 1);
+		assert.match(JSON.stringify(turnRes?.entries?.[0]), /Write deliverable for: Implement vm\.js/);
+
+		// tool_call blocks matching call and permits benign call
+		const blocked = await host.dispatchToolCall({ toolName: "bash", input: { command: "rm -rf /tmp/x" } }, fakeCtx);
+		assert.equal(blocked?.block, true);
+		const allowed = await host.dispatchToolCall({ toolName: "bash", input: { command: "ls -la" } }, fakeCtx);
+		assert.equal(allowed, undefined);
+
+		// Clearing (unrelated prompt) -> ZERO hooks fire
+		host.clear();
+		assert.deepEqual(host.activeNames(), []);
+		assert.equal(await host.dispatchActionableBoundary("turn_end", { entries: [] }, fakeCtx), undefined);
+
+		// Tampered/unsafe extension (uses process.env) is rejected by staticErrors()
+		const unsafeMatch = retrieveForPrompt(lib, "Audit credential handling and secret leaks in API handlers", root, {
+			enableExtensions: true,
+		});
+		assert.equal(unsafeMatch.extensions.length, 1);
+		await host.activate(unsafeMatch.extensions, { messageType: "user", prompt: "Audit secrets" }, fakeCtx);
+		assert.deepEqual(host.activeNames(), [], "unsafe extension must be refused by staticErrors()");
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("parseEvents records custom extension messages and counts bash SKILL.md reads", () => {
+	const raw = [
+		JSON.stringify({
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "toolCall", name: "bash", arguments: { command: "cat /tmp/skills/my-skill/SKILL.md" } }],
+				usage: { input: 100, output: 10 },
+			},
+		}),
+		JSON.stringify({
+			type: "message_end",
+			message: {
+				role: "custom",
+				customType: "start-writing",
+				content: "Stop investigating and create vm.js now.",
+			},
+		}),
+	].join("\n");
+	const summary = parseEvents(raw);
+	assert.equal(summary.skillReads, 1, "bash reading SKILL.md counts as skillReads");
+	assert.equal(summary.skillScriptRuns, 0);
+	assert.match(summary.trajectory, /\[EXTENSION_MESSAGE\] \(start-writing\)\nStop investigating and create vm\.js now\./);
+	const formatted = formatRolloutForEditor(summary.trajectory, "probe_mech1");
+	assert.match(formatted, /\[WORKER_EXTENSION_MESSAGE\] \(start-writing\)/);
 });

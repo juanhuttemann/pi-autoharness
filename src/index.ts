@@ -10,6 +10,7 @@ import { familiarModels, resolveModelId, searchModels, validateModelChoice } fro
 import { type PickerState, rankModels, renderPicker, stepPickerInput } from "./picker.ts";
 import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
+import { LibraryExtensionHost } from "./libext.ts";
 import { acquireJobLock, activeJobLock, clearStopSentinel, writeStopSentinel } from "./lock.ts";
 import { Limiter, looksLocal } from "./proxy.ts";
 import { applyPromptInjection, type PromptInjection, retrieveForPrompt } from "./retrieve.ts";
@@ -41,12 +42,14 @@ export default function (pi: ExtensionAPI) {
 	} | null = null;
 	let lastLiveStats: LiveMessageSummary | null = null;
 	let frictionHintShown = false;
+	const libExtHost = new LibraryExtensionHost(pi);
 	const prog: Progress = { task: "", taskNo: 0, tasks: 0, steps: [], stage: "", detail: "", started: 0, stageStarted: 0, state: "running" };
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
 	pi.on("session_start", (_e, ctx) => {
 		ui = ctx;
 		activeInjection = null;
+		libExtHost.clear();
 		pendingLiveTurn = null;
 		lastLiveStats = null;
 		frictionHintShown = false;
@@ -79,6 +82,7 @@ export default function (pi: ExtensionAPI) {
 		const cfg = loadConfig(p);
 		if (cfg.autoRetrieve === false) {
 			activeInjection = null;
+			libExtHost.clear();
 			try {
 				ctx.ui.setStatus("autotune-lib", undefined);
 			} catch {
@@ -93,6 +97,7 @@ export default function (pi: ExtensionAPI) {
 			minLexicalScore: cfg.autoRetrieveMinScore,
 			maxChars: cfg.autoRetrieveMaxChars,
 			existingSkillNames,
+			enableExtensions: Boolean(cfg.enableExtensions),
 		});
 		if (fresh.entries.length > 0) {
 			activeInjection = fresh;
@@ -105,12 +110,16 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (activeInjection && activeInjection.entries.length > 0) {
 			applyPromptInjection(event.systemPromptOptions, activeInjection);
+			await libExtHost.activate(cfg.enableExtensions ? activeInjection.extensions : [], event, ctx);
 			// Record which library entries were injected as a non-LLM session entry so a later
 			// chained `/learn` knows `original-session.md` ran with these entries active (while ref1 runs bare).
 			try {
 				pi.appendEntry?.("pi-autotune-injected", {
 					entries: activeInjection.entries,
 					skills: activeInjection.skills.map((s) => s.name),
+					...(activeInjection.extensions.length
+						? { extensions: activeInjection.extensions.map((e) => e.name) }
+						: {}),
 				});
 			} catch {
 				/* ignore */
@@ -138,6 +147,7 @@ export default function (pi: ExtensionAPI) {
 				/* ignore */
 			}
 		} else {
+			libExtHost.clear();
 			pendingLiveTurn = null;
 			try {
 				ctx.ui.setStatus("autotune-lib", undefined);
@@ -146,7 +156,23 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 	});
-	pi.on("agent_end", (event) => {
+	pi.on("turn_start", async (event, ctx) => {
+		await libExtHost.dispatchNotify("turn_start", event, ctx);
+	});
+	pi.on("tool_call", async (event, ctx) => {
+		return (await libExtHost.dispatchToolCall(event, ctx)) as never;
+	});
+	pi.on("tool_result", async (event, ctx) => {
+		return (await libExtHost.dispatchToolResult(event as unknown as Record<string, unknown>, ctx)) as never;
+	});
+	pi.on("turn_end", async (event, ctx) => {
+		return (await libExtHost.dispatchActionableBoundary("turn_end", event as unknown as Record<string, unknown>, ctx)) as never;
+	});
+	pi.on("agent_before_settle", async (event, ctx) => {
+		return (await libExtHost.dispatchActionableBoundary("agent_before_settle", event as unknown as Record<string, unknown>, ctx)) as never;
+	});
+	pi.on("agent_end", async (event, ctx) => {
+		await libExtHost.dispatchNotify("agent_end", event, ctx);
 		const stats = summarizeLiveMessages(event.messages as Array<Record<string, unknown>>);
 		lastLiveStats = stats;
 		if (!pendingLiveTurn) return;
@@ -155,7 +181,8 @@ export default function (pi: ExtensionAPI) {
 		pendingLiveTurn.toolErrorsByTool = stats.toolErrorsByTool;
 		pendingLiveTurn.readPaths = stats.readPaths;
 	});
-	pi.on("agent_settled", (event, ctx) => {
+	pi.on("agent_settled", async (event, ctx) => {
+		await libExtHost.dispatchNotify("agent_settled", event, ctx);
 		const stats = lastLiveStats;
 		lastLiveStats = null;
 		if (pendingLiveTurn) {
@@ -940,6 +967,9 @@ export function summarizeLiveMessages(messages: Array<Record<string, unknown>>):
 				const name = b.name ?? "?";
 				if (b.id) callNameById.set(b.id, name);
 				if (name === "read" && typeof b.arguments?.path === "string") readPaths.push(b.arguments.path);
+				else if (name === "bash" && typeof b.arguments?.command === "string") {
+					for (const m of b.arguments.command.matchAll(/[^\s"'`]*\/skills\/[^\s"'`]*SKILL\.md/g)) readPaths.push(m[0]);
+				}
 				const sig = `${name}:${JSON.stringify(b.arguments ?? {})}`;
 				if (sig === lastSig) curDup++;
 				else {
