@@ -4,6 +4,18 @@ All notable user-facing changes to `pi-autoharness` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- **Native macOS sandboxing via `sandbox-exec` (Seatbelt) (`src/sandbox.ts`, `src/pi.ts`, `src/extcheck.ts`, `src/tasks.ts`):** `/learn` now runs sandboxed out of the box on macOS with zero extra dependencies — restricting writes to the scratch workspace, blocking reads/writes on hidden paths (original repo, graders, sessions, library), isolating `TMPDIR`/`XDG_CACHE_HOME` per run, and enforcing loopback-only networking for offline extension canaries.
+- **macOS Apple Silicon CI matrix (`.github/workflows/ci.yml`):** Added `macos-latest` alongside `ubuntu-latest` running the full `AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` suite.
+
+### Fixed
+- **macOS read-only directory cleanup (`src/util.ts`):** `rmrf()` now handles macOS's `ENOTEMPTY` error on `chmod a-w` directories by running `makeWritable()` before retrying `rmSync`.
+
+### Changed
+- Added the comparison table to [README.md](README.md) and updated [docs/learn-flow.svg](docs/learn-flow.svg) for `pi-autoharness`.
+
 ## [0.6.0] - 2027-01-01
 
 ### Changed
