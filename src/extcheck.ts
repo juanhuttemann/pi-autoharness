@@ -178,7 +178,7 @@ export interface ExtCheckOpts {
 }
 
 async function play(o: ExtCheckOpts, overlay: Tree, c: Pick<CheckCase, "prompt" | "files" | "steps">): Promise<CanaryRun> {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-autotune-ext-")));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-autoharness-ext-")));
 	try {
 		const agent = join(root, "agent");
 		const cwd = mkdirp(join(root, "cwd"));
@@ -191,14 +191,14 @@ async function play(o: ExtCheckOpts, overlay: Tree, c: Pick<CheckCase, "prompt" 
 			if (existsSync(own)) copyFileSync(own, join(top, "APPEND_SYSTEM.md"));
 		} else if (existsSync(o.base)) await cloneDir(o.base, agent, false);
 		applyOverlay(top, overlay);
-		writeText(join(top, "extensions", "zz-autotune-canary.ts"), CANARY_EXTENSION);
+		writeText(join(top, "extensions", "zz-autoharness-canary.ts"), CANARY_EXTENSION);
 		const layer = layered ? { from: o.base, at: agent, files: top, names: Object.keys(readTree(top)) } : undefined;
 		for (const [p, t] of Object.entries(c.files ?? {})) writeText(join(cwd, p), t);
 		const log = join(root, "requests.jsonl");
 		writeText(log, "");
 		const env: NodeJS.ProcessEnv = {};
 		for (const k of ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "TMPDIR"]) if (process.env[k]) env[k] = process.env[k];
-		Object.assign(env, { PI_CODING_AGENT_DIR: agent, PI_SKIP_VERSION_CHECK: "1", [CHILD_ENV]: "1", AUTOTUNE_CANARY_STEPS: JSON.stringify(c.steps), AUTOTUNE_CANARY_LOG: log });
+		Object.assign(env, { PI_CODING_AGENT_DIR: agent, PI_SKIP_VERSION_CHECK: "1", [CHILD_ENV]: "1", AUTOHARNESS_CANARY_STEPS: JSON.stringify(c.steps), AUTOHARNESS_CANARY_LOG: log });
 		const [cmd, ...pre] = piCommand(o.command);
 		const args = [...pre, "--mode", "json", "--no-session", "--offline", "--no-mcp", "-na", "-nc", "--provider", "canary", "--model", "canary", "--", c.prompt ?? "Do the task."];
 		const [sc, sa] = sandboxArgs(cmd, args, { writable: [root], network: false, layer });

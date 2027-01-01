@@ -413,7 +413,7 @@ export class Job {
 	/**
 	 * Determine whether this job runs inside bubblewrap. Refuses to silently fall back to
 	 * unsandboxed execution unless explicitly opted in via `sandbox: false`,
-	 * `allowUnsandboxed: true`, or `AUTOTUNE_ALLOW_UNSANDBOXED=1`.
+	 * `allowUnsandboxed: true`, or `AUTOHARNESS_ALLOW_UNSANDBOXED=1` (legacy: `AUTOTUNE_ALLOW_UNSANDBOXED=1`).
 	 */
 	private async resolveSandbox(): Promise<boolean> {
 		if (this.sandboxResolved) return this.sandboxed;
@@ -430,7 +430,10 @@ export class Job {
 			this.sandboxResolved = true;
 			return true;
 		}
-		const optIn = this.d.config.allowUnsandboxed === true || process.env.AUTOTUNE_ALLOW_UNSANDBOXED === "1";
+		const optIn =
+			this.d.config.allowUnsandboxed === true ||
+			process.env.AUTOHARNESS_ALLOW_UNSANDBOXED === "1" ||
+			process.env.AUTOTUNE_ALLOW_UNSANDBOXED === "1";
 		if (!optIn) throw new SandboxRequiredError(prob);
 		this.sandboxed = false;
 		this.sandboxStatus = `unsandboxed (opted in; ${prob})`;
@@ -517,7 +520,9 @@ export class Job {
 			this.d.paths.state,
 			join(this.d.paths.agentDir, "sessions"),
 			join(home, ".pi", "agent", "sessions"),
+			join(home, ".pi", "agent", "pi-autoharness"),
 			join(home, ".pi", "agent", "pi-autotune"),
+			join(home, ".cache", "pi-autoharness"),
 			join(home, ".cache", "pi-autotune"),
 			...(this.d.hiddenPaths ?? []),
 		];

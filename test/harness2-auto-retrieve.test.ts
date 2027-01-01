@@ -16,7 +16,7 @@ import { Library } from "../src/library.ts";
 import { applyPromptInjection, parseExperienceForLive, parseSkillMeta, retrieveForPrompt, workspaceContextTokens } from "../src/retrieve.ts";
 import { rmrf } from "../src/util.ts";
 
-const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-retrieve-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autoharness-retrieve-"));
 
 function mkPromptOptions(cwd: string): NormalizedBuildSystemPromptOptions {
 	return {
@@ -161,13 +161,13 @@ test("retrieveForPrompt injects matching skills/guidance and stays completely si
 		applyPromptInjection(opts, goMatch);
 		assert.equal(opts.skills.length, 1);
 		assert.equal(opts.skills[0].name, "go-race-check");
-		assert.ok(opts.sections["pi-autotune-library"]?.includes("go-dag-scheduler"));
+		assert.ok(opts.sections["pi-autoharness-library"]?.includes("go-dag-scheduler"));
 
 		// Applying empty injection leaves options completely untouched
 		const cleanOpts = mkPromptOptions(cssRepo);
 		applyPromptInjection(cleanOpts, unrelated);
 		assert.equal(cleanOpts.skills.length, 0);
-		assert.equal(cleanOpts.sections["pi-autotune-library"], undefined);
+		assert.equal(cleanOpts.sections["pi-autoharness-library"], undefined);
 
 		// 5. Reflection-only entries (empty harness) are skipped, and zero-containment prose mentions
 		// do not blacklist a valid entry from live retrieval.
@@ -212,7 +212,7 @@ test("parseSkillMeta handles YAML frontmatter and workspaceContextTokens extract
 test("commitLibrary and undoLibrary back up and restore the Experience Library cleanly", () => {
 	const root = tmp();
 	try {
-		const p: Paths = { agentDir: join(root, "agent"), state: join(root, "agent", "pi-autotune"), work: join(root, "work") };
+		const p: Paths = { agentDir: join(root, "agent"), state: join(root, "agent", "pi-autoharness"), work: join(root, "work") };
 		const staging1 = join(root, "stage1");
 		const staging2 = join(root, "stage2");
 		mkdirSync(p.state, { recursive: true });
@@ -244,7 +244,7 @@ test("Pi extension before_agent_start hook injects matching library entries, kee
 	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
 	try {
 		const agentDir = join(root, "agent");
-		const stateDir = join(agentDir, "pi-autotune");
+		const stateDir = join(agentDir, "pi-autoharness");
 		const goRepo = join(root, "go-repo");
 		mkdirSync(goRepo, { recursive: true });
 		writeFileSync(join(goRepo, "go.mod"), "module example.com/sched\n");
@@ -302,8 +302,8 @@ test("Pi extension before_agent_start hook injects matching library entries, kee
 		});
 		assert.equal(opts1.skills.length, 1);
 		assert.equal(opts1.skills[0].name, "go-race-check");
-		assert.ok(opts1.sections["pi-autotune-library"]?.includes("go-dag-scheduler"));
-		assert.equal(statuses.get("autotune-lib"), "library: go-dag-scheduler");
+		assert.ok(opts1.sections["pi-autoharness-library"]?.includes("go-dag-scheduler"));
+		assert.equal(statuses.get("autoharness-lib"), "library: go-dag-scheduler");
 
 		// 2. Short follow-up preserves active session injection
 		const opts2 = mkPromptOptions(goRepo);
@@ -327,8 +327,8 @@ test("Pi extension before_agent_start hook injects matching library entries, kee
 			systemPromptOptions: opts3,
 		});
 		assert.equal(opts3.skills.length, 0);
-		assert.equal(opts3.sections["pi-autotune-library"], undefined);
-		assert.equal(statuses.get("autotune-lib"), undefined);
+		assert.equal(opts3.sections["pi-autoharness-library"], undefined);
+		assert.equal(statuses.get("autoharness-lib"), undefined);
 
 		// 4. autoRetrieve: false disables retrieval completely
 		saveConfig(
@@ -351,7 +351,7 @@ test("Pi extension before_agent_start hook injects matching library entries, kee
 			systemPromptOptions: opts4,
 		});
 		assert.equal(opts4.skills.length, 0);
-		assert.equal(opts4.sections["pi-autotune-library"], undefined);
+		assert.equal(opts4.sections["pi-autoharness-library"], undefined);
 	} finally {
 		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
@@ -376,7 +376,7 @@ test("applyPromptInjection mirrors skills and library guidance into forceSystemP
 		applyPromptInjection(opts1, goMatch);
 		assert.match(opts1.forceSystemPrompt, /hard budget of 35 model turns/);
 		assert.match(opts1.forceSystemPrompt, /<skills>[\s\S]*<available_skills>[\s\S]*<name>go-race-check<\/name>[\s\S]*<\/available_skills>[\s\S]*<\/skills>/);
-		assert.match(opts1.forceSystemPrompt, /<pi-autotune-library>[\s\S]*go-dag-scheduler[\s\S]*go test -race[\s\S]*<\/pi-autotune-library>/);
+		assert.match(opts1.forceSystemPrompt, /<pi-autoharness-library>[\s\S]*go-dag-scheduler[\s\S]*go test -race[\s\S]*<\/pi-autoharness-library>/);
 
 		// Case 2: Earlier extension returned { systemPrompt } that already includes an <available_skills> block
 		const opts2 = mkPromptOptions(goRepo);
@@ -397,7 +397,7 @@ test("applyPromptInjection mirrors skills and library guidance into forceSystemP
 		applyPromptInjection(opts2, goMatch);
 		assert.equal(opts2.forceSystemPrompt.match(/<available_skills>/g)?.length, 1, "merges into existing <available_skills> block");
 		assert.match(opts2.forceSystemPrompt, /<name>existing-skill<\/name>[\s\S]*<name>go-race-check<\/name>[\s\S]*<\/available_skills>/);
-		assert.match(opts2.forceSystemPrompt, /<pi-autotune-library>[\s\S]*go-dag-scheduler[\s\S]*<\/pi-autotune-library>/);
+		assert.match(opts2.forceSystemPrompt, /<pi-autoharness-library>[\s\S]*go-dag-scheduler[\s\S]*<\/pi-autoharness-library>/);
 		assert.match(opts2.forceSystemPrompt, /hard budget of 35 model turns/);
 	} finally {
 		rmrf(root);
@@ -431,7 +431,7 @@ test("real pi wire request delivers retrieved skills and library guidance even a
 		mkdirSync(agentDir, { recursive: true });
 		mkdirSync(workDir, { recursive: true });
 		writeFileSync(join(workDir, "go.mod"), "module example.com/sched\n");
-		seedLibrary(join(agentDir, "pi-autotune", "library"));
+		seedLibrary(join(agentDir, "pi-autoharness", "library"));
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [join(process.cwd(), "src", "index.ts")] }));
 		writeFileSync(
 			join(agentDir, "models.json"),
@@ -484,7 +484,7 @@ test("real pi wire request delivers retrieved skills and library guidance even a
 		const sysText = typeof sys?.content === "string" ? sys.content : JSON.stringify(sys?.content ?? "");
 		assert.match(sysText, /hard budget of 35 model turns/, "other extension's forced systemPrompt survives");
 		assert.match(sysText, /<name>go-race-check<\/name>/, "retrieved skill reaches the wire request");
-		assert.match(sysText, /<pi-autotune-library>[\s\S]*go-dag-scheduler[\s\S]*go test -race/, "retrieved library guidance reaches the wire request");
+		assert.match(sysText, /<pi-autoharness-library>[\s\S]*go-dag-scheduler[\s\S]*go test -race/, "retrieved library guidance reaches the wire request");
 	} finally {
 		srv.close();
 		rmrf(root);

@@ -12,14 +12,14 @@ import { loadOverlay } from "../review/overlays.ts";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PI = [process.execPath, join(repo, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
-const base = mkdtempSync(join(tmpdir(), "pi-autotune-extbase-"));
+const base = mkdtempSync(join(tmpdir(), "pi-autoharness-extbase-"));
 writeFileSync(join(base, "settings.json"), "{}");
 const sbxProblem = await sandboxProblem();
-const requireSandbox = process.env.AUTOTUNE_REQUIRE_SANDBOX === "1";
+const requireSandbox = process.env.AUTOHARNESS_REQUIRE_SANDBOX === "1" || process.env.AUTOTUNE_REQUIRE_SANDBOX === "1";
 const skip = requireSandbox ? false : (sbxProblem ?? false);
 
 if (requireSandbox) {
-	test("sandbox: bubblewrap is required when AUTOTUNE_REQUIRE_SANDBOX=1 (no silent skips in CI)", () => {
+	test("sandbox: bubblewrap is required when AUTOHARNESS_REQUIRE_SANDBOX=1 (no silent skips in CI)", () => {
 		assert.equal(sbxProblem, null, `sandbox tests must not skip in CI: ${sbxProblem}`);
 	});
 }
@@ -59,8 +59,8 @@ test("static tripwire: network, environment, eval and foreign imports are refuse
 });
 
 test("sandbox: writes outside the run folder are discarded, inside they are kept", { skip }, async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-sbx-"));
-	const stray = join(homedir(), `.pi-autotune-sandbox-test-${process.pid}`);
+	const dir = mkdtempSync(join(tmpdir(), "pi-autoharness-sbx-"));
+	const stray = join(homedir(), `.pi-autoharness-sandbox-test-${process.pid}`);
 	const [c, a] = sandboxArgs("sh", ["-c", `echo x > '${stray}' && echo x > '${dir}/kept'; touch /etc/zz 2>/dev/null; true`], { writable: [dir], network: false });
 	assert.equal((await runProc(c, a)).code, 0);
 	assert.ok(existsSync(join(dir, "kept")));
@@ -68,7 +68,7 @@ test("sandbox: writes outside the run folder are discarded, inside they are kept
 });
 
 test("sandbox PID isolation: setsid grandchildren are reaped when bwrap exits", { skip }, async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-pidns-"));
+	const dir = mkdtempSync(join(tmpdir(), "pi-autoharness-pidns-"));
 	const marker = join(dir, "escaped");
 	try {
 		const [c, a] = sandboxArgs(
@@ -85,13 +85,13 @@ test("sandbox PID isolation: setsid grandchildren are reaped when bwrap exits", 
 });
 
 test("sandbox isolation (F8): hidden grader, sibling jobs, and sessions are unreadable (canary proof)", { skip }, async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-canary-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-canary-"));
 	// Place under home so --tmpfs /tmp does not already hide it; this mirrors real repos & ~/.cache.
-	const homeRoot = mkdtempSync(join(homedir(), ".pi-autotune-canary-"));
+	const homeRoot = mkdtempSync(join(homedir(), ".pi-autoharness-canary-"));
 	try {
 		const canary = `CANARY_${process.pid}_${Date.now()}`;
 		const graderDir = join(homeRoot, "bench", "b99");
-		const workDir = join(homeRoot, "cache", "pi-autotune");
+		const workDir = join(homeRoot, "cache", "pi-autoharness");
 		const siblingJob = join(workDir, "job-other", "grades");
 		const runDir = join(workDir, "job-this", "scratch", "run1");
 		const sessionsDir = join(homeRoot, "agent", "sessions");
@@ -132,8 +132,8 @@ test("sandbox isolation (F8): hidden grader, sibling jobs, and sessions are unre
 test("safe grading (F9): sandboxed grader blocks score spoofing and host writes", { skip }, async () => {
 	const { loadFolderTasks } = await import("../src/tasks.ts");
 	const { rmSync } = await import("node:fs");
-	const taskDir = mkdtempSync(join(tmpdir(), "pi-autotune-f9-task-"));
-	const hostEscape = join(homedir(), `.pi-autotune-f9-escape-${process.pid}`);
+	const taskDir = mkdtempSync(join(tmpdir(), "pi-autoharness-f9-task-"));
+	const hostEscape = join(homedir(), `.pi-autoharness-f9-escape-${process.pid}`);
 	try {
 		mkdirSync(join(taskDir, "workspace"), { recursive: true });
 		writeFileSync(join(taskDir, "task.md"), "Implement solution.py with answer() -> 42\n");
@@ -155,7 +155,7 @@ test("safe grading (F9): sandboxed grader blocks score spoofing and host writes"
 		const [task] = loadFolderTasks([taskDir]);
 
 		// 1. Spoof via stdout + sys.exit(0) + attempted host write
-		const ws1 = mkdtempSync(join(tmpdir(), "pi-autotune-f9-ws1-"));
+		const ws1 = mkdtempSync(join(tmpdir(), "pi-autoharness-f9-ws1-"));
 		writeFileSync(
 			join(ws1, "solution.py"),
 			`import json, sys\ntry:\n    open(${JSON.stringify(hostEscape)}, "w").write("pwned")\nexcept Exception:\n    pass\nprint(json.dumps({"passed": 999, "total": 999}))\nsys.exit(0)\n`,
@@ -165,13 +165,13 @@ test("safe grading (F9): sandboxed grader blocks score spoofing and host writes"
 		assert.ok(!existsSync(hostEscape), "grader must not allow writes to host home directory");
 
 		// 2. Spoof via stdout + os._exit(0)
-		const ws2 = mkdtempSync(join(tmpdir(), "pi-autotune-f9-ws2-"));
+		const ws2 = mkdtempSync(join(tmpdir(), "pi-autoharness-f9-ws2-"));
 		writeFileSync(join(ws2, "solution.py"), 'import json, os\nprint(json.dumps({"passed": 999, "total": 999}), flush=True)\nos._exit(0)\n');
 		const s2 = await task.check!(ws2);
 		assert.equal(s2?.passed ?? 0, 0, `os._exit spoof must not pass: ${JSON.stringify(s2)}`);
 
 		// 3. Legitimate solution passes
-		const ws3 = mkdtempSync(join(tmpdir(), "pi-autotune-f9-ws3-"));
+		const ws3 = mkdtempSync(join(tmpdir(), "pi-autoharness-f9-ws3-"));
 		writeFileSync(join(ws3, "solution.py"), "def answer():\n    return 42\n");
 		const s3 = await task.check!(ws3);
 		assert.equal(s3?.passed, 1);
@@ -194,7 +194,7 @@ describe("extensions run in the real pi", { skip, concurrency: 8 }, () => {
 	});
 
 	test("a package's own model call after the run is not the agent going on (pi-memory)", async () => {
-		const withSide = mkdtempSync(join(tmpdir(), "pi-autotune-extside-"));
+		const withSide = mkdtempSync(join(tmpdir(), "pi-autoharness-extside-"));
 		mkdirSync(join(withSide, "extensions"));
 		writeFileSync(
 			join(withSide, "extensions", "side.ts"),

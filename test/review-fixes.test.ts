@@ -15,7 +15,7 @@ import { checkScripts, validate } from "../src/surface.ts";
 import { applyWorkspaceChanges, loadFolderTasks } from "../src/tasks.ts";
 import { rmrf } from "../src/util.ts";
 
-const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-fix-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autoharness-fix-"));
 
 test("Bug #1: stripSettingsOverlay strips defaultThinkingLevel, codemode, and compaction while preserving user keys", () => {
 	const dir = tmp();
@@ -238,7 +238,7 @@ test("Bug #11: proxy Limiter does not send upstream request if queued client dis
 test("Bug #4 & #13: ref retry recovers from initial zeroSettle and F10 fallback recomputes library kept/provenance", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-pi.mjs");
 	const refCountFile = join(root, "ref-count.txt");
@@ -380,7 +380,7 @@ else {
 test("Bug #3: sequential k=2 does not adopt unusable seq_1 checkpoint", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-seq.mjs");
 	mkdirSync(stateDir, { recursive: true });

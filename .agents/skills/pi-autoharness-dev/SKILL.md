@@ -1,15 +1,15 @@
 ---
-name: pi-autotune-dev
-description: Repo-local development skill for hardening and benchmarking pi-autotune via external Harbor suites, targeted local /learn repros, and frozen research/evaluate.ts studies. Use only when developing or evaluating pi-autotune itself (never shipped to end users).
+name: pi-autoharness-dev
+description: Repo-local development skill for hardening and benchmarking pi-autoharness via external Harbor suites, targeted local /learn repros, and frozen research/evaluate.ts studies. Use only when developing or evaluating pi-autoharness itself (never shipped to end users).
 ---
 
-# pi-autotune-dev (Development-Only Skill)
+# pi-autoharness-dev (Development-Only Skill)
 
-> **DEVELOPMENT ONLY:** This skill is for developing, debugging, and validating `pi-autotune` itself. It is **not** shipped in the npm package (`package.json` `"files"` excludes `.agents/`) and is **not** for end users.
+> **DEVELOPMENT ONLY:** This skill is for developing, debugging, and validating `pi-autoharness` itself. It is **not** shipped in the npm package (`package.json` `"files"` excludes `.agents/`) and is **not** for end users.
 
 ## 1. Battle-Tested External Benchmark Loop (Primary Validation & Hardening)
 
-Synthetic self-written tasks saturate quickly and miss real-world friction (older `bubblewrap` versions, dangling symlinks in real toolchains, absolute container paths, sibling Pi extensions overriding `systemPrompt`). Use a real external benchmark suite — **strictly outside this repository** (e.g. `~/pi-autotune-bench/` using [Harbor](https://github.com/harbor-framework/harbor) + rootless Podman/Docker against `terminal-bench@2.0`) — as the primary signal for whether `pi-autotune` actually improves real task outcomes.
+Synthetic self-written tasks saturate quickly and miss real-world friction (older `bubblewrap` versions, dangling symlinks in real toolchains, absolute container paths, sibling Pi extensions overriding `systemPrompt`). Use a real external benchmark suite — **strictly outside this repository** (e.g. `~/pi-autoharness-bench/` using [Harbor](https://github.com/harbor-framework/harbor) + rootless Podman/Docker against `terminal-bench@2.0`) — as the primary signal for whether `pi-autoharness` actually improves real task outcomes.
 
 ### Protocol
 
@@ -19,30 +19,30 @@ Synthetic self-written tasks saturate quickly and miss real-world friction (olde
    - **Strong worker** on genuinely hard CPU tasks (compilers, emulators, numerical/statistical algorithms, binary/ELF analysis, legacy native builds).
 3. **Run paired A/B with strict Harness² grader isolation:**
    - **Arm A (Base):** Stock Harbor `pi` agent on the selected tasks (`k >= 2` samples per task, fixed `max_turns` and `reasoning_effort`).
-   - **Grader-blind `/learn`:** On failed base tasks, run `Job.trainTask()` inside fresh copies of the task containers (`--cap-add=SYS_ADMIN --cap-add=NET_ADMIN --security-opt seccomp=unconfined` for `bwrap`, `PODMAN_COMPOSE_WARNING_LOGS=false`) with **no `/tests/` mounted and `task.check` stripped**. Commit only to an isolated per-task Experience Library (`agent/pi-autotune/library/`, zero static global overlays).
-   - **Arm B (Post-`/learn`):** Run Harbor's `pi` subclass with the isolated `agent/pi-autotune/library/` and `pi-autotune` loaded from this checkout (`src/index.ts`), using identical model, turn cap, thinking level, and `k`.
+   - **Grader-blind `/learn`:** On failed base tasks, run `Job.trainTask()` inside fresh copies of the task containers (`--cap-add=SYS_ADMIN --cap-add=NET_ADMIN --security-opt seccomp=unconfined` for `bwrap`, `PODMAN_COMPOSE_WARNING_LOGS=false`) with **no `/tests/` mounted and `task.check` stripped**. Commit only to an isolated per-task Experience Library (`agent/pi-autoharness/library/`, zero static global overlays).
+   - **Arm B (Post-`/learn`):** Run Harbor's `pi` subclass with the isolated `agent/pi-autoharness/library/` and `pi-autoharness` loaded from this checkout (`src/index.ts`), using identical model, turn cap, thinking level, and `k`.
 4. **Always verify wire-level delivery (never trust session logs alone):**
    - Check Turn-1 provider input token counts and `SKILL.md`/script read calls on matching tasks (Pi's session transcript can record structured `sections` even if a sibling extension like Harbor's `max-turns.ts` set `forceSystemPrompt` and superseded them on the wire).
    - Confirm unrelated tasks receive **0** injected entries and **0** prompt bloat.
 5. **Diagnose, fix, test, push:**
    - Check [`research/references/paper-method.md`](../../../research/references/paper-method.md) and Harness² ([arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) before diagnosing behavior.
    - Fix every real bug, sandbox/OS edge case, prompt/validator friction, or retrieval/injection misfire in `src/` or `prompts/` with focused regression tests (including wire-level tests alongside sibling extensions).
-   - Verify `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` (0 failures, 0 skips — run on an idle CPU so `test/extcheck.test.ts`'s parallel `bwrap` Pi canaries do not time out under container CPU contention).
+   - Verify `npm run typecheck && AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` (0 failures, 0 skips — run on an idle CPU so `test/extcheck.test.ts`'s parallel `bwrap` Pi canaries do not time out under container CPU contention).
    - Commit (plain messages, no AI trailers; honor `.githooks/commit-msg`), push verified fixes to `origin`, and proactively cut a tagged npm release (`CHANGELOG.md` + `npm version patch|minor --no-git-tag-version` + annotated `v<version>` tag + `git push --follow-tags`) whenever bug fixes or benchmark-validated gains land.
 6. **Publish honest, dated, versioned results:**
-   - Whenever a clean benchmark pass completes, update `docs/BENCHMARKS.md` with the date, `pi-autotune` version + git commit SHA, suite name, models, exact per-task **gains and losses**, pass rate change, p-value, average steps, tool errors, cost, and the reproducible Harbor command (in plain English).
+   - Whenever a clean benchmark pass completes, update `docs/BENCHMARKS.md` with the date, `pi-autoharness` version + git commit SHA, suite name, models, exact per-task **gains and losses**, pass rate change, p-value, average steps, tool errors, cost, and the reproducible Harbor command (in plain English).
 
 ## 2. Fast Local Targeted Dogfooding (Inner Repro & Surface Loop)
 
-Use fast local `pi` runs under `/var/tmp/pi-autotune-dogfood/` for **2-minute targeted repros and surface coverage** rather than generic toy tasks:
+Use fast local `pi` runs under `/var/tmp/pi-autoharness-dogfood/` for **2-minute targeted repros and surface coverage** rather than generic toy tasks:
 
-- **Isolated setup:** Put all scratch repos, isolated agent dirs (`PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`), and caches (`XDG_CACHE_HOME`) under `/var/tmp/pi-autotune-dogfood/cN/` so Linux `bubblewrap` overlayfs works cleanly and live `~/.pi/agent` / `~/.cache/pi-autotune` are never touched. Copy only `~/.pi/agent/auth.json` (and `models.json` if present) and write `{"defaultThinkingLevel":"low"}` into `agent/settings.json` when testing reasoning models.
+- **Isolated setup:** Put all scratch repos, isolated agent dirs (`PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`), and caches (`XDG_CACHE_HOME`) under `/var/tmp/pi-autoharness-dogfood/cN/` so Linux `bubblewrap` overlayfs works cleanly and live `~/.pi/agent` / `~/.cache/pi-autoharness` are never touched. Copy only `~/.pi/agent/auth.json` (and `models.json` if present) and write `{"defaultThinkingLevel":"low"}` into `agent/settings.json` when testing reasoning models.
 - **What to target:**
   - Specific Harness² surfaces (`extensions/*.ts` + `.check.json` canary, `sub_agents/<name>/AGENT.md` via `task`, `skills/<name>/SKILL.md` + `scripts/`, standalone `scripts/`, `prompts/<name>.md`, `settings.overlay.json`).
   - **Sibling-extension wire checks:** Always test live `before_agent_start` retrieval with a CLI `--extension` that returns `{ systemPrompt }` (mimicking Harbor's `max-turns.ts` and real user setups) against a local mock OpenAI server to assert the actual wire payload contains both extensions' contributions.
   - **Chained `/learn` & library lifecycle:** Run Task 2 live with Task 1's auto-retrieved entry active, then `/learn` on Task 2 to verify bare-vs-injected attribution, revision, retirement, and adaptive `fast_exit`.
   - **Retrieval precision:** Test `retrieveForPrompt()` with realistic full-length matching and unrelated prompts as the library grows past 5–10 entries.
-- **Runner recipe:** Capture workspace start with `captureStart()` (`src/snapshot.ts`), run a bounded baseline (`timeout 180 pi -p --mode json --no-extensions ...`), invoke `Job.trainTask()` (`src/engine.ts`) with an explicit `Limiter` + `routes` + `hiddenPaths` masking offline checks under `/var/tmp/pi-autotune-dogfood/_graders/`, commit staged library updates via `commitLibrary()`, and verify both same-task and unseen-task behavior.
+- **Runner recipe:** Capture workspace start with `captureStart()` (`src/snapshot.ts`), run a bounded baseline (`timeout 180 pi -p --mode json --no-extensions ...`), invoke `Job.trainTask()` (`src/engine.ts`) with an explicit `Limiter` + `routes` + `hiddenPaths` masking offline checks under `/var/tmp/pi-autoharness-dogfood/_graders/`, commit staged library updates via `commitLibrary()`, and verify both same-task and unseen-task behavior.
 
 ## 3. Formal Offline Autoresearch Studies
 
@@ -50,13 +50,13 @@ For formal benchmark evaluation and statistical gating, follow [`research/PROGRA
 
 ## Non-negotiable rules
 
-1. **Ship proactively on verified fixes and validated gains.** For formal Section 3 autoresearch studies, work on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments). On `main`, whenever bug fixes are verified or benchmarked gains are confirmed (and `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and 0 skips), proactively update `CHANGELOG.md`, bump `package.json` / `package-lock.json` (`patch` for fixes, `minor` for new features/gains), commit, create the annotated `v<version>` tag, and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm automatically.
+1. **Ship proactively on verified fixes and validated gains.** For formal Section 3 autoresearch studies, work on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments). On `main`, whenever bug fixes are verified or benchmarked gains are confirmed (and `npm run typecheck && AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and 0 skips), proactively update `CHANGELOG.md`, bump `package.json` / `package-lock.json` (`patch` for fixes, `minor` for new features/gains), commit, create the annotated `v<version>` tag, and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm automatically.
 2. **Never touch live Pi config.** Always isolate `PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, and `XDG_CACHE_HOME` in private directories.
 3. **Never hardcode personal providers/models** into `src/`, `prompts/`, `review/`, or `research/`. Pass `--worker` and `--improver` explicitly per study.
 4. **Never commit external benchmark harnesses/datasets** into `src/` or the published npm package.
 5. **No score enters `/learn`.** Strip `task.check` and never mount verifier `/tests/` during training; nothing learned from graders may enter `src/` or `prompts/`.
 6. **Evaluate Section 3 studies only through `research/evaluate.ts`** (frozen evaluator worktree after Phase 0.10), keeping or resetting strictly by Section 6 of `research/PROGRAM.md`.
-7. **Run `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` before every commit.** Honor `.githooks/commit-msg` (no AI attribution trailers).
+7. **Run `npm run typecheck && AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` before every commit.** Honor `.githooks/commit-msg` (no AI attribution trailers).
 
 ## References
 

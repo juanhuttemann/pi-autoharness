@@ -66,7 +66,7 @@ test("F11 isUsableRun and formatPoolSummary", () => {
 test("True Harness² solveTask allows workspace facts, runs inv+dom + SUMMARY.md, returns final workspace, and feeds adaptTask", async () => {
 	const root = join(tmpdir(), `pi-h2-${Date.now()}`);
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-pi.mjs");
 	const sawSummary = join(root, "saw-summary.txt");
@@ -218,7 +218,7 @@ if (!isRpc) {
 test("F10 mechanical safeguard falls back from a degraded merged final1 to the clean winning probe", async () => {
 	const root = join(tmpdir(), `pi-h2-f10-${Date.now()}`);
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-pi.mjs");
 	mkdirSync(stateDir, { recursive: true });
@@ -350,7 +350,7 @@ if (!isRpc) {
 test("k=2 parallel recursion with 1 unique novel composition runs final1 instead of ENOENT on unprobed comp_1", async () => {
 	const root = join(tmpdir(), `pi-h2-k2-uniq1-${Date.now()}`);
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-pi.mjs");
 	mkdirSync(stateDir, { recursive: true });

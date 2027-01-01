@@ -1,11 +1,11 @@
-# Benchmarks (`pi-autotune`)
+# Benchmarks (`pi-autoharness`)
 
-We evaluate `pi-autotune` periodically against third-party, real-world tasks from [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) using the [Harbor](https://github.com/harbor-framework/harbor) evaluation runner and rootless Podman containers. All benchmark scripts, task runners, and logs live outside this repository so no test datasets or graders are ever bundled with `pi-autotune`.
+We evaluate `pi-autoharness` (formerly `pi-autotune`) periodically against third-party, real-world tasks from [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) using the [Harbor](https://github.com/harbor-framework/harbor) evaluation runner and rootless Podman containers. All benchmark scripts, task runners, and logs live outside this repository so no test datasets or graders are ever bundled with `pi-autoharness`.
 
 **How every benchmark is run:**
 1. **Base arm:** Stock Pi (`@earendil-works/pi-coding-agent`) runs each task with a fixed turn cap (`35` turns) and thinking level (`low`).
-2. **Grader-blind `/learn`:** On failed base tasks, `pi-autotune` runs `/learn` inside fresh task containers with `bubblewrap` sandboxing and **no `/tests/` directory mounted** (`task.check` is stripped). Accepted lessons are saved only to a per-task Experience Library (no static global rules).
-3. **Post-`/learn` arm:** Pi runs with `pi-autotune` loaded and that Experience Library mounted. For each prompt, `pi-autotune` automatically checks whether a library entry matches; matching prompts load only the supported skills, verified lessons, and (when opted in) scoped extensions for that entry, while unrelated prompts run with zero injected bytes.
+2. **Grader-blind `/learn`:** On failed base tasks, `pi-autoharness` runs `/learn` inside fresh task containers with `bubblewrap` sandboxing and **no `/tests/` directory mounted** (`task.check` is stripped). Accepted lessons are saved only to a per-task Experience Library (no static global rules).
+3. **Post-`/learn` arm:** Pi runs with `pi-autoharness` loaded and that Experience Library mounted. For each prompt, `pi-autoharness` automatically checks whether a library entry matches; matching prompts load only the supported skills, verified lessons, and (when opted in) scoped extensions for that entry, while unrelated prompts run with zero injected bytes.
 
 All numbers below report **both gains and losses** as measured by Terminal-Bench's own automated verifiers. See the [Harbor documentation](https://github.com/harbor-framework/harbor) for benchmark definitions such as `Pass@k` and trial execution.
 
@@ -55,7 +55,7 @@ Tested across 11 Terminal-Bench 2.0 tasks (`cancel-async-tasks`, `constraints-sc
 
 ## Reproducing
 
-Install [Harbor](https://github.com/harbor-framework/harbor) and Podman/Docker in a separate workspace outside this repo, then run Base Pi vs. a thin Harbor `Pi` subclass that mounts your learned `~/.pi/agent/pi-autotune/library/` and registers `src/index.ts` in `settings.json`:
+Install [Harbor](https://github.com/harbor-framework/harbor) and Podman/Docker in a separate workspace outside this repo, then run Base Pi vs. a thin Harbor `Pi` subclass that mounts your learned `~/.pi/agent/pi-autoharness/library/` and registers `src/index.ts` in `settings.json`:
 
 ```bash
 # Base Pi arm

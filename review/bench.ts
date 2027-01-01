@@ -55,13 +55,13 @@ if (!["all", "hard", "core"].includes(suite)) {
 	process.exit(2);
 }
 const agentDir = process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
-const real: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: join(homedir(), ".cache", "pi-autotune") };
+const real: Paths = { agentDir, state: join(agentDir, "pi-autoharness"), work: join(homedir(), ".cache", "pi-autoharness") };
 const baseConfig = loadConfig(real);
 const piSettings = readJson<{ defaultProvider?: string; defaultModel?: string }>(join(agentDir, "settings.json"), {});
 const settingsModel = piSettings.defaultProvider && piSettings.defaultModel ? `${piSettings.defaultProvider}/${piSettings.defaultModel}` : undefined;
-const model = opt("--model") ?? process.env.PI_AUTOTUNE_MODEL ?? baseConfig.worker ?? baseConfig.improver ?? settingsModel;
+const model = opt("--model") ?? process.env.PI_AUTOHARNESS_MODEL ?? baseConfig.worker ?? baseConfig.improver ?? settingsModel;
 if (!model || !model.includes("/")) {
-	console.error("need --model provider/id, PI_AUTOTUNE_MODEL, config.worker/improver, or Pi defaultProvider/defaultModel");
+	console.error("need --model provider/id, PI_AUTOHARNESS_MODEL, config.worker/improver, or Pi defaultProvider/defaultModel");
 	process.exit(2);
 }
 const provHint = model.split("/")[0];
@@ -84,7 +84,7 @@ const arms = armNames.filter((a) => a !== "current" || Object.keys(currentOverla
 if (arms.length < armNames.length) console.error("note: nothing is installed, so the `current` arm is the baseline; skipping it");
 const overlays: Record<string, Record<string, string>> = { baseline: {}, current: currentOverlay, ...overlayArgs };
 
-const root = mkdtempSync(join(tmpdir(), "pi-autotune-bench-"));
+const root = mkdtempSync(join(tmpdir(), "pi-autoharness-bench-"));
 const p: Paths = { agentDir, state: join(root, "state"), work: join(root, "work") };
 const limiter = new Limiter((prov) => config.concurrency[prov] ?? 1);
 await limiter.start();

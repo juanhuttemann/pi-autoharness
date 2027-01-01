@@ -195,7 +195,7 @@ test("events: buildRolloutDigest computes tool histogram, first_divergence, payl
 });
 
 test("library: exportTo enforces maxChars by dropping whole entries and annotating INDEX.md", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-libcap-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-libcap-"));
 	try {
 		const lib = new Library(join(root, "lib"));
 		const bigExp = (dom: string, kw: string) =>
@@ -222,7 +222,7 @@ test("library: exportTo enforces maxChars by dropping whole entries and annotati
 // ---------------------------------------------------------------------------
 
 test("lock: exclusive acquisition, dead-PID takeover, stale TTL, and STOP sentinel", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-lock-"));
+	const dir = mkdtempSync(join(tmpdir(), "pi-autoharness-lock-"));
 	try {
 		const a1 = acquireJobLock(dir, "job-1");
 		assert.equal(a1.ok, true);
@@ -273,7 +273,7 @@ test("args: supports --commit, --max-usd, and --max-minutes flags with validatio
 });
 
 test("engine: USD and wall-clock caps throw BudgetExhaustedError with kind and write digests in runs", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-caps-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-caps-"));
 	const agentDir = join(root, "agent");
 	const workDir = join(root, "work");
 	const taskDir = join(root, "task");
@@ -285,7 +285,7 @@ test("engine: USD and wall-clock caps throw BudgetExhaustedError with kind and w
 	await limiter.start();
 	try {
 		const [task] = loadFolderTasks([taskDir]);
-		const p = { agentDir, state: join(agentDir, "pi-autotune"), work: workDir };
+		const p = { agentDir, state: join(agentDir, "pi-autoharness"), work: workDir };
 
 		// 1. USD budget cap stops immediately when cost >= learnMaxUsd.
 		const jobUsd = new Job("job-usd", {
@@ -333,7 +333,7 @@ test("engine: USD and wall-clock caps throw BudgetExhaustedError with kind and w
 });
 
 test("headless /learn: supports help, library, cross-session stop, and refuses unconfirmed runs", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-headless-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-headless-"));
 	const origAgent = process.env.PI_CODING_AGENT_DIR;
 	const origXdg = process.env.XDG_CACHE_HOME;
 	process.env.PI_CODING_AGENT_DIR = join(root, "agent");
@@ -390,7 +390,7 @@ test("headless /learn: supports help, library, cross-session stop, and refuses u
 // ---------------------------------------------------------------------------
 
 test("library & retrieveForPrompt: CJK and Unicode prompts match matching non-ASCII entries", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-cjk-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-cjk-"));
 	try {
 		const lib = new Library(join(root, "lib"));
 		lib.add(
@@ -465,7 +465,7 @@ test("index: summarizeLiveMessages and detectLiveFriction flag repeated tool err
 });
 
 test("library: baseline-vs-live outcome tracking flags consecutive regressions and annotates INDEX.md", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-outcome-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-outcome-"));
 	try {
 		const lib = new Library(join(root, "lib"));
 		lib.add(
@@ -625,7 +625,7 @@ test("engine: formatPoolSummary warns when added skills had skillReads=0 across 
 });
 
 test("pi: live RPC aborts runaway single-turn thinking_delta streams via maxOutputTokens", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-stream-budget-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-stream-budget-"));
 	try {
 		const agentDir = join(root, "agent");
 		const ws = join(root, "ws");
@@ -650,7 +650,7 @@ test("pi: live RPC aborts runaway single-turn thinking_delta streams via maxOutp
 });
 
 test("multi-turn replay: surfaces undelivered user prompts in RunStats, digest, and SUMMARY.md", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-multiturn-prompts-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-multiturn-prompts-"));
 	try {
 		const agentDir = join(root, "agent");
 		const ws = join(root, "ws");
@@ -724,7 +724,7 @@ test("multi-turn replay: surfaces undelivered user prompts in RunStats, digest, 
 
 test("engine: mech editor gets expanded turn cap and budget-exhausted zero-write editors record fellBack", async () => {
 	assert.ok(MECH_EDITOR_MAX_TURNS > EDITOR_MAX_TURNS, `expected MECH_EDITOR_MAX_TURNS (${MECH_EDITOR_MAX_TURNS}) > EDITOR_MAX_TURNS (${EDITOR_MAX_TURNS})`);
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-mech-budget-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-mech-budget-"));
 	try {
 		const agentDir = join(root, "agent");
 		const workDir = join(root, "work");
@@ -772,7 +772,7 @@ test("engine: mech editor gets expanded turn cap and budget-exhausted zero-write
 });
 
 test("engine: provenance marks reused library entry kept=true when promoted across component forms", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-crossform-prov-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-crossform-prov-"));
 	try {
 		const agentDir = join(root, "agent");
 		const workDir = join(root, "work");
@@ -872,7 +872,7 @@ verdict: no observed effect
 });
 
 test("library: cited ignores negated non-reuse lines naming mounted entries", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-cited-neg-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-cited-neg-"));
 	try {
 		const lib = new Library(root);
 		lib.add("entry-a", { "GUARDRAILS.md": "rule a\n" }, "# Exp\n\n## Domain\nd\n\n## Situation\ns\n", [], "j1", "t1");
@@ -890,7 +890,7 @@ test("library: cited ignores negated non-reuse lines naming mounted entries", ()
 });
 
 test("tasks: promptTask sets hiddenPaths to snap root and prepares standalone git clone", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-hide-snap-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-hide-snap-"));
 	try {
 		const repo = join(root, "repo");
 		const work = join(root, "work");
@@ -922,9 +922,9 @@ test("sandbox: bindMounts + chdir maps scratch workspace onto original repo root
 	const { sandboxArgs, sandboxProblem } = await import("../src/sandbox.ts");
 	const { runProc } = await import("../src/util.ts");
 	const prob = await sandboxProblem();
-	if (prob && !process.env.AUTOTUNE_REQUIRE_SANDBOX) return;
+	if (prob && !process.env.AUTOHARNESS_REQUIRE_SANDBOX && !process.env.AUTOTUNE_REQUIRE_SANDBOX) return;
 	assert.equal(prob, null, `sandbox unavailable: ${prob}`);
-	const root = mkdtempSync(join("/var/tmp", "pi-autotune-bindmount-"));
+	const root = mkdtempSync(join("/var/tmp", "pi-autoharness-bindmount-"));
 	try {
 		const orig = join(root, "orig-app");
 		const scratch = join(root, "scratch-ws");
@@ -962,7 +962,7 @@ test("sandbox: bwrapSupportsOverlay matches bwrap --help capability", async () =
 
 test("tasks: plain-folder deliverable ignores dangling symlinks without crashing ENOENT", async () => {
 	const { symlinkSync } = await import("node:fs");
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-dangling-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-dangling-"));
 	try {
 		const ws = join(root, "ws");
 		const work = join(root, "work");
@@ -985,7 +985,7 @@ test("tasks: plain-folder deliverable ignores dangling symlinks without crashing
 });
 
 test("pi RPC: wrapUpSteer fires 3 turns before maxTurns when maxTurns >= 8", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-wrap3-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-wrap3-"));
 	try {
 		const fakeSteer = join(root, "fake-steer.mjs");
 		writeFileSync(

@@ -33,7 +33,7 @@ test("countExtensionFires counts custom tools and custom messages only when exte
 });
 
 test("buildTimeline synthesizes untagged-free bench runs and generateReport writes valid SVGs + PROGRESS.md", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-report-"));
+	const dir = mkdtempSync(join(tmpdir(), "pi-autoharness-report-"));
 	try {
 		const hist = join(dir, "history.jsonl");
 		const r1: RoundRecord = {

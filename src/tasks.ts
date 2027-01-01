@@ -74,7 +74,7 @@ function isPythonGrader(cmd: string, args: string[]): { script: string; extra: s
 async function runGrader(checkCmd: string[], taskDir: string, root: string): Promise<Score | null> {
 	const [c0, ...a0] = checkCmd;
 	const py = isPythonGrader(c0, a0);
-	const tmp = mkdtempSync(join(tmpdir(), "pi-autotune-grade-"));
+	const tmp = mkdtempSync(join(tmpdir(), "pi-autoharness-grade-"));
 	const wsCopy = join(tmp, "ws");
 	const scoreDir = join(tmp, "score");
 	const scoreFile = join(scoreDir, "result.json");
@@ -90,11 +90,11 @@ async function runGrader(checkCmd: string[], taskDir: string, root: string): Pro
 			? sandboxArgs(innerCmd, innerArgs, {
 					writable: [wsCopy, scoreDir],
 					roBind: [taskDir, dirname(GRADE_PY)],
-					hidden: [join(home, ".pi"), join(home, ".cache", "pi-autotune")],
+					hidden: [join(home, ".pi"), join(home, ".cache", "pi-autoharness"), join(home, ".cache", "pi-autotune")],
 					network: false,
 				})
 			: [innerCmd, innerArgs];
-		const env = py ? process.env : { ...process.env, AUTOTUNE_SCORE_FILE: scoreFile };
+		const env = py ? process.env : { ...process.env, AUTOHARNESS_SCORE_FILE: scoreFile, AUTOTUNE_SCORE_FILE: scoreFile };
 		const r = await runProc(cmd, args, { cwd: taskDir, env, timeoutMs: 300_000 });
 		if (r.code === null && r.timedOut) return null;
 		const detail = (r.stdout + r.stderr).slice(-2000);
@@ -372,7 +372,11 @@ export function readSession(file: string, opts?: { leafId?: string | null }): Se
 	const asEvents: string[] = [];
 	const injectedSet = new Set<string>();
 	for (const e of branch) {
-		if (e.type === "custom" && e.customType === "pi-autotune-injected" && Array.isArray(e.data?.entries)) {
+		if (
+			e.type === "custom" &&
+			(e.customType === "pi-autoharness-injected" || e.customType === "pi-autotune-injected") &&
+			Array.isArray(e.data?.entries)
+		) {
 			for (const entry of e.data.entries) if (typeof entry === "string" && entry.trim()) injectedSet.add(entry.trim());
 			continue;
 		}

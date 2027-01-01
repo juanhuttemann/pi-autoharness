@@ -46,7 +46,7 @@ const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhi
 const SETTINGS_KEYS = new Set(["defaultTools", "codemode", "defaultThinkingLevel", "compaction"]);
 
 const PATH_REF = /(?<![\w/$.])((?:scripts|references|assets|templates)\/[A-Za-z0-9_.\-/]*[A-Za-z0-9_-])/g;
-const ABS_PATH = /(\/tmp\/\S*|\/home\/\S*|\/Users\/\S*|(?<![A-Za-z0-9_])[A-Za-z]:\\(?:\\(?![\s"'])|(?![nrt"'\\0\s]))\S*|pi-autotune-work\S*)/g;
+const ABS_PATH = /(\/tmp\/\S*|\/home\/\S*|\/Users\/\S*|(?<![A-Za-z0-9_])[A-Za-z]:\\(?:\\(?![\s"'])|(?![nrt"'\\0\s]))\S*|pi-auto(?:harness|tune)-work\S*)/g;
 
 export interface ValidateOpts {
 	/** Distinctive names from task workspaces; an installed overlay must not mention them. */
@@ -386,7 +386,7 @@ function collectValidationIssues(tree: Tree, o: Omit<ValidateOpts, "base">): Val
 	for (const f of ALWAYS_ON_FILES) {
 		const txt = tree[f] ?? "";
 		if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(txt)) push(`template-braces:${f}`, `${f} contains template braces`);
-		if (/pi-autotune:(begin|end)/.test(txt)) push(`autotune-markers:${f}`, `${f} must not contain pi-autotune markers`);
+		if (/pi-auto(?:harness|tune):(begin|end)/.test(txt)) push(`autoharness-markers:${f}`, `${f} must not contain pi-autoharness markers`);
 	}
 	if (!o.allowWorkspaceFacts) {
 		for (const f of ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md"] as const) {
@@ -562,7 +562,7 @@ export async function checkScripts(tree: Tree): Promise<string[]> {
 	const errs: string[] = [];
 	const scripts = Object.keys(tree).filter((r) => /^(?:skills\/[^/]+\/)?scripts\/.+/.test(r));
 	if (!scripts.length) return errs;
-	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-scripts-"));
+	const dir = mkdtempSync(join(tmpdir(), "pi-autoharness-scripts-"));
 	try {
 		writeTree(tree, dir);
 		for (const rel of scripts) {

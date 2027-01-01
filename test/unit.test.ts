@@ -27,7 +27,7 @@ import { captureStart, loadSnap, reconstructStart, snapDir } from "../src/snapsh
 import { absolutizeLocalPaths } from "../src/agentdir.ts";
 import { readTree, treeDiff } from "../src/tree.ts";
 
-const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-test-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autoharness-test-"));
 const V = { forbidden: new Set<string>(), existingSkills: new Set<string>(), alwaysOnMax: 4000 };
 const skill = (name: string, body = "Do the thing.") => `---\nname: ${name}\ndescription: when x\n---\n${body}\n`;
 
@@ -191,7 +191,7 @@ test("tree diff: hunk headers follow the unified-diff format (GNU diff compatibl
 	assert.equal(h(treeDiff({ a: "l0\nl1\n" }, { a: "c0\nl1\n" })), "@@ -1,2 +1,2 @@", "replace keeps context");
 	assert.equal(h(treeDiff({ a: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n" }, { a: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\n" })), "@@ -8,3 +8,4 @@", "trailing insert keeps counts");
 	// The whole diff is a valid patch for git apply (applied to the "before" tree with -p1).
-	const d2 = mkdtempSync(join(tmpdir(), "pi-autotune-patch-"));
+	const d2 = mkdtempSync(join(tmpdir(), "pi-autoharness-patch-"));
 	writeFileSync(join(d2, "a.txt"), "1\n2\n3\n4\n");
 	const patch = treeDiff({ "a.txt": "1\n2\n3\n4\n" }, { "a.txt": "1\n3\n4\n" });
 	execFileSync("git", ["apply", "-p1", "-"], { cwd: d2, input: patch });
@@ -220,7 +220,7 @@ test("overlay apply/strip round trip keeps the user's own APPEND_SYSTEM.md text"
 
 test("install and undo: backup restores files; later user edits outside the block survive", () => {
 	const agent = tmp();
-	const p: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+	const p: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work: tmp() };
 	writeFileSync(join(agent, "APPEND_SYSTEM.md"), "Mine.\n");
 	const ov1 = { "APPEND_SYSTEM.md": "Use the `one` skill when 1.", "skills/one/SKILL.md": skill("one") };
 	const ov2 = { "APPEND_SYSTEM.md": "Use the `two` skill when 2.", "skills/two/SKILL.md": skill("two") };
@@ -821,7 +821,7 @@ test("model picker input: Kitty CSI-u, bracketed paste, text before keybindings,
 
 test("a rule placed by hand is part of the active overlay, and undo brings it back (round 9)", () => {
 	const agentDir = tmp();
-	const p: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: tmp() };
+	const p: Paths = { agentDir, state: join(agentDir, "pi-autoharness"), work: tmp() };
 	assert.deepEqual(activeOverlay(p), {});
 	writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), `Mine.\n\n${BEGIN}\nBy hand.\n${END}\n`);
 	assert.deepEqual(activeOverlay(p), { "APPEND_SYSTEM.md": "By hand." });

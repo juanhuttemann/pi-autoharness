@@ -22,18 +22,20 @@ import { captureStart } from "../src/snapshot.ts";
 import { learnTask, readSession } from "../src/tasks.ts";
 import { rmrf, runProc } from "../src/util.ts";
 
-const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-v0410-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autoharness-v0410-"));
 
 test("Review #1: Job refuses unsandboxed execution unless explicitly opted in, and --allow-unsandboxed parses", async () => {
 	assert.equal(parseArgs("--allow-unsandboxed --yes").allowUnsandboxed, true);
 	const prob = await sandboxProblem();
 	if (!prob) return; // On hosts with working bwrap, Job runs sandboxed by default.
 
-	const prevEnv = process.env.AUTOTUNE_ALLOW_UNSANDBOXED;
+	const prevEnv = process.env.AUTOHARNESS_ALLOW_UNSANDBOXED;
+	const prevLegacyEnv = process.env.AUTOTUNE_ALLOW_UNSANDBOXED;
+	delete process.env.AUTOHARNESS_ALLOW_UNSANDBOXED;
 	delete process.env.AUTOTUNE_ALLOW_UNSANDBOXED;
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	mkdirSync(stateDir, { recursive: true });
 	writeFileSync(join(agentDir, "settings.json"), "{}\n");
@@ -68,7 +70,8 @@ test("Review #1: Job refuses unsandboxed execution unless explicitly opted in, a
 		assert.equal(jobOptIn.sandboxed, false);
 		assert.match(jobOptIn.sandboxStatus, /unsandboxed/);
 	} finally {
-		if (prevEnv !== undefined) process.env.AUTOTUNE_ALLOW_UNSANDBOXED = prevEnv;
+		if (prevEnv !== undefined) process.env.AUTOHARNESS_ALLOW_UNSANDBOXED = prevEnv;
+		if (prevLegacyEnv !== undefined) process.env.AUTOTUNE_ALLOW_UNSANDBOXED = prevLegacyEnv;
 		await limiter.stop();
 		rmrf(root);
 	}
@@ -100,7 +103,7 @@ test("Review #2: runPiRpc handles early child exit with 512 KB prompt without un
 test("Review #3: commitLibrary with baseDir merges only changed entries and preserves mid-job retirements & concurrent additions", () => {
 	const root = tmp();
 	try {
-		const p: Paths = { agentDir: join(root, "agent"), state: join(root, "agent", "pi-autotune"), work: join(root, "work") };
+		const p: Paths = { agentDir: join(root, "agent"), state: join(root, "agent", "pi-autoharness"), work: join(root, "work") };
 		const liveDir = join(p.state, "library");
 		const baseDir = join(root, "base");
 		const stagingDir = join(root, "staging");
@@ -153,7 +156,7 @@ test("Review #1 & #11 UI: /learn refuses unsandboxed without opt-in and confirms
 	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
 	try {
 		const agentDir = join(root, "agent");
-		const stateDir = join(agentDir, "pi-autotune");
+		const stateDir = join(agentDir, "pi-autoharness");
 		const taskDir = join(root, "t1");
 		mkdirSync(stateDir, { recursive: true });
 		mkdirSync(join(taskDir, "workspace"), { recursive: true });
@@ -571,7 +574,7 @@ test("Review #11 & #12: estimateLearnWork counts improver sessions & token caps,
 	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
 	try {
 		const agentDir = join(root, "agent");
-		const stateDir = join(agentDir, "pi-autotune");
+		const stateDir = join(agentDir, "pi-autoharness");
 		const goRepo = join(root, "go-repo");
 		mkdirSync(goRepo, { recursive: true });
 		writeFileSync(join(goRepo, "go.mod"), "module example.com/sched\n");
@@ -653,7 +656,7 @@ test("Review #11 & #12: estimateLearnWork counts improver sessions & token caps,
 test("Review #14: Job.bestOfN runs N plain base retries and selects the winning deliverable with the blind selector", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-bon.mjs");
 	const countFile = join(root, "bon-count.txt");
@@ -756,7 +759,7 @@ else {
 test("Cycle 2 regression: F10 fallback with multiple clean probes uses blind selector and drops discarded compose1 citations", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-c2-f10.mjs");
 	mkdirSync(stateDir, { recursive: true });
@@ -959,7 +962,7 @@ process.stdin.on("end", () => process.exit(0));
 
 		// Blind selector retry on empty reply via bestOfN
 		const agentDir = join(root, "agent");
-		const stateDir = join(agentDir, "pi-autotune");
+		const stateDir = join(agentDir, "pi-autoharness");
 		const workDir = join(root, "work");
 		mkdirSync(stateDir, { recursive: true });
 		mkdirSync(workDir, { recursive: true });
@@ -1070,14 +1073,14 @@ else {
 test("Chained /learn: session records injected library entries and reflector can revise/retire them on bare-vs-injected contrast", async () => {
 	const root = tmp();
 	try {
-		// 1. readSession extracts pi-autotune-injected custom entries ONLY on the active branch and annotates trajectory.
+		// 1. readSession extracts pi-autoharness-injected custom entries ONLY on the active branch and annotates trajectory.
 		const sessPath = join(root, "chained.jsonl");
 		const lines = [
 			JSON.stringify({ type: "session", version: 3, id: "s-chain", timestamp: "2026-12-31T00:00:00Z", cwd: root }),
-			JSON.stringify({ type: "custom", id: "c1", parentId: null, timestamp: "2026-12-31T00:00:01Z", customType: "pi-autotune-injected", data: { entries: ["prior-lesson"] } }),
+			JSON.stringify({ type: "custom", id: "c1", parentId: null, timestamp: "2026-12-31T00:00:01Z", customType: "pi-autoharness-injected", data: { entries: ["prior-lesson"] } }),
 			JSON.stringify({ type: "message", id: "m1", parentId: "c1", timestamp: "2026-12-31T00:00:02Z", message: { role: "user", content: [{ type: "text", text: "Fix the parser bug" }] } }),
 			// Abandoned branch injecting a different entry must NOT leak into active branch:
-			JSON.stringify({ type: "custom", id: "c_dead", parentId: "m1", timestamp: "2026-12-31T00:00:03Z", customType: "pi-autotune-injected", data: { entries: ["abandoned-lesson"] } }),
+			JSON.stringify({ type: "custom", id: "c_dead", parentId: "m1", timestamp: "2026-12-31T00:00:03Z", customType: "pi-autoharness-injected", data: { entries: ["abandoned-lesson"] } }),
 			JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-12-31T00:00:04Z", message: { role: "assistant", provider: "fake", model: "m", content: [{ type: "text", text: "done" }] } }),
 		];
 		writeFileSync(sessPath, `${lines.join("\n")}\n`);
@@ -1089,7 +1092,7 @@ test("Chained /learn: session records injected library entries and reflector can
 		// 2. Reflector mounts sessionInjected entries into context/library_used/ even when candidates didn't copy them,
 		//    and applies a revision/retirement written by the reflector!
 		const agentDir = join(root, "agent");
-		const stateDir = join(agentDir, "pi-autotune");
+		const stateDir = join(agentDir, "pi-autoharness");
 		const workDir = join(root, "work");
 		mkdirSync(stateDir, { recursive: true });
 		mkdirSync(workDir, { recursive: true });
@@ -1201,7 +1204,7 @@ else {
 });
 
 test("runPi token-budget steering triggers wrapUpSteer and finalTurnSteer before maxTotalTokens abort", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-autotune-toksteer-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-toksteer-"));
 	try {
 		const steeredPath = join(root, "steered.txt");
 		const fakeTok = join(root, "fake-tok.mjs");
@@ -1392,7 +1395,7 @@ test("editor retries automatically when a model exits with an empty reply or Har
 	const root = tmp();
 	try {
 		const agentDir = join(root, "agent");
-		const stateDir = join(agentDir, "pi-autotune");
+		const stateDir = join(agentDir, "pi-autoharness");
 		const workDir = join(root, "work");
 		mkdirSync(stateDir, { recursive: true });
 		mkdirSync(workDir, { recursive: true });
@@ -1504,7 +1507,7 @@ test("reflect retries once when candidates exist but attempt 1 returns 0 parsed 
 	const root = tmp();
 	try {
 		const agentDir = join(root, "agent");
-		const stateDir = join(agentDir, "pi-autotune");
+		const stateDir = join(agentDir, "pi-autoharness");
 		const workDir = join(root, "work");
 		mkdirSync(stateDir, { recursive: true });
 		mkdirSync(workDir, { recursive: true });

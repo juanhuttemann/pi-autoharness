@@ -1,6 +1,7 @@
+import { cpSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { STATE_DIR_NAME } from "./agentdir.ts";
+import { LEGACY_STATE_DIR_NAME, STATE_DIR_NAME } from "./agentdir.ts";
 import type { Tree } from "./tree.ts";
 import { readJson, writeJson } from "./util.ts";
 
@@ -131,7 +132,16 @@ export interface Paths {
 
 export function paths(agentDir: string): Paths {
 	const cache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
-	return { agentDir, state: join(agentDir, STATE_DIR_NAME), work: join(cache, "pi-autotune") };
+	return { agentDir, state: join(agentDir, STATE_DIR_NAME), work: join(cache, "pi-autoharness") };
+}
+
+/** Copy legacy ~/.pi/agent/pi-autotune state once when pi-autoharness state does not exist yet. */
+export function migrateLegacyStateDir(p: Paths): boolean {
+	if (existsSync(p.state)) return false;
+	const legacy = join(p.agentDir, LEGACY_STATE_DIR_NAME);
+	if (!existsSync(legacy)) return false;
+	cpSync(legacy, p.state, { recursive: true });
+	return true;
 }
 
 export function loadConfig(p: Paths): Config {

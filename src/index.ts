@@ -3,7 +3,7 @@ import { cpSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { configHash } from "./agentdir.ts";
 import { type Args, parseArgs, USAGE } from "./args.ts";
-import { type Config, loadConfig, loadInstalled, paths, saveConfig } from "./config.ts";
+import { type Config, loadConfig, loadInstalled, migrateLegacyStateDir, paths, saveConfig } from "./config.ts";
 import { EDITOR_MAX_TOKENS, Job, REFLECT_MAX_TOKENS, SCOPES, STAGES, type TaskSummary } from "./engine.ts";
 import { activeOverlay, commitLibrary, lastLibraryBackup, undo, undoLibrary } from "./install.ts";
 import { familiarModels, resolveModelId, searchModels, validateModelChoice } from "./pick.ts";
@@ -24,7 +24,7 @@ import { type AblationResult, ablateLibrary, ablationTable } from "./verify.ts";
 
 export default function (pi: ExtensionAPI) {
 	// Inside the pi processes /learn starts (probes, editors) this extension does nothing.
-	if (process.env[CHILD_ENV]) return;
+	if (process.env[CHILD_ENV] || process.env.AUTOTUNE_CHILD) return;
 
 	let ui: ExtensionContext | undefined; // the newest context; old ones go stale on session switch
 	let running: { job: string; abort: AbortController } | undefined;
@@ -54,7 +54,12 @@ export default function (pi: ExtensionAPI) {
 		lastLiveStats = null;
 		frictionHintShown = false;
 		try {
-			ctx.ui.setStatus("autotune-lib", undefined);
+			migrateLegacyStateDir(paths(getAgentDir()));
+		} catch {
+			/* ignore */
+		}
+		try {
+			ctx.ui.setStatus("autoharness-lib", undefined);
 		} catch {
 			/* ignore */
 		}
@@ -84,7 +89,7 @@ export default function (pi: ExtensionAPI) {
 			activeInjection = null;
 			libExtHost.clear();
 			try {
-				ctx.ui.setStatus("autotune-lib", undefined);
+				ctx.ui.setStatus("autoharness-lib", undefined);
 			} catch {
 				/* ignore */
 			}
@@ -114,7 +119,7 @@ export default function (pi: ExtensionAPI) {
 			// Record which library entries were injected as a non-LLM session entry so a later
 			// chained `/learn` knows `original-session.md` ran with these entries active (while ref1 runs bare).
 			try {
-				pi.appendEntry?.("pi-autotune-injected", {
+				pi.appendEntry?.("pi-autoharness-injected", {
 					entries: activeInjection.entries,
 					skills: activeInjection.skills.map((s) => s.name),
 					...(activeInjection.extensions.length
@@ -142,7 +147,7 @@ export default function (pi: ExtensionAPI) {
 				readPaths: [],
 			};
 			try {
-				ctx.ui.setStatus("autotune-lib", `library: ${activeInjection.entries.join(", ")}`);
+				ctx.ui.setStatus("autoharness-lib", `library: ${activeInjection.entries.join(", ")}`);
 			} catch {
 				/* ignore */
 			}
@@ -150,7 +155,7 @@ export default function (pi: ExtensionAPI) {
 			libExtHost.clear();
 			pendingLiveTurn = null;
 			try {
-				ctx.ui.setStatus("autotune-lib", undefined);
+				ctx.ui.setStatus("autoharness-lib", undefined);
 			} catch {
 				/* ignore */
 			}
@@ -761,7 +766,7 @@ export default function (pi: ExtensionAPI) {
 			const reportPath = join(o.p.state, "reports", `${o.jobId}.md`);
 			writeText(reportPath, report);
 			if (o.headless) console.log(report);
-			else pi.sendMessage({ customType: "pi-autotune-report", content: report, display: true, details: { reportPath } });
+			else pi.sendMessage({ customType: "pi-autoharness-report", content: report, display: true, details: { reportPath } });
 
 			if (!hasLibraryChanges) {
 				say("/learn finished: no reusable lesson is supported by the runs, so nothing was added to your library.");

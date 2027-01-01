@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { LEGACY_BEGIN, LEGACY_END, liveBlock, stripOwned } from "../src/agentdir.ts";
+import { migrateLegacyStateDir, paths } from "../src/config.ts";
+import { readSession } from "../src/tasks.ts";
 
 // Pi's "Extension Updates" notice reads the installed package's
 // CHANGELOG.md and shows sections whose `## [x.y.z]` heading is newer
@@ -75,7 +78,7 @@ test("host-provided Pi packages are peerDependencies, never dependencies", () =>
 });
 
 test("Pi's package manager resolves only the extension and does not expose internal prompts", async () => {
-	const tmp = mkdtempSync(join(tmpdir(), "pi-autotune-pkg-"));
+	const tmp = mkdtempSync(join(tmpdir(), "pi-autoharness-pkg-"));
 	try {
 		const pm = new DefaultPackageManager({
 			cwd: tmp,
@@ -91,6 +94,48 @@ test("Pi's package manager resolves only the extension and does not expose inter
 		assert.deepEqual(res.prompts, [], "internal prompts/ files must not be exposed as Pi slash commands");
 		assert.deepEqual(res.skills, []);
 		assert.deepEqual(res.themes, []);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("legacy pi-autotune state, markers, and injected session entries remain compatible", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "pi-autoharness-compat-"));
+	try {
+		const agentDir = join(tmp, "agent");
+		const legacyDir = join(agentDir, "pi-autotune");
+		mkdirSync(join(legacyDir, "library", "demo"), { recursive: true });
+		writeFileSync(join(legacyDir, "config.json"), JSON.stringify({ worker: "mock/worker" }));
+		writeFileSync(join(legacyDir, "library", "demo", "EXPERIENCE.md"), "# Demo\n");
+
+		const p = paths(agentDir);
+		assert.equal(migrateLegacyStateDir(p), true);
+		assert.ok(existsSync(join(p.state, "config.json")));
+		assert.ok(existsSync(join(p.state, "library", "demo", "EXPERIENCE.md")));
+		// Idempotent: second call does not overwrite existing pi-autoharness state.
+		writeFileSync(join(p.state, "config.json"), JSON.stringify({ worker: "new/worker" }));
+		assert.equal(migrateLegacyStateDir(p), false);
+		assert.match(readFileSync(join(p.state, "config.json"), "utf8"), /new\/worker/);
+
+		// Legacy APPEND_SYSTEM.md markers are still read and stripped cleanly.
+		const ap = join(agentDir, "APPEND_SYSTEM.md");
+		writeFileSync(ap, `Keep me\n\n${LEGACY_BEGIN}\nOld rule\n${LEGACY_END}\n`);
+		assert.equal(liveBlock(agentDir), "Old rule");
+		stripOwned(agentDir, { "APPEND_SYSTEM.md": "Old rule" });
+		assert.equal(readFileSync(ap, "utf8").trim(), "Keep me");
+
+		// Legacy pi-autotune-injected session entries are still recognized on replay.
+		const sess = join(tmp, "session.jsonl");
+		writeFileSync(
+			sess,
+			[
+				JSON.stringify({ type: "session", id: "s1", cwd: tmp }),
+				JSON.stringify({ type: "custom", id: "c1", parentId: null, customType: "pi-autotune-injected", data: { entries: ["old-lesson"] } }),
+				JSON.stringify({ type: "message", id: "m1", parentId: "c1", message: { role: "user", content: "fix bug" } }),
+			].join("\n") + "\n",
+		);
+		const parsed = readSession(sess);
+		assert.deepEqual(parsed.injectedEntries, ["old-lesson"]);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}

@@ -5,9 +5,9 @@
  * `sub_agents/<name>/AGENT.md` files. Runs each delegated subagent in its own in-memory
  * `AgentSession` with bounded read-only workspace tools and returns only its final text
  * (big-in / small-out context isolation), inheriting `PI_CODING_AGENT_DIR` so all model
- * calls still route through pi-autotune's Limiter proxy and bubblewrap sandbox.
+ * calls still route through pi-autoharness's Limiter proxy and bubblewrap sandbox.
  */
-export const SUBAGENT_RUNNER_FILE = "extensions/zz-autotune-subagents.ts";
+export const SUBAGENT_RUNNER_FILE = "extensions/zz-autoharness-subagents.ts";
 
 export const SUBAGENT_RUNNER_EXTENSION = `import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

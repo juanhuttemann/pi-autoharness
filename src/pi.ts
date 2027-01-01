@@ -20,7 +20,7 @@ export function piCommand(override?: string[]): string[] {
 	return [exe];
 }
 
-export const CHILD_ENV = "AUTOTUNE_CHILD";
+export const CHILD_ENV = "AUTOHARNESS_CHILD";
 
 export interface PiRun {
 	agentDir: string;
@@ -83,7 +83,7 @@ function buildEnv(agentDir: string, sandboxed = false): NodeJS.ProcessEnv {
 	for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("PI_")) env[k] = v;
 	env.PI_CODING_AGENT_DIR = agentDir;
 	env.PI_SKIP_VERSION_CHECK = "1";
-	env[CHILD_ENV] = "1"; // pi-autotune stays inert inside the pi processes it starts
+	env[CHILD_ENV] = "1"; // pi-autoharness stays inert inside the pi processes it starts
 	if (sandboxed) {
 		// Inside bwrap, `/tmp` is always a writable tmpfs while a host-overridden XDG_CACHE_HOME
 		// or TMPDIR (e.g. under /var/tmp) may sit on a read-only mount and break go/cargo/pip builds.
@@ -162,7 +162,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	let forkScratch: string | null = null;
 	let forkCopyPath: string | null = null;
 	if (useFork) {
-		forkScratch = mkdtempSync(join(tmpdir(), "pi-autotune-fork-"));
+		forkScratch = mkdtempSync(join(tmpdir(), "pi-autoharness-fork-"));
 		forkCopyPath = join(forkScratch, "base.jsonl");
 		copyFileSync(r.forkSession!.sessionFile, forkCopyPath);
 	}

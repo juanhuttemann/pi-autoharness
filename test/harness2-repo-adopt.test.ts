@@ -14,7 +14,7 @@ import type { Task } from "../src/tasks.ts";
 import { treeDiversity } from "../src/tree.ts";
 import { rmrf } from "../src/util.ts";
 
-const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-h2-adopt-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autoharness-h2-adopt-"));
 
 test("OBS_EDITOR_MAX >= 10_000 preserves 6KB observations intact and tags oversized clips as render truncation", () => {
 	assert.ok(OBS_EDITOR_MAX >= 10_000, `expected OBS_EDITOR_MAX >= 10_000, got ${OBS_EDITOR_MAX}`);
@@ -149,7 +149,7 @@ test("/learn on an empty session whose jsonl file does not exist yet shows a fri
 	assert.ok(handler, "expected /learn command handler to be registered");
 
 	const notices: Array<{ msg: string; level: string }> = [];
-	const missingFile = join(tmpdir(), `pi-autotune-missing-session-${Date.now()}.jsonl`);
+	const missingFile = join(tmpdir(), `pi-autoharness-missing-session-${Date.now()}.jsonl`);
 	await handler!("--yes", {
 		hasUI: true,
 		cwd: process.cwd(),
@@ -170,7 +170,7 @@ test("/learn on an empty session whose jsonl file does not exist yet shows a fri
 test("Job integration: autotrigger avoids retry, adoption.json reaches reflector, diversity logged, and verdict tripwire blocks contaminated EXPERIENCE.md", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-h2.mjs");
 	const auditPath = join(root, "reflect-audit.json");

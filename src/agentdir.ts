@@ -10,13 +10,21 @@ import { mkdirp, rmrf, runProc, sha256, writeJson } from "./util.ts";
 
 const ALWAYS_ON_SET = new Set<string>(ALWAYS_ON_FILES);
 
-export const STATE_DIR_NAME = "pi-autotune";
-export const BEGIN = "<!-- pi-autotune:begin -->";
-export const END = "<!-- pi-autotune:end -->";
+export const STATE_DIR_NAME = "pi-autoharness";
+export const LEGACY_STATE_DIR_NAME = "pi-autotune";
+export const BEGIN = "<!-- pi-autoharness:begin -->";
+export const END = "<!-- pi-autoharness:end -->";
+export const LEGACY_BEGIN = "<!-- pi-autotune:begin -->";
+export const LEGACY_END = "<!-- pi-autotune:end -->";
 
 /** Entries of the real agent dir that never go into a copy. */
 const SKIP = (name: string) =>
-	name === "sessions" || name === "auth.json" || name === STATE_DIR_NAME || /\.bak/.test(name) || name === ".DS_Store";
+	name === "sessions" ||
+	name === "auth.json" ||
+	name === STATE_DIR_NAME ||
+	name === LEGACY_STATE_DIR_NAME ||
+	/\.bak/.test(name) ||
+	name === ".DS_Store";
 
 export async function cloneDir(src: string, dst: string, allowHardlinks: boolean): Promise<void> {
 	// Copy-on-write when the filesystem supports it (btrfs, xfs, APFS): near-free and safe.
@@ -37,7 +45,10 @@ export async function cloneDir(src: string, dst: string, allowHardlinks: boolean
 export function liveBlock(dir: string): string | null {
 	const ap = join(dir, "APPEND_SYSTEM.md");
 	if (!existsSync(ap)) return null;
-	const m = new RegExp(`${BEGIN}\\n?([\\s\\S]*?)\\n?${END}`).exec(readFileSync(ap, "utf8"));
+	const text = readFileSync(ap, "utf8");
+	const m =
+		new RegExp(`${BEGIN}\\n?([\\s\\S]*?)\\n?${END}`).exec(text) ??
+		new RegExp(`${LEGACY_BEGIN}\\n?([\\s\\S]*?)\\n?${LEGACY_END}`).exec(text);
 	return m ? m[1] : null;
 }
 
@@ -46,7 +57,7 @@ export function stripOwned(dir: string, owned: Tree): void {
 	const ap = join(dir, "APPEND_SYSTEM.md");
 	if (existsSync(ap)) {
 		const cur = readFileSync(ap, "utf8");
-		const re = new RegExp(`\\n*${BEGIN}[\\s\\S]*?${END}\\n?`, "g");
+		const re = new RegExp(`\\n*(?:${BEGIN}[\\s\\S]*?${END}|${LEGACY_BEGIN}[\\s\\S]*?${LEGACY_END})\\n?`, "g");
 		const next = cur.replace(re, "\n").replace(/\n{3,}/g, "\n\n");
 		if (next !== cur) {
 			if (next.trim()) writeFileSync(ap, next.replace(/^\n+/, ""));

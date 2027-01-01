@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg id="learn-flow-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 464" width="1120" height="464" role="img" aria-labelledby="learn-flow-title learn-flow-desc">
-  <title id="learn-flow-title">pi-autotune Harness² Flow</title>
-  <desc id="learn-flow-desc">Horizontal two-row monochrome flowchart of the pi-autotune Harness² loop: Snapshot and Baseline, Propose with workflow and domain editors (x k, opt-in code), Sandbox Probe, Compose and harness-blind Artifact Selection, Reflect into EXPERIENCE.md and _edits, persistent Experience Library saved after user confirmation, and automatic per-prompt retrieval via before_agent_start.</desc>
+  <title id="learn-flow-title">pi-autoharness Harness² Flow</title>
+  <desc id="learn-flow-desc">Horizontal two-row monochrome flowchart of the pi-autoharness Harness² loop: Snapshot and Baseline, Propose with workflow and domain editors (x k, opt-in code), Sandbox Probe, Compose and harness-blind Artifact Selection, Reflect into EXPERIENCE.md and _edits, persistent Experience Library saved after user confirmation, and automatic per-prompt retrieval via before_agent_start.</desc>
 
   <defs>
     <filter id="learn-shadow" x="-6%" y="-8%" width="112%" height="122%">

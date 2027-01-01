@@ -18,7 +18,7 @@ import { loadFolderTasks } from "../src/tasks.ts";
 import { rmrf } from "../src/util.ts";
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), "fake-pi.mjs");
-const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-plat-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autoharness-plat-"));
 
 function makeTask(root: string, name: string, text: string): string {
 	const d = join(root, name);
@@ -32,7 +32,7 @@ function makeTask(root: string, name: string, text: string): string {
 async function newJob(id: string, overrides: Partial<typeof DEFAULTS> = {}) {
 	const agent = tmp();
 	writeFileSync(join(agent, "settings.json"), "{}");
-	const paths: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+	const paths: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work: tmp() };
 	const limiter = new Limiter(() => 1);
 	await limiter.start();
 	const job = new Job(id, {
@@ -217,7 +217,7 @@ test("surface: prompts/<name>.md and settings.overlay.json validation, merge, st
 	try {
 		const origSettings = JSON.stringify({ defaultProvider: "my-prov", defaultTools: ["read", "bash", "edit", "write"] }, null, 2);
 		writeFileSync(join(agent, "settings.json"), origSettings);
-		const p: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+		const p: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work: tmp() };
 		install(p, good, "job-settings");
 		assert.ok(existsSync(join(agent, "prompts", "audit-diff.md")));
 		const merged = JSON.parse(readFileSync(join(agent, "settings.json"), "utf8")) as Record<string, unknown>;

@@ -6,8 +6,8 @@
 export const CANARY_EXTENSION = `import { createServer } from "node:http";
 import { appendFileSync } from "node:fs";
 export default async function (pi) {
-	const steps = JSON.parse(process.env.AUTOTUNE_CANARY_STEPS);
-	const log = process.env.AUTOTUNE_CANARY_LOG;
+	const steps = JSON.parse(process.env.AUTOHARNESS_CANARY_STEPS);
+	const log = process.env.AUTOHARNESS_CANARY_LOG;
 	let n = 0;
 	const srv = createServer((req, res) => {
 		let body = "";

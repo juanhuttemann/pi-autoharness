@@ -12,7 +12,7 @@ import { loadFolderTasks } from "../src/tasks.ts";
 import { ablateLibrary } from "../src/verify.ts";
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), "fake-pi.mjs");
-const tmp = () => mkdtempSync(join(tmpdir(), "pi-autotune-eng-"));
+const tmp = () => mkdtempSync(join(tmpdir(), "pi-autoharness-eng-"));
 
 function task(root: string, name: string, text: string): string {
 	const d = join(root, name);
@@ -27,7 +27,7 @@ function task(root: string, name: string, text: string): string {
 async function newJob(id: string, state?: Paths) {
 	const agent = state?.agentDir ?? tmp();
 	writeFileSync(join(agent, "settings.json"), "{}");
-	const paths: Paths = state ?? { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+	const paths: Paths = state ?? { agentDir: agent, state: join(agent, "pi-autoharness"), work: tmp() };
 	const limiter = new Limiter(() => 1);
 	await limiter.start();
 	const log: string[] = [];
@@ -119,7 +119,7 @@ test("run slots: whole runs per provider are capped at the configured concurrenc
 	const root = tmp();
 	const agent = tmp();
 	const work = tmp();
-	const paths2: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work };
+	const paths2: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work };
 	writeFileSync(join(agent, "settings.json"), "{}");
 	const limiter = new Limiter((p) => (p === "fake" ? 2 : 1));
 	await limiter.start();
@@ -274,7 +274,7 @@ test("k > 1 parallel recursion is wired end to end: multiple composers + anonymi
 	const root = tmp();
 	const agent = tmp();
 	writeFileSync(join(agent, "settings.json"), "{}");
-	const paths: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+	const paths: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work: tmp() };
 	const limiter = new Limiter(() => 1);
 	await limiter.start();
 	const stages: string[] = [];

@@ -1,7 +1,7 @@
 {
-  "name": "pi-autotune",
-  "version": "0.5.0",
-  "description": "/learn for Pi: improves your model's harness (rules, domain memory, skills, scripts, subagents, templates, settings, opt-in extensions) using Harness².",
+  "name": "pi-autoharness",
+  "version": "0.6.0",
+  "description": "/learn for Pi: automatic recursive harness engineering (Harness²) — builds verified skills, scripts, and guardrails with zero bloat.",
   "type": "module",
   "keywords": [
     "pi-package",
@@ -9,17 +9,22 @@
     "pi",
     "coding-agent",
     "harness",
-    "self-improvement"
+    "harness-engineering",
+    "autoharness",
+    "harness2",
+    "agent-skills",
+    "self-improvement",
+    "local-llm"
   ],
   "license": "MIT",
   "author": "Juan Hüttemann",
-  "homepage": "https://github.com/juanhuttemann/pi-autotune#readme",
+  "homepage": "https://github.com/juanhuttemann/pi-autoharness#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/juanhuttemann/pi-autotune.git"
+    "url": "git+https://github.com/juanhuttemann/pi-autoharness.git"
   },
   "bugs": {
-    "url": "https://github.com/juanhuttemann/pi-autotune/issues"
+    "url": "https://github.com/juanhuttemann/pi-autoharness/issues"
   },
   "files": [
     "src/",

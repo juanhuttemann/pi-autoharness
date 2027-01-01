@@ -30,7 +30,7 @@ jobs:
         run: npm run typecheck
       - name: Test
         env:
-          AUTOTUNE_REQUIRE_SANDBOX: "1"
+          AUTOHARNESS_REQUIRE_SANDBOX: "1"
         run: npm test
       - name: Verify npm tarball
         run: npm pack --dry-run

@@ -25,8 +25,8 @@ const opt = (name, dflt) => {
 	const i = argv.indexOf(name);
 	return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
-const improver = opt("--improver", process.env.PI_AUTOTUNE_IMPROVER ?? process.env.PI_AUTOTUNE_MODEL ?? null);
-const worker = opt("--worker", process.env.PI_AUTOTUNE_WORKER ?? null);
+const improver = opt("--improver", process.env.PI_AUTOHARNESS_IMPROVER ?? process.env.PI_AUTOHARNESS_MODEL ?? null);
+const worker = opt("--worker", process.env.PI_AUTOHARNESS_WORKER ?? null);
 const answer = opt("--answer", "no"); // the final Apply prompt; "yes" installs into the live pi
 const verifyDir = opt("--verify", null);
 const runs = opt("--runs", null);
@@ -36,12 +36,12 @@ const probes = opt("--probes", null);
 const yes = argv.includes("--yes");
 const pin = argv.includes("--pin");
 const sessionFile = opt("--session", null);
-const repo = process.env.PI_AUTOTUNE_REPO || resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repo = process.env.PI_AUTOHARNESS_REPO || resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const agentDir = process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
 // Only write config.json when explicitly asked (--pin or --worker); never silently overwrite
 // a user's model choices with a hardcoded provider.
 if (pin || worker) {
-	const cfgDir = join(agentDir, "pi-autotune");
+	const cfgDir = join(agentDir, "pi-autoharness");
 	const cfgPath = join(cfgDir, "config.json");
 	try {
 		const cur = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
@@ -142,7 +142,7 @@ child.stdout.on("data", (c) => {
 				send({ type: "extension_ui_response", id: ev.id, value: improver || "" });
 			}
 		}
-		if (ev.type === "message_end" && ev.message?.customType === "pi-autotune-report") {
+		if (ev.type === "message_end" && ev.message?.customType === "pi-autoharness-report") {
 			sawReport = true;
 			finishAfter(5000, 0);
 		}

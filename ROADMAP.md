@@ -1,6 +1,6 @@
-# pi-autotune Roadmap
+# pi-autoharness Roadmap
 
-`pi-autotune` implements Harness² (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) for [Pi](https://docs.earendil.com/pi/latest/). It improves the harness around a frozen model without ground-truth verifiers during learning.
+`pi-autoharness` (formerly `pi-autotune`) implements Harness² (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) for [Pi](https://docs.earendil.com/pi/latest/). It improves the harness around a frozen model without ground-truth verifiers during learning.
 
 This roadmap records shipped milestones through `v0.4.7`. Evaluations follow [research/PROGRAM.md](research/PROGRAM.md) and [research/eval_harness2.ts](research/eval_harness2.ts).
 
@@ -75,4 +75,4 @@ This roadmap records shipped milestones through `v0.4.7`. Evaluations follow [re
 - [x] **Planned reflector budgets (`src/config.ts`, `src/engine.ts`):** Added `reflectMaxTurns` and `reflectMaxTokens` with dynamic scaling from reused library entries (`30`–`45` turns, `2M`–`4M` tokens), plus early-stop logging.
 - [x] **Clean-shutdown `rc` normalization (`src/pi.ts`, `src/util.ts`):** Preserved `runProc().code === null` on `settle` kill while normalizing settled `runPi()` / clean `runPiRpc()` exits to `rc = 0`.
 - [x] **Domain slugging & `<tool_call>` recovery (`src/library.ts`, `src/engine.ts`, `test/engine.test.ts`):** Fixed `domainOf()` to extract backticked/leading domain labels instead of slugifying explanatory notes, added a 1-retry guard in `reflect()` on raw `<tool_call>` text leaks, and eliminated the `run slots` counter race.
-- [x] **Repo-local dogfooding skill (`.agents/skills/pi-autotune-dev/SKILL.md`):** Added the unattended `/learn` dogfooding loop with autonomous prompt generation, root-cause recovery, and unseen-task variance checks.
+- [x] **Repo-local dogfooding skill (`.agents/skills/pi-autoharness-dev/SKILL.md`):** Added the unattended `/learn` dogfooding loop with autonomous prompt generation, root-cause recovery, and unseen-task variance checks.

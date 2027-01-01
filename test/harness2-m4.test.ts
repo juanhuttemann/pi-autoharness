@@ -85,7 +85,7 @@ test("M4.1: Library aggregates <edits> into INDEX.md track record and EDITS.md w
 test("M4.1 end-to-end: editors and reflector receive INDEX.md track record and EDITS.md from earlier NO_EXPERIENCE task", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-m4-edits.mjs");
 	const seenByT2 = join(root, "seen-by-t2.json");
@@ -222,7 +222,7 @@ else {
 test("M4.2: k=1 harness-blind Final Selection catches silent regression on novel final1 and respects off/novel/always", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-m4-k1sel.mjs");
 	const auditPath = join(root, "selector-audit.json");
@@ -438,17 +438,17 @@ test("M4.3: C2 GUARDRAILS.md and C4 TOOL_GUIDANCE.md share alwaysOnMax cap and r
 	// Template braces & marker guards apply to GUARDRAILS.md and TOOL_GUIDANCE.md
 	const bad = {
 		"GUARDRAILS.md": "Never emit {{placeholder}}.\n",
-		"TOOL_GUIDANCE.md": "<!-- pi-autotune:begin -->\n",
+		"TOOL_GUIDANCE.md": "<!-- pi-autoharness:begin -->\n",
 	};
 	const badErrs = validate(bad, V);
 	assert.ok(badErrs.some((e) => e.includes("GUARDRAILS.md contains template braces")));
-	assert.ok(badErrs.some((e) => e.includes("TOOL_GUIDANCE.md must not contain pi-autotune markers")));
+	assert.ok(badErrs.some((e) => e.includes("TOOL_GUIDANCE.md must not contain pi-autoharness markers")));
 
 	// install -> activeOverlay -> undo -> applyOverlay -> stripOwned round-trip
 	const agent = tmp();
 	try {
 		writeFileSync(join(agent, "APPEND_SYSTEM.md"), "User personal rule.\n");
-		const p: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+		const p: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work: tmp() };
 		install(p, good, "job-m4-c24");
 		const liveApp = readFileSync(join(agent, "APPEND_SYSTEM.md"), "utf8");
 		assert.match(liveApp, /User personal rule\./);

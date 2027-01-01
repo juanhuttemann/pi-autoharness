@@ -13,9 +13,9 @@ const FAKE = join(dirname(fileURLToPath(import.meta.url)), "fake-pi.mjs");
 test("per-editor turn and token bounds are finite and piContext is skipped without extensions", async () => {
 	assert.ok(EDITOR_MAX_TURNS > 0 && EDITOR_MAX_TURNS <= 20);
 	assert.ok(EDITOR_MAX_TOKENS > 0 && EDITOR_MAX_TOKENS <= 1_500_000);
-	const agent = mkdtempSync(join(tmpdir(), "pi-autotune-edbud-"));
+	const agent = mkdtempSync(join(tmpdir(), "pi-autoharness-edbud-"));
 	writeFileSync(join(agent, "settings.json"), "{}");
-	const paths: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: mkdtempSync(join(tmpdir(), "pi-autotune-edbudw-")) };
+	const paths: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work: mkdtempSync(join(tmpdir(), "pi-autoharness-edbudw-")) };
 	const limiter = new Limiter(() => 1);
 	await limiter.start();
 	let sawPiDir = false;

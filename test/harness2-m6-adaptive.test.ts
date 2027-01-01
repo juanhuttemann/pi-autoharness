@@ -152,7 +152,7 @@ test("M6 decideAdaptiveBudget: fast_exit, standard, and failure-triggered escala
 test("M6 end-to-end: adaptiveBudget fast-exits clean runs with 0 editors and escalates budget-hit runs to parallel k=2", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-m6.mjs");
 	const editorLog = join(root, "editors.log");

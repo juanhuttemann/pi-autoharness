@@ -325,7 +325,7 @@ export function retrieveForPrompt(
 				filePath,
 				baseDir: dirname(filePath),
 				sourceInfo: createSyntheticSourceInfo(filePath, {
-					source: "pi-autotune",
+					source: "pi-autoharness",
 					scope: "user",
 					origin: "package",
 					baseDir: dirname(filePath),
@@ -383,7 +383,7 @@ export function retrieveForPrompt(
 	let sectionText = "";
 	if (blocks.length) {
 		const header =
-			"Relevant lessons retrieved from your pi-autotune Experience Library. Treat details from prior tasks as hypotheses to verify in this repo, not facts.\n\n";
+			"Relevant lessons retrieved from your pi-autoharness Experience Library. Treat details from prior tasks as hypotheses to verify in this repo, not facts.\n\n";
 		const body = blocks.join("\n\n");
 		const full = header + body;
 		sectionText = full.length <= maxChars ? full : `${full.slice(0, Math.max(0, maxChars - 18)).trimEnd()}\n\n…(truncated)`;
@@ -416,7 +416,7 @@ export function applyPromptInjection(options: NormalizedBuildSystemPromptOptions
 		}
 	}
 	if (inj.sectionText) {
-		options.sections["pi-autotune-library"] = inj.sectionText;
+		options.sections["pi-autoharness-library"] = inj.sectionText;
 	}
 	// If an earlier before_agent_start extension already set `forceSystemPrompt` (e.g. by returning
 	// `{ systemPrompt: ... }`), Pi's forced-prompt projection sends ONLY `forceSystemPrompt` on the
@@ -445,7 +445,7 @@ export function applyPromptInjection(options: NormalizedBuildSystemPromptOptions
 			}
 		}
 		if (inj.sectionText) {
-			extra.push(`<pi-autotune-library>\n${inj.sectionText}\n</pi-autotune-library>`);
+			extra.push(`<pi-autoharness-library>\n${inj.sectionText}\n</pi-autoharness-library>`);
 		}
 		if (extra.length) {
 			options.forceSystemPrompt = `${options.forceSystemPrompt.trimEnd()}\n\n${extra.join("\n\n")}`;

@@ -1,8 +1,14 @@
 # Changelog
 
-All notable user-facing changes to `pi-autotune` are documented here.
+All notable user-facing changes to `pi-autoharness` (formerly `pi-autotune`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
+
+## [0.6.0] - 2027-01-01
+
+### Changed
+- **Renamed package from `pi-autotune` to `pi-autoharness`:** Updated npm package name, repository metadata, runtime state/cache directories (`~/.pi/agent/pi-autoharness/`, `~/.cache/pi-autoharness/`), prompt section keys (`pi-autoharness-library`), environment variables (`AUTOHARNESS_*`), and docs; moved internal dev workflow to [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Backward-compatible migration for existing `pi-autotune` users:** Automatically copies legacy `~/.pi/agent/pi-autotune/` state into `~/.pi/agent/pi-autoharness/` on first start if the new directory does not exist yet, recognizes legacy `<!-- pi-autotune:begin/end -->` markers and `pi-autotune-injected` session entries, masks both old and new state/cache directories inside `bubblewrap` sandboxes, and accepts legacy `AUTOTUNE_ALLOW_UNSANDBOXED` / `AUTOTUNE_REQUIRE_SANDBOX` env vars as fallbacks.
 
 ## [0.5.0] - 2027-01-01
 

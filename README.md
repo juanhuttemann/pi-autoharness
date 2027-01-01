@@ -1,41 +1,51 @@
-# pi-autotune
+# pi-autoharness
 
-`pi-autotune` is a [Pi](https://docs.earendil.com/pi/latest/) extension implementing **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)). Your model weights stay frozen; `pi-autotune` improves the harness around your model (rules, skills, helper scripts, memory, subagents, templates, settings, and opt-in extensions) and builds a reusable library of what works across tasks.
+**`/learn` for [Pi](https://docs.earendil.com/pi/latest/): automatically turn rough coding sessions into reusable skills, helper scripts, and guardrails without changing your model weights.**
+
+When Pi repeats a mistake or struggles on a task, run `/learn`. `pi-autoharness` (formerly `pi-autotune`) implements **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)): it replays the session inside a sandboxed scratch copy without looking at any test suite, builds and probes candidate harness edits around your frozen model, compares deliverables blindly against the unmodified baseline, and saves verified executable components into your local Experience Library.
+
+On future prompts, matching lessons load for that run only. Unrelated prompts run with zero injected tokens.
+
+```bash
+pi install npm:pi-autoharness
+```
+
+On Linux, install `bubblewrap` for sandboxed runs. On first run, it asks once which model should review runs and propose improvements (using the same model you code with works well, or pair a fast/local daily model with a sharper reviewer).
+
+## What `/learn` Actually Builds (Benchmarks)
+
+Evaluated grader-blind on third-party [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) tasks via [Harbor](https://github.com/harbor-framework/harbor) (strictly outside this repo, with `/tests/` unmounted during `/learn`):
+
+| Task / Study | Base Pi | After `/learn` | What `/learn` built & observed |
+| --- | ---: | ---: | --- |
+| `db-wal-recovery` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`6/6` (`100%`)** | Authored a copy-first `sqlite-wal-recovery` skill and decoder script. Model opened it on `6/6` runs (`p = 0.0022`, `$0.0029/run`). |
+| `regex-log` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`1/6` (`17%`)** | Authored a `pattern-run-check.ts` Pi extension that fired live on `6/6` runs, preventing premature untested quits after 3 turns. |
+| Paired failed tasks total (`18` runs/arm) | `0/18` (`0.0%`) | **`7/18` (`38.9%`)** | 2 gains, 0 losses, 1 tie (`p = 0.0076`). Unproven skills were filtered out automatically. |
+| Selectivity on 10 unrelated tasks (`20` runs) | — | **`0/20` false injections** | Non-matching prompts ran untouched with zero extra tokens. |
+| Local 35B cross-model transfer (`qwen4-35b`) | `51.6%` | **`83.5%` (`+31.9` pts)** | Reused a 2-entry library learned by DeepSeek Flash with zero regressions. |
+| Hard-12 suite (`deepseek-v4.1-flash`, 24 runs) | `70.8%` | `66.7%` (flat, `p = 1.00`) | Cut avg tool errors (`1.67 -> 1.26`) and cost (`$0.64 -> $0.58`), though single-pass `/learn` did not lift pass rate on hidden-spec tasks. |
+
+See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results, caveats, and exact reproduction commands.
+
+## How It Works
 
 ![How Harness² works](docs/learn-flow.svg)
 
-## Install
-
-```bash
-pi install npm:pi-autotune
-```
-
-On Linux, install `bubblewrap` for sandboxed runs. On first run, it asks once which model should review runs and propose improvements (using the same model you code with works well).
-
-## How to Use It
-
-Use Pi normally. When you finish a saved session where Pi hit repeated errors, wasted turns, or needed steering, run:
-
-```text
-/learn
-```
-
-Pi asks to confirm the estimated worker runs and improver sessions before starting, replays the session in a sandboxed scratch copy in the background, tests workflow or tool-use fixes, and shows you a report with the full staged content before saving anything to your Experience Library (`~/.pi/agent/pi-autotune/library/`).
-
-On future prompts, `pi-autotune` checks your library automatically before Pi starts:
-- If an entry matches your current prompt and repo, Pi loads its skills and concise guidance for **that run only** (shown in the footer as `library: <entry>`) and records observable live-run outcomes (tool errors and user aborts) so troubled lessons are flagged in `/learn library`.
-- If nothing matches, nothing is injected, so unrelated prompts run with zero extra prompt bloat.
-
-You do not need to run `/reload`. Replays require `bubblewrap` sandboxing on Linux by default so replayed prompts cannot touch your real project files (see Safety and Isolation below).
+1. **Use Pi normally.** When Pi hits repeated tool friction during a live turn, `pi-autoharness` notifies you that the session is worth capturing.
+2. **Run `/learn`.** Confirm the estimated worker runs and improver sessions before starting. `pi-autoharness` replays the session in a sandboxed scratch copy, proposes and probes targeted harness components, and compares rendered deliverables blindly against the unmodified base run.
+3. **Review before saving.** You see the full staged component files and `EXPERIENCE.md` in the report before approving. Nothing touches your global system prompt, and `/learn undo` reverts the last save anytime.
+4. **Automatic scoped retrieval.** Before future prompts start, `pi-autoharness` checks your Experience Library (`~/.pi/agent/pi-autoharness/library/`):
+   - Matching entries mount their skills and concise guidance for **that run only** (shown in the footer as `library: <entry>`) and record live-run tool errors and user aborts so troubled lessons are flagged in `/learn library`.
+   - Unrelated prompts receive zero injection. You do not need to run `/reload`.
 
 ### Worker vs. Improver Models
 
-Following Harness², `pi-autotune` separates the **worker** (the frozen model that solves your tasks) from the **improver** (the model that reads trajectories and diffs, proposes and composes harness edits, chooses among deliverables blindly, and updates the Experience Library). Both setups work:
+Following Harness², `pi-autoharness` separates the **worker** (the frozen model that solves your tasks) from the **improver** (the model that reads trajectories and diffs, proposes and composes harness edits, chooses among deliverables blindly, and updates the Experience Library). Both setups work:
 
 - **Same model for both (`worker == improver`):** Works well when your daily model is strong at careful code review and diff auditing (Harness² demonstrates self-improvement with no stronger-editor requirement).
 - **Split worker + improver:** Often the best cost/quality trade-off when you code with a fast, inexpensive, or local model — keep that fast model as `worker`, and pick a sharper reasoning model as `improver` so rollout audits, blind deliverable selection, and reflection stay thorough while everyday work stays fast and cheap.
 
-Switch either model anytime with `/learn model`, or set them in `~/.pi/agent/pi-autotune/config.json`:
+Switch either model anytime with `/learn model`, or set them in `~/.pi/agent/pi-autoharness/config.json`:
 
 ```json
 {
@@ -62,7 +72,7 @@ Switch either model anytime with `/learn model`, or set them in `~/.pi/agent/pi-
 
 If `bubblewrap` is unavailable or fails (including on macOS), `/learn` **refuses to run** unless you explicitly opt in with `/learn --allow-unsandboxed` or `"allowUnsandboxed": true` in `config.json`. Prompts are replayed verbatim (including absolute file paths), so an unsandboxed replay runs with your user permissions and can overwrite real files outside the scratch copy. Both the start notice and final report prominently flag unsandboxed runs. Also, `/learn` replays your session's prompts with network access enabled, so avoid running `/learn` on sessions that mutated external or live systems (deploys, publishes, external APIs).
 
-**Staged library updates, full review before saving.** `/learn` stages Experience Library changes and asks before saving them to `~/.pi/agent/pi-autotune/library/`, printing the full staged component files and `EXPERIENCE.md` in the report. Saving merges only the entries changed by the job so mid-job retirements or additions from other sessions are not undone. `/learn undo` restores the previous library backup, and `/learn library retire <entry>` stops a lesson from loading immediately.
+**Staged library updates, full review before saving.** `/learn` stages Experience Library changes and asks before saving them to `~/.pi/agent/pi-autoharness/library/`, printing the full staged component files and `EXPERIENCE.md` in the report. Saving merges only the entries changed by the job so mid-job retirements or additions from other sessions are not undone. `/learn undo` restores the previous library backup, and `/learn library retire <entry>` stops a lesson from loading immediately.
 
 **Model requests.** A local proxy limits concurrent requests per provider across the processes a job starts. The default is one request at a time for local servers and four for cloud providers.
 
@@ -70,11 +80,11 @@ If `bubblewrap` is unavailable or fails (including on macOS), `/learn` **refuses
 
 | Location | Contents |
 | --- | --- |
-| `~/.pi/agent/pi-autotune/config.json` | Model choices, request limits, and other extension settings |
-| `~/.pi/agent/pi-autotune/library/` | Reusable lessons, the library index, and archived entries |
-| `~/.pi/agent/pi-autotune/reports/` | Job reports and diffs |
-| `~/.pi/agent/pi-autotune/backups/` | Backups for `/learn undo` |
-| `~/.cache/pi-autotune/` | Scratch workspaces and run logs. If set, `XDG_CACHE_HOME` replaces `~/.cache`. |
+| `~/.pi/agent/pi-autoharness/config.json` | Model choices, request limits, and other extension settings (migrates automatically from `~/.pi/agent/pi-autotune/` on first start) |
+| `~/.pi/agent/pi-autoharness/library/` | Reusable lessons, the library index, and archived entries |
+| `~/.pi/agent/pi-autoharness/reports/` | Job reports and diffs |
+| `~/.pi/agent/pi-autoharness/backups/` | Backups for `/learn undo` |
+| `~/.cache/pi-autoharness/` | Scratch workspaces and run logs. If set, `XDG_CACHE_HOME` replaces `~/.cache`. |
 
 ### Optional settings
 
@@ -93,7 +103,7 @@ Edit `config.json` to adjust retrieval, budgets, and what Pi can propose.
 
 ## What a Library Entry Can Contain
 
-Each entry under `~/.pi/agent/pi-autotune/library/<entry>/harness/` can store reusable components that load on demand when a future prompt matches:
+Each entry under `~/.pi/agent/pi-autoharness/library/<entry>/harness/` can store reusable components that load on demand when a future prompt matches:
 
 | File or directory | What it's for |
 | --- | --- |
@@ -108,81 +118,6 @@ Each entry under `~/.pi/agent/pi-autotune/library/<entry>/harness/` can store re
 | `settings.overlay.json` | Selected changes to default tools, thinking level, and context compaction. |
 | `extensions/<name>.ts` and `extensions/<name>.check.json` | Custom tools, hooks, and completion checks (requires `enableExtensions: true` and offline canary checks in Pi). |
 
-## Benchmarks
-
-We periodically evaluate `pi-autotune` against third-party [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) tasks via [Harbor](https://github.com/harbor-framework/harbor) (kept strictly outside this repo, with `/tests/` unmounted during `/learn`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results (gains, losses, caveats, and commands to reproduce).
-
 ## Development
 
-From a local checkout, install dependencies and start Pi with the extension loaded from source:
-
-```bash
-npm install
-pi -e ./src/index.ts
-```
-
-Run the type checker and unit tests (no model calls required):
-
-```bash
-npm run typecheck
-npm test
-```
-
-On Linux with `bubblewrap` installed, enforce the full sandbox and real-Pi extension suite (fails instead of skipping if `bwrap` is unavailable):
-
-```bash
-npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test
-```
-
-To run the tests in temporary Pi and cache directories without copying credentials:
-
-```bash
-npm run pi:isolated -- --test --clean --no-auth
-```
-
-### Development & Benchmarking Workflow
-
-Repo-local development guidelines live in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md) (excluded from the published npm package) and pair two loops:
-
-1. **External battle-tested benchmarks (outside this repo):** Periodically run paired Base → grader-blind `/learn` (no `/tests/` mounted) → Post-`/learn` A/B runs on real third-party suites (such as `terminal-bench@2.0` via [Harbor](https://github.com/harbor-framework/harbor) + Podman/Docker) to expose real OS/container, retrieval, and sibling-extension bugs and verify genuine pass-rate gains.
-2. **Targeted local `/learn` repros:** Use isolated scratch runs under `/var/tmp/pi-autotune-dogfood/` for fast 2-minute repros of specific Harness² surfaces (`extensions`, `sub_agents`, `skills`, `scripts`, `prompts`, chained `/learn`, and wire-level checks alongside sibling `{ systemPrompt }` extensions).
-
-To run this workflow from a plain `pi --no-extensions` session in the repo root (so the extension under test never hooks your outer dev session), copy-paste:
-
-```text
-Follow `.agents/skills/pi-autotune-dev/SKILL.md` to harden and benchmark `pi-autotune`.
-
-Setup (before Cycle 1):
-- Run a quick preflight check (git checkout of pi-autotune, `node_modules` installed,
-  `bwrap --version`, `~/.pi/agent/auth.json` present, plus `harbor --version` and
-  `podman`/`docker` if running external benchmarks; report anything missing).
-- Ask me which `--worker` and `--improver` models (`provider/model` IDs) I want to use,
-  and whether to run the external Harbor benchmark loop (Section 1) or targeted local
-  repros (Section 2). Once I confirm, run unattended without pausing again.
-
-Rules:
-- Treat `research/references/paper-method.md` and Harness² (arXiv:2610.14224v1) as the
-  bible: never mount `/tests/` or let grader scores steer `/learn`; keep deliverable
-  selection harness-blind and per-task Experience Library isolation intact.
-- Keep all external Harbor adapters, job logs, and test arms strictly outside this repo
-  (e.g. `~/pi-autotune-bench/`), and isolate local scratch runs (`PI_CODING_AGENT_DIR`,
-  `PI_AGENT_DIR`, `XDG_CACHE_HOME`) under `/var/tmp/pi-autotune-dogfood/` without ever
-  touching live `~/.pi/agent` or `~/.cache/pi-autotune`.
-- Always verify wire-level delivery (Turn-1 input tokens, actual `SKILL.md`/script reads,
-  scoped extension dispatch, and coexistence with sibling `{ systemPrompt }` extensions)
-  — never rely on session transcripts alone.
-- Diagnose every real bug, container/sandbox edge case, prompt/validator friction, or
-  retrieval misfire in `src/` or `prompts/`, add focused regression tests, and evolve
-  `.agents/skills/pi-autotune-dev/SKILL.md` when new operational lessons appear.
-- Proactively commit, tag, and publish verified fixes (`patch`) and benchmark-validated gains
-  (`minor`) to `origin` (`CHANGELOG.md`, `npm version patch|minor --no-git-tag-version`,
-  annotated `v<version>` tag, `git push --follow-tags`) whenever
-  `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and
-  0 skips (honor `.githooks/commit-msg` with plain commit messages, no AI trailers; never
-  modify frozen files in `research/manifest.json`).
-- When a clean external benchmark pass finishes, update `docs/BENCHMARKS.md` with
-  plain-English dated results (version, commit SHA, gains AND losses, steps, tool
-  errors, cost, and reproducible Harbor command).
-```
-
-See the [research protocol](research/PROGRAM.md) for offline benchmark evaluation procedures, the [changelog](CHANGELOG.md) for release history, and the [roadmap](ROADMAP.md) for milestone status.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, sandboxed test commands, and the external Harbor benchmarking workflow. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for benchmark results, [CHANGELOG.md](CHANGELOG.md) for release history, and [ROADMAP.md](ROADMAP.md) for milestone status.

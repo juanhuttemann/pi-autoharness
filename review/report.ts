@@ -449,7 +449,7 @@ export function renderProgressMd(rounds: RoundRecord[], benches: BenchRecord[]):
 	};
 
 	const lines: string[] = [
-		"# pi-autotune Progress & Visual Telemetry",
+		"# pi-autoharness Progress & Visual Telemetry",
 		"",
 		`> Auto-generated from [review/metrics/history.jsonl](metrics/history.jsonl) by \`npm run report\` (\`node review/report.ts\`).  `,
 		`> Roadmap: [ROADMAP.md](../ROADMAP.md) · Changelog: [CHANGELOG.md](../CHANGELOG.md) · Full lab notes: [REVIEW.md](REVIEW.md)`,

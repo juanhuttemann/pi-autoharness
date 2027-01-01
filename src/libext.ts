@@ -102,8 +102,8 @@ export class LibraryExtensionHost {
 			return inst;
 		} catch {
 			// Fall back to Pi's own jiti loader (resolves @earendil-works/pi-* and typebox aliases
-			// even when the library lives outside node_modules, e.g. ~/.pi/agent/pi-autotune/library/).
-			const emptyDir = mkdtempSync(join(tmpdir(), "pi-autotune-libext-"));
+			// even when the library lives outside node_modules, e.g. ~/.pi/agent/pi-autoharness/library/).
+			const emptyDir = mkdtempSync(join(tmpdir(), "pi-autoharness-libext-"));
 			try {
 				const loaded = await discoverAndLoadExtensions([ext.filePath], emptyDir, emptyDir);
 				const first = loaded.extensions[0];

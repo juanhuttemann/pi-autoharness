@@ -40,7 +40,7 @@ test("C3/C5/C7 surfaces: MEMORY.md, sub_agents/<name>/AGENT.md, standalone scrip
 	const agent = tmp();
 	try {
 		writeFileSync(join(agent, "APPEND_SYSTEM.md"), "User personal rule.\n");
-		const p: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work: tmp() };
+		const p: Paths = { agentDir: agent, state: join(agent, "pi-autoharness"), work: tmp() };
 		install(p, good, "job-c357");
 		const liveApp = readFileSync(join(agent, "APPEND_SYSTEM.md"), "utf8");
 		assert.match(liveApp, /User personal rule\./);
@@ -142,7 +142,7 @@ test("renderDeliverable renders diffs and binary document placeholders with zero
 test("Full Harness² parallel k=2: k base runs, 2k scoped candidates, harness-blind Final Selection, and reflector <edits>", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-par.mjs");
 	const selectorAudit = join(root, "selector-audit.json");
@@ -283,7 +283,7 @@ else {
 test("Full Harness² sequential k=2: carries context/history/round_1/ and runs harness-blind Final Selection over base + checkpoints", async () => {
 	const root = tmp();
 	const agentDir = join(root, "agent");
-	const stateDir = join(agentDir, "pi-autotune");
+	const stateDir = join(agentDir, "pi-autoharness");
 	const workDir = join(root, "work");
 	const fakePi = join(root, "fake-seq-full.mjs");
 	const sawHistory = join(root, "saw-history.json");

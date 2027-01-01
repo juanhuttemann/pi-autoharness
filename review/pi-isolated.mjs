@@ -44,7 +44,7 @@ for (let i = 0; i < argv.length; i++) {
 	else extraPiArgs.push(a);
 }
 
-const isoRoot = customDir || mkdtempSync(join(tmpdir(), "pi-autotune-iso-"));
+const isoRoot = customDir || mkdtempSync(join(tmpdir(), "pi-autoharness-iso-"));
 const agentDir = join(isoRoot, "agent");
 const cacheDir = join(isoRoot, "cache");
 mkdirSync(agentDir, { recursive: true });

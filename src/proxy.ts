@@ -68,7 +68,7 @@ export class Limiter {
 	private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
 		const m = /^\/r\/([^/]+)\/([^/]+)\/([A-Za-z0-9_-]+)(\/[^?]*)?(\?.*)?$/.exec(req.url ?? "");
 		if (!m) {
-			res.writeHead(404).end("pi-autotune limiter: unknown route");
+			res.writeHead(404).end("pi-autoharness limiter: unknown route");
 			return;
 		}
 		const runId = decodeURIComponent(m[1]);
@@ -77,7 +77,7 @@ export class Limiter {
 		try {
 			upstream = new URL(Buffer.from(m[3], "base64url").toString() + (m[4] ?? "") + (m[5] ?? ""));
 		} catch {
-			res.writeHead(400).end("pi-autotune limiter: bad upstream");
+			res.writeHead(400).end("pi-autoharness limiter: bad upstream");
 			return;
 		}
 		// Only model calls are limited; GETs (model listings, health) pass straight through.
@@ -127,7 +127,7 @@ export class Limiter {
 			finish();
 			if (!res.headersSent) {
 				res.writeHead(502, { "content-type": "text/plain" });
-				res.end(`pi-autotune limiter: upstream error: ${e.message}`);
+				res.end(`pi-autoharness limiter: upstream error: ${e.message}`);
 			} else if (!res.destroyed) {
 				res.destroy(e);
 			}
