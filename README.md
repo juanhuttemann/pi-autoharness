@@ -12,30 +12,6 @@ pi install npm:pi-autoharness
 
 On Linux, install `bubblewrap` for sandboxed runs; on macOS, built-in `sandbox-exec` (Seatbelt) works out of the box with no extra install. On first run, it asks once which model should review runs and propose improvements (using the same model you code with works well, or pair a fast/local daily model with a sharper reviewer).
 
-## What `/learn` Actually Builds (Benchmarks)
-
-Evaluated grader-blind on third-party [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) tasks via [Harbor](https://github.com/harbor-framework/harbor) (strictly outside this repo, with `/tests/` unmounted during `/learn`):
-
-| Task / Study | Base Pi | After `/learn` | What `/learn` built & observed |
-| --- | ---: | ---: | --- |
-| `db-wal-recovery` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`6/6` (`100%`)** | Authored a copy-first `sqlite-wal-recovery` skill and decoder script. Model opened it on `6/6` runs (`p = 0.0022`, `$0.0029/run`). |
-| `regex-log` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`1/6` (`17%`)** | Authored a `pattern-run-check.ts` Pi extension that fired live on `6/6` runs, preventing premature untested quits after 3 turns. |
-| Paired failed tasks total (`18` runs/arm) | `0/18` (`0.0%`) | **`7/18` (`38.9%`)** | 2 gains, 0 losses, 1 tie (`p = 0.0076`). Unproven skills were filtered out automatically. |
-| Selectivity on 10 unrelated tasks (`20` runs) | — | **`0/20` false injections** | Non-matching prompts ran untouched with zero extra tokens. |
-| Local 35B cross-model transfer (`qwen4-35b`) | `51.6%` | **`83.5%` (`+31.9` pts)** | Reused a 2-entry library learned by DeepSeek Flash with zero regressions. |
-| Hard-12 suite (`deepseek-v4.1-flash`, 24 runs) | `70.8%` | `66.7%` (flat, `p = 1.00`) | Cut avg tool errors (`1.67 -> 1.26`) and cost (`$0.64 -> $0.58`), though single-pass `/learn` did not lift pass rate on hidden-spec tasks. |
-
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results, caveats, and exact reproduction commands.
-
-## How `pi-autoharness` Compares to Other Ways to Improve Pi
-
-| Option | How it works | Produces | Key trade-off |
-| --- | --- | --- | --- |
-| **Hand-written `AGENTS.md` / `SKILL.md`** | You write and maintain rules by hand | Whatever you author | Zero compute cost, but manual and global rules bloat every prompt. |
-| **Session-memory plugins** | Summarizes past transcripts or tool errors | Memory notes, rules, or skills | Low compute cost, but no sandboxed replay to verify fixes actually work. |
-| **Test-driven optimizers** (DSPy, GEPA) | Hill-climbs against a score script | Prompts, code, or configs | Rigorous, but requires a labeled dataset or automated grader. |
-| **`pi-autoharness` (`/learn`)** | Replays rough sessions in a sandbox (no tests), selects winning diffs blindly | Scoped skills, scripts, guardrails, subagents, opt-in `.ts` extensions | Costs replay tokens during `/learn`, with zero prompt bloat on unrelated tasks (`0/20` false injections). |
-
 ## How It Works
 
 ![How Harness² works](docs/learn-flow.svg)
@@ -62,6 +38,30 @@ Switch either model anytime with `/learn model`, or set them in `~/.pi/agent/pi-
   "improver": "openrouter/openai/gpt-5.4-mini"
 }
 ```
+
+## What `/learn` Actually Builds (Benchmarks)
+
+Evaluated grader-blind on third-party [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) tasks via [Harbor](https://github.com/harbor-framework/harbor) (strictly outside this repo, with `/tests/` unmounted during `/learn`):
+
+| Task / Study | Base Pi | After `/learn` | What `/learn` built & observed |
+| --- | ---: | ---: | --- |
+| `db-wal-recovery` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`6/6` (`100%`)** | Authored a copy-first `sqlite-wal-recovery` skill and decoder script. Model opened it on `6/6` runs (`p = 0.0022`, `$0.0029/run`). |
+| `regex-log` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`1/6` (`17%`)** | Authored a `pattern-run-check.ts` Pi extension that fired live on `6/6` runs, preventing premature untested quits after 3 turns. |
+| Paired failed tasks total (`18` runs/arm) | `0/18` (`0.0%`) | **`7/18` (`38.9%`)** | 2 gains, 0 losses, 1 tie (`p = 0.0076`). Unproven skills were filtered out automatically. |
+| Selectivity on 10 unrelated tasks (`20` runs) | — | **`0/20` false injections** | Non-matching prompts ran untouched with zero extra tokens. |
+| Local 35B cross-model transfer (`qwen4-35b`) | `51.6%` | **`83.5%` (`+31.9` pts)** | Reused a 2-entry library learned by DeepSeek Flash with zero regressions. |
+| Hard-12 suite (`deepseek-v4.1-flash`, 24 runs) | `70.8%` | `66.7%` (flat, `p = 1.00`) | Cut avg tool errors (`1.67 -> 1.26`) and cost (`$0.64 -> $0.58`), though single-pass `/learn` did not lift pass rate on hidden-spec tasks. |
+
+See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results, caveats, and exact reproduction commands.
+
+## How `pi-autoharness` Compares to Other Ways to Improve Pi
+
+| Option | How it works | Produces | Key trade-off |
+| --- | --- | --- | --- |
+| **Hand-written `AGENTS.md` / `SKILL.md`** | You write and maintain rules by hand | Whatever you author | Zero compute cost, but manual and global rules bloat every prompt. |
+| **Session-memory plugins** | Summarizes past transcripts or tool errors | Memory notes, rules, or skills | Low compute cost, but no sandboxed replay to verify fixes actually work. |
+| **Test-driven optimizers** (DSPy, GEPA) | Hill-climbs against a score script | Prompts, code, or configs | Rigorous, but requires a labeled dataset or automated grader. |
+| **`pi-autoharness` (`/learn`)** | Replays rough sessions in a sandbox (no tests), selects winning diffs blindly | Scoped skills, scripts, guardrails, subagents, opt-in `.ts` extensions | Costs replay tokens during `/learn`, with zero prompt bloat on unrelated tasks (`0/20` false injections). |
 
 ## Housekeeping
 
