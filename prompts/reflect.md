@@ -61,7 +61,9 @@ harness (`context/record/candidates/*/diff.patch`). List **ONLY harness overlay 
 (`APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`, `MEMORY.md`, `skills/<name>/SKILL.md`,
 `scripts/<file>`, `sub_agents/<name>/AGENT.md`, `prompts/<name>.md`, `settings.overlay.json`,
 `extensions/<name>.ts`) — **NEVER** list task repository files (e.g. `src/...`, `test/...`)
-from `deliverable.diff`.
+from `deliverable.diff`, and do **not** log `extensions/<name>.check.json` canary fixtures
+as separate `<edits>` rows (they are validator checks for their paired `.ts` extension, not
+runtime components).
 For each harness component any candidate changed, include a 5-line entry inside `<edits>...</edits>`
 in your final reply:
 

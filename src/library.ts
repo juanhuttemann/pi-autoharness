@@ -213,8 +213,11 @@ export function parseReflectEdits(text: string, opts?: { surfaceOnly?: boolean }
 					.trim()
 					.replace(/^`+|`+$/g, "")
 					.replace(/^(?:\.\/)?(?:context\/)?(?:harness\/)?/, "");
-				// When `surfaceOnly` is set, drop task repository files (e.g. `src/foo.ts`) so they never pollute EDITS.md.
-				if (opts?.surfaceOnly && !isSurfacePath(comp)) {
+				// When `surfaceOnly` is set, drop task repository files (e.g. `src/foo.ts`) and
+				// extension canary check fixtures (`extensions/*.check.json`, which are validator
+				// tests rather than runtime components) so they never pollute EDITS.md with bogus
+				// "no observed effect" rows.
+				if (opts?.surfaceOnly && (!isSurfacePath(comp) || /^extensions\/[^/]+\.check\.json$/.test(comp))) {
 					cur = {};
 					return;
 				}

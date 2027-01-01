@@ -20,7 +20,7 @@ import {
 } from "../src/engine.ts";
 import { buildRolloutDigest, sanitizeToolPreview } from "../src/events.ts";
 import extension, { detectLiveFriction, summarizeLiveMessages } from "../src/index.ts";
-import { Library } from "../src/library.ts";
+import { Library, parseReflectEdits } from "../src/library.ts";
 import { acquireJobLock, activeJobLock, clearStopSentinel, hasStopSentinel, lockFilePath, writeStopSentinel } from "../src/lock.ts";
 import { Limiter } from "../src/proxy.ts";
 import { runPi } from "../src/pi.ts";
@@ -846,4 +846,26 @@ test("engine: provenance marks reused library entry kept=true when promoted acro
 	} finally {
 		rmrf(root);
 	}
+});
+
+test("library: parseReflectEdits drops extension .check.json canary fixtures under surfaceOnly", () => {
+	const raw = `
+<edits>
+component: extensions/test-discovery-guard.ts
+candidates: mech1
+change: annotate zero-test bash results
+observed: fired at step 557 and triggered touch tests/__init__.py
+verdict: helped
+
+component: extensions/test-discovery-guard.check.json
+candidates: mech1
+change: canary check fixture
+observed: never fired in rollout
+verdict: no observed effect
+</edits>
+`;
+	const rows = parseReflectEdits(raw, { surfaceOnly: true });
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].component, "extensions/test-discovery-guard.ts");
+	assert.equal(rows[0].verdict, "helped");
 });
