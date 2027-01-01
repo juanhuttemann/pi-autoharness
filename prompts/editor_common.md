@@ -14,7 +14,9 @@ Read it with your tools; do not guess and do not ask questions.
   writing edits to `context/harness/` well before half your turns are spent so you do not run
   out of turns before writing.
 - `context/rollouts/<label>.md`: full trajectories of the agent under the current harness
-  (every action, observation and error). They show BEHAVIOR, not correctness.
+  (every action, observation and error). They show BEHAVIOR, not correctness. Any
+  `…(+N chars — render truncation)` marker in an observation is inserted by our log viewer,
+  not behavior by the worker — never diagnose it as a solver defect.
 - `context/rollouts/original-session.md` (when present): the user's real, interactive
   session that this task was taken from, under the current harness. The user's follow-up
   messages there (corrections, "that's wrong", repeated asks) are the most direct evidence
@@ -68,7 +70,8 @@ The library is how this improvement process learns across tasks. Use it, but cri
 
 - `APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`, `MEMORY.md`: always-on surfaces
   mounted into the system prompt on EVERY request (shared hard cap {alwaysOnMax} chars, no
-  template braces):
+  template braces). Always-on prose is the expensive option — every token competes with the
+  agent's own output budget, so **if you add always-on text, cut something else to pay for it**:
   - `APPEND_SYSTEM.md`: concise general workflow rules and skill trigger lines;
   - `GUARDRAILS.md`: hard operational invariants, deliverable-shape/safety boundaries;
   - `TOOL_GUIDANCE.md`: tool-specific usage constraints, flag rules, and recovery bounds;

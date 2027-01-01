@@ -13,9 +13,9 @@ import { piCommand, type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
 import { renderDeliverable } from "./render.ts";
 import { sandboxProblem } from "./sandbox.ts";
-import { checkScripts, extensionNames, extensionOf, promptNames, skillNames, validate } from "./surface.ts";
+import { autotriggerSkills, checkScripts, extensionNames, extensionOf, findGraderVerdictMarkers, promptNames, scanGraderGaming, skillNames, validate } from "./surface.ts";
 import type { Score, Task } from "./tasks.ts";
-import { readTree, type Tree, treeDiff, treeHash, treesEqual, writeTree } from "./tree.ts";
+import { readTree, type Tree, treeDiff, treeDiversity, treeHash, treesEqual, writeTree } from "./tree.ts";
 import { mkdirp, readJson, rmrf, Semaphore, sha256, writeJson, writeText } from "./util.ts";
 
 const PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
@@ -62,6 +62,12 @@ export interface RunMeta {
 	 */
 	zeroSettle?: boolean;
 	final: string;
+}
+
+export interface AdoptionRecord {
+	chosenId: string;
+	chosenLabel: string;
+	idMap: Record<string, string>;
 }
 
 export interface EditResult {
@@ -780,8 +786,15 @@ export class Job {
 				const p = join(d, n);
 				if (statSync(p).isDirectory()) walk(p);
 				else if (statSync(p).size < 5_000_000) {
-					const hits = leakHits(readFileSync(p, "utf8"), markers);
+					const rel = relative(root, p).replace(/\\/g, "/");
+					const body = readFileSync(p, "utf8");
+					const hits = leakHits(body, markers);
 					if (hits.length) throw new Error(`LEAK: grader material ${JSON.stringify(hits)} in model context: ${p}`);
+					// Scan non-source context artifacts (rollouts, deliverables, harness, library, record) for structured grader-verdict payloads.
+					if (!rel.startsWith("context/source/") && !rel.startsWith("source/")) {
+						const verdictHits = findGraderVerdictMarkers(rel, body);
+						if (verdictHits.length) throw new Error(`LEAK: grader verdict marker ${JSON.stringify(verdictHits)} in model context: ${p}`);
+					}
 				}
 			}
 		};
@@ -927,7 +940,17 @@ export class Job {
 			let notes = r.final;
 			let traj = r.trajectory;
 			const loopInterventions = [...(r.loopInterventions ?? [])];
-			let tree = opts?.blindSelector ? start : readTree(join(ctx, "harness"));
+			const readAndRepairTree = (): Tree => {
+				if (opts?.blindSelector) return start;
+				const next = readTree(join(ctx, "harness"));
+				const triggered = autotriggerSkills(next, { alwaysOnMax: this.d.config.alwaysOnMax });
+				if (triggered.length) {
+					writeText(join(ctx, "harness", "APPEND_SYSTEM.md"), next["APPEND_SYSTEM.md"]);
+					this.d.log(`editor ${label}: auto-triggered skill(s): ${triggered.join(", ")}`);
+				}
+				return next;
+			};
+			let tree = readAndRepairTree();
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
 			const check = async () => {
 				const loopAbortedNow = loopInterventions.some((x) => x.startsWith("abort:"));
@@ -978,7 +1001,7 @@ export class Job {
 				notes = r.final;
 				traj += `\n\n[RETRY]\n${r.trajectory}`;
 				if (r.loopInterventions?.length) loopInterventions.push(...r.loopInterventions);
-				tree = opts?.blindSelector ? start : readTree(join(ctx, "harness"));
+				tree = readAndRepairTree();
 				errs = await check();
 				attempts.push(errs);
 			}
@@ -1078,28 +1101,47 @@ export class Job {
 		candidates: Array<{ harness: Tree; runLabel: string; notes: string; isBase: boolean }>,
 		fallbackBase: Tree,
 		fallbackRunLabel: string,
-	): Promise<{ tree: Tree; probe: string; notes: string; chosenId: string }> {
-		const prepared = await Promise.all(
+	): Promise<{ tree: Tree; probe: string; notes: string; chosenId: string; idMap: Record<string, string> }> {
+		const preparedAll = await Promise.all(
 			candidates.map(async (c) => {
 				const v = this.view(task, c.runLabel);
-				const sortKey = sha256(`${v.deliverable}\0${treeHash(c.harness)}\0${c.runLabel}`);
-				return { ...c, deliverable: v.deliverable, sortKey };
+				const meta = this.readRunMeta(task, c.runLabel);
+				const finalMessage = (meta.final ?? "").trim();
+				const hasDiff = !isDeliverableEmpty(v.deliverable);
+				const sortKey = sha256(`${v.deliverable}\0${finalMessage}\0${treeHash(c.harness)}\0${c.runLabel}`);
+				return { ...c, deliverable: v.deliverable, finalMessage, delivered: hasDiff || finalMessage.length > 0, sortKey };
 			}),
 		);
+		const delivering = preparedAll.filter((c) => c.delivered);
+		const prepared = delivering.length > 0 ? delivering : preparedAll;
 		const ordered = prepared.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 		const anonMap: Record<string, (typeof ordered)[number]> = {};
+		const idMap: Record<string, string> = {};
 		const rendered = await Promise.all(
 			ordered.map(async (entry, idx) => {
 				const id = `candidate_${String.fromCharCode(65 + idx)}`;
 				anonMap[id] = entry;
+				idMap[id] = entry.runLabel;
 				const content = await renderDeliverable({
 					candidateId: id,
 					deliverableDiff: entry.deliverable,
 					workspaceDir: this.runWorkspaceDir(task, entry.runLabel),
+					finalMessage: entry.finalMessage,
 				});
 				return { id, content };
 			}),
 		);
+		if (rendered.length === 1) {
+			const onlyId = rendered[0].id;
+			const only = anonMap[onlyId];
+			return {
+				tree: only.harness,
+				probe: only.runLabel,
+				notes: `Only one delivering candidate (${only.runLabel}); selected without a selector session.${only.notes ? `\n\n${only.notes}` : ""}`.trim(),
+				chosenId: onlyId,
+				idMap,
+			};
+		}
 		const selPrompt = prompt("select").replaceAll("{n}", String(rendered.length));
 		const validIds = Object.keys(anonMap);
 		const candidateMap = Object.fromEntries(Object.entries(anonMap).map(([id, v]) => [id, v.harness]));
@@ -1135,13 +1177,14 @@ export class Job {
 		const hit = anonMap[picked.chosen];
 		if (!hit) {
 			this.d.log(`[${task.id}] ${label}: no valid choice parsed (notes=${sel.notes.length} chars); falling back to ${fallbackRunLabel}`);
-			return { tree: fallbackBase, probe: fallbackRunLabel, notes: sel.notes, chosenId: "KEEP_BASE" };
+			return { tree: fallbackBase, probe: fallbackRunLabel, notes: sel.notes, chosenId: "KEEP_BASE", idMap };
 		}
 		return {
 			tree: hit.harness,
 			probe: hit.runLabel,
 			notes: `${sel.notes}${hit.notes ? `\n\n${hit.notes}` : ""}`.trim(),
 			chosenId: picked.chosen,
+			idMap,
 		};
 	}
 
@@ -1331,8 +1374,13 @@ export class Job {
 			notes: Record<string, string>;
 			st: (s: Stage, detail: string) => void;
 		},
-	): Promise<{ next: Tree; probe: string | null; composeNotes: string }> {
+	): Promise<{ next: Tree; probe: string | null; composeNotes: string; adoptionRecord?: AdoptionRecord }> {
 		const { arm, scope, stepSuffix, curH, usableRefLabels, usableCands, composers, probes, keepWorkspace, notes, st } = opts;
+		if (composers.length > 1) {
+			const div = treeDiversity(Object.fromEntries(composers.map((c) => [c.label, c.res.tree])));
+			this.d.log(`[${task.id}] parallel composition diversity: ${div.nDistinct}/${div.n} distinct, mean line Jaccard=${div.meanLineJaccard}`);
+			this.ledger({ stage: "diversity", task: task.id, ...div });
+		}
 		const uniqueComps: Array<{ hash: string; tree: Tree; probeLabels: string[]; alreadyProbed: boolean; sourceNotes: string }> = [];
 		for (const c of composers) {
 			if (treesEqual(c.res.tree, curH)) continue;
@@ -1374,7 +1422,12 @@ export class Job {
 		st("compose", `anonymized selector choosing among ${selectorPool.length} deliverables (harness-blind)`);
 		const selected = await this.runFinalSelector(task, scope, `select${stepSuffix}`, selectorPool, curH, usableRefLabels[0]);
 		notes[`select${stepSuffix}`] = selected.notes;
-		return { next: selected.tree, probe: selected.probe, composeNotes: selected.notes };
+		return {
+			next: selected.tree,
+			probe: selected.probe,
+			composeNotes: selected.notes,
+			adoptionRecord: { chosenId: selected.chosenId, chosenLabel: selected.probe, idMap: selected.idMap },
+		};
 	}
 
 	/** One contrastive Propose → Probe → Compose step Φ (Harness² §2.2). */
@@ -1410,6 +1463,7 @@ export class Job {
 		probe: string | null;
 		composeNotes: string;
 		cands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[]; base: Tree }>;
+		adoptionRecord?: AdoptionRecord;
 	}> {
 		const { stepNo, curH, curRefs, usableRefLabels, arm, scope, lib, k, probes, mode, taskScoped, keepWorkspace, editorPromptMode, seqRounds, notes, allEdits, allCands, st } = opts;
 		const isSeq = k > 1 && mode === "sequential";
@@ -1427,10 +1481,18 @@ export class Job {
 		);
 		const edits = await Promise.all(
 			proposeJobs.map(({ s, idx, id }) => {
-				const extra =
-					candsPerScope > 1
-						? `\n\nYou are candidate ${idx} of ${candsPerScope} on this dimension, drawn independently from the same evidence. Do not hedge toward an average — commit to the single most defensible version of your dimension. A later stage compares and merges.\n`
-						: "";
+				const extraParts: string[] = [];
+				if (candsPerScope > 1) {
+					extraParts.push(
+						`You are candidate ${idx} of ${candsPerScope} on this dimension, drawn independently from the same evidence. Do not hedge toward an average — commit to the single most defensible version of your dimension. A later stage compares and merges.`,
+					);
+				}
+				if (isSeq && stepNo > 1) {
+					extraParts.push(
+						`This is sequential round ${stepNo} of ${k}. You are editing the checkpoint produced by round ${stepNo - 1} in \`context/harness/\`, NOT the original base harness, and \`context/history/\` holds every earlier round. In this stage \`KEEP_BASE\` means leave that CURRENT checkpoint unchanged; it never resets to the original base harness.`,
+					);
+				}
+				const extra = extraParts.length ? `\n\n${extraParts.join("\n\n")}\n` : "";
 				return this.editor(
 					scope,
 					id,
@@ -1594,13 +1656,15 @@ export class Job {
 			adopted: Tree;
 			adoptedProbe: string | null;
 			composeSummaryNotes: string;
+			adoptionRecord?: AdoptionRecord;
 			notes: Record<string, string>;
 			st: (s: Stage, detail: string) => void;
 		},
-	): Promise<{ adopted: Tree; finalLabel: string; composeSummaryNotes: string }> {
+	): Promise<{ adopted: Tree; finalLabel: string; composeSummaryNotes: string; adoptionRecord?: AdoptionRecord }> {
 		const { H, arm, scope, k, keepWorkspace, usableRefLabels, allCands, notes, st } = opts;
 		let adopted = opts.adopted;
 		let composeSummaryNotes = opts.composeSummaryNotes;
+		let adoptionRecord = opts.adoptionRecord;
 		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
 		let finalLabel = treesEqual(adopted, H) ? usableRefLabels[0] : opts.adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
 
@@ -1693,6 +1757,7 @@ export class Job {
 			const replacedNovel = ranNovelFinal && selected.probe !== finalLabel && selected.probe !== usableRefLabels[0];
 			adopted = selected.tree;
 			finalLabel = selected.probe;
+			adoptionRecord = { chosenId: selected.chosenId, chosenLabel: selected.probe, idMap: selected.idMap };
 			composeSummaryNotes = f10Pool
 				? `F10_FALLBACK -> blind selection\n\n### Final Selection (k=1)\n${selected.notes}`.trim()
 				: replacedNovel && pickedOrig
@@ -1700,7 +1765,7 @@ export class Job {
 					: `${composeSummaryNotes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim();
 		}
 		writeJson(join(this.dir, scope, "adopted.json"), adopted);
-		return { adopted, finalLabel, composeSummaryNotes };
+		return { adopted, finalLabel, composeSummaryNotes, adoptionRecord };
 	}
 
 	/** Compute provenance, run Experience Library reflection, and apply library updates + upkeep (Harness² §2.3). */
@@ -1720,12 +1785,13 @@ export class Job {
 			adopted: Tree;
 			finalLabel: string;
 			composeSummaryNotes: string;
+			adoptionRecord?: AdoptionRecord;
 			notes: Record<string, string>;
 			adaptiveDecision?: AdaptiveDecision;
 			st: (s: Stage, detail: string) => void;
 		},
 	): Promise<TaskSummary> {
-		const { H, scope, base, lib, write, names, usableRefLabels, allEdits, allCands, checkpoints, adopted, finalLabel, composeSummaryNotes, notes, adaptiveDecision, st } = opts;
+		const { H, scope, base, lib, write, names, usableRefLabels, allEdits, allCands, checkpoints, adopted, finalLabel, composeSummaryNotes, adoptionRecord, notes, adaptiveDecision, st } = opts;
 		// Compute library provenance AFTER any F10 fallback so `kept` and `provenance` reflect the
 		// actually adopted harness rather than a discarded degraded merge.
 		const entries = (lib?.entries() ?? []).filter((x) => x !== task.id);
@@ -1769,7 +1835,7 @@ export class Job {
 		if (!write) return summary; // frozen library: no reflection, no update
 
 		st("reflect", used.length ? `writing down lessons; re-checking ${used.length} reused entr${used.length === 1 ? "y" : "ies"}` : "writing down the lessons the runs support");
-		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used, usableRefLabels[0], checkpoints);
+		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used, usableRefLabels[0], checkpoints, adoptionRecord);
 		if (lib) {
 			const at = new Date().toISOString();
 			for (const u of used) lib.recordUse(u.entry, { job: this.id, task: task.id, at, cited: u.cited, containment: u.containment, kept: u.kept });
@@ -1784,12 +1850,18 @@ export class Job {
 			}
 			if (refl.edits.length) lib.recordEdits(task.id, this.id, refl.edits);
 			if (refl.experience) {
-				const refMeta0 = usableRefLabels[0] ? this.readRunMeta(task, usableRefLabels[0]) : undefined;
-				const baseline = refMeta0
-					? { toolCalls: refMeta0.toolCalls, toolErrors: refMeta0.toolErrors, tools: refMeta0.tools }
-					: undefined;
-				lib.add(task.id, adopted, refl.experience, names, this.id, task.id, baseline);
-				summary.library = true;
+				const expVerdicts = findGraderVerdictMarkers("EXPERIENCE.md", refl.experience);
+				const expGaming = scanGraderGaming("EXPERIENCE.md", refl.experience);
+				if (expVerdicts.length || expGaming.length) {
+					this.d.log(`[${task.id}] reflector EXPERIENCE.md rejected by grader-leak tripwire (${[...expVerdicts, ...expGaming].join(", ")})`);
+				} else {
+					const refMeta0 = usableRefLabels[0] ? this.readRunMeta(task, usableRefLabels[0]) : undefined;
+					const baseline = refMeta0
+						? { toolCalls: refMeta0.toolCalls, toolErrors: refMeta0.toolErrors, tools: refMeta0.tools }
+						: undefined;
+					lib.add(task.id, adopted, refl.experience, names, this.id, task.id, baseline);
+					summary.library = true;
+				}
 			}
 			let upkeepReport: ReturnType<Library["upkeep"]> | undefined;
 			const maxExport = this.d.config.libraryMaxExport ?? 8;
@@ -1865,6 +1937,7 @@ export class Job {
 		let adopted: Tree = H;
 		let adoptedProbe: string | null = null;
 		let composeSummaryNotes = "";
+		let adoptionRecord: AdoptionRecord | undefined;
 
 		if (k > 1 && mode === "sequential") {
 			let curH = H;
@@ -1937,6 +2010,7 @@ export class Job {
 				notes.select = selected.notes;
 				adopted = selected.tree;
 				adoptedProbe = selected.probe;
+				adoptionRecord = { chosenId: selected.chosenId, chosenLabel: selected.probe, idMap: selected.idMap };
 				composeSummaryNotes = `${stepNotes.join("\n\n")}\n\n### Final Selection\n${selected.notes}`.trim();
 			} else {
 				adopted = curH;
@@ -1966,6 +2040,7 @@ export class Job {
 			adopted = step.next;
 			adoptedProbe = step.probe;
 			composeSummaryNotes = step.composeNotes;
+			adoptionRecord = step.adoptionRecord;
 		}
 
 		if (!allCands.length) {
@@ -1984,6 +2059,7 @@ export class Job {
 			adopted,
 			adoptedProbe,
 			composeSummaryNotes,
+			adoptionRecord,
 			notes,
 			st,
 		});
@@ -2002,6 +2078,7 @@ export class Job {
 			adopted: finalized.adopted,
 			finalLabel: finalized.finalLabel,
 			composeSummaryNotes: finalized.composeSummaryNotes,
+			adoptionRecord: finalized.adoptionRecord,
 			notes,
 			adaptiveDecision,
 			st,
@@ -2155,6 +2232,7 @@ export class Job {
 		used: UsedEntry[],
 		primaryRefLabel = "ref1",
 		checkpoints: Array<{ step: number; label: string; harness: Tree }> = [],
+		adoptionRecord?: AdoptionRecord,
 	): Promise<{ experience: string | null; revisions: Record<string, string>; edits: ReflectEditRow[] }> {
 		const od = join(this.dir, "tasks", task.id, "edits", "reflect");
 		const resPath = join(od, "result.json");
@@ -2195,6 +2273,13 @@ export class Job {
 				writeText(join(cpd, "deliverable.diff"), v.deliverable);
 			}
 			writeText(join(rec, "compose", "compose1.notes.md"), composeNotes);
+			if (adoptionRecord) {
+				writeJson(join(rec, "adoption.json"), {
+					chosen_label: adoptionRecord.chosenLabel,
+					chosen_id: adoptionRecord.chosenId,
+					candidate_ids: adoptionRecord.idMap,
+				});
+			}
 			const fin = this.view(task, finalLabel);
 			writeTree(adopted, join(rec, "adopted", "harness"));
 			writeText(join(rec, "adopted", "diff.patch"), treeDiff(H, adopted) || "(no change: the starting harness was kept)");

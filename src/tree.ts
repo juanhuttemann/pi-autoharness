@@ -42,6 +42,44 @@ export function treeHash(t: Tree): string {
 	return JSON.stringify(Object.keys(t).sort().map((k) => [k, t[k]]));
 }
 
+export interface TreeDiversity {
+	n: number;
+	nDistinct: number;
+	meanLineJaccard: number;
+}
+
+/** Pairwise non-empty line-Jaccard across candidate trees so parallel mode collapse is visible. */
+export function treeDiversity(trees: Record<string, Tree>): TreeDiversity {
+	const names = Object.keys(trees).sort();
+	if (names.length < 2) {
+		return { n: names.length, nDistinct: names.length, meanLineJaccard: 1 };
+	}
+	const lineSet = (t: Tree): Set<string> => {
+		const s = new Set<string>();
+		for (const [rel, body] of Object.entries(t)) {
+			for (const ln of body.split("\n")) {
+				if (ln.trim()) s.add(`${rel}:${ln}`);
+			}
+		}
+		return s;
+	};
+	const sets = new Map(names.map((n) => [n, lineSet(trees[n])]));
+	const sims: number[] = [];
+	for (let i = 0; i < names.length; i++) {
+		const a = sets.get(names[i])!;
+		for (let j = i + 1; j < names.length; j++) {
+			const b = sets.get(names[j])!;
+			let inter = 0;
+			for (const x of a) if (b.has(x)) inter++;
+			const union = a.size + b.size - inter;
+			sims.push(union > 0 ? inter / union : 1);
+		}
+	}
+	const nDistinct = new Set(names.map((n) => treeHash(trees[n]))).size;
+	const mean = sims.reduce((acc, v) => acc + v, 0) / sims.length;
+	return { n: names.length, nDistinct, meanLineJaccard: Math.round(mean * 10000) / 10000 };
+}
+
 /** Unified diff of two trees (own LCS line diff, 3 lines of context). */
 export function treeDiff(a: Tree, b: Tree): string {
 	const out: string[] = [];

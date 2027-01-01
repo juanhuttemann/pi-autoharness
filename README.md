@@ -174,10 +174,12 @@ Rules:
 - Diagnose every real bug, container/sandbox edge case, prompt/validator friction, or
   retrieval misfire in `src/` or `prompts/`, add focused regression tests, and evolve
   `.agents/skills/pi-autotune-dev/SKILL.md` when new operational lessons appear.
-- Proactively commit and push verified fixes to `origin` whenever
+- Proactively commit, tag, and publish verified fixes (`patch`) and benchmark-validated gains
+  (`minor`) to `origin` (`CHANGELOG.md`, `npm version patch|minor --no-git-tag-version`,
+  annotated `v<version>` tag, `git push --follow-tags`) whenever
   `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and
   0 skips (honor `.githooks/commit-msg` with plain commit messages, no AI trailers; never
-  tag releases, publish to npm, or modify frozen files in `research/manifest.json`).
+  modify frozen files in `research/manifest.json`).
 - When a clean external benchmark pass finishes, update `docs/BENCHMARKS.md` with
   plain-English dated results (version, commit SHA, gains AND losses, steps, tool
   errors, cost, and reproducible Harbor command).

@@ -11,7 +11,9 @@ Read it with your tools; do not guess and do not ask questions.
   each run (tool histogram, top errors with `@step` indices, earliest divergence, and
   rework). Read `INDEX.md` + the digests FIRST before grepping full rollouts.
 - `context/rollouts/<label>.md`: full trajectories of the agent under the current harness
-  (every action, observation and error). They show BEHAVIOR, not correctness.
+  (every action, observation and error). They show BEHAVIOR, not correctness. Any
+  `…(+N chars — render truncation)` marker in an observation is inserted by our log viewer,
+  not behavior by the worker — never diagnose it as a solver defect.
 - `context/deliverables/<label>.diff`: what those runs changed in the workspace.
 - `context/library/`: finished harnesses and `EXPERIENCE.md` notes from earlier tasks
   (may be empty). Start with `INDEX.md` (includes a component edit track record when present;
@@ -64,7 +66,8 @@ Write structure and procedures for the domain so they travel cleanly into the li
 Every token in always-on files (`APPEND_SYSTEM.md`, `GUARDRAILS.md`, `TOOL_GUIDANCE.md`,
 `MEMORY.md` — shared hard cap {alwaysOnMax} chars, no template braces `{{` or `{var}`)
 competes with the agent's context and output budget on every turn — and the costliest failure
-is a run that burns its turn/output budget and fails to finish. Prefer components in this order:
+is a run that burns its turn/output budget and fails to finish. If you add always-on text,
+cut something else to pay for it. Prefer components in this order:
 1. `skills/<name>/SKILL.md` (loaded on demand when triggered): `<name>` MUST be lowercase
    kebab-case (`[a-z0-9-]+`, hyphens not underscores), frontmatter must have `name: <name>`
    matching the folder and `description: ...` in one `--- ... ---` block, AND `APPEND_SYSTEM.md`

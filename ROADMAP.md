@@ -17,7 +17,7 @@ This roadmap records shipped milestones through `v0.4.7`. Evaluations follow [re
 ## Commit, Push & Publish Policy
 
 - Research studies stay on local branches (`autoresearch/<tag>`), governed by [research/PROGRAM.md](research/PROGRAM.md); the maintainer decides what merges to `main`.
-- Releases publish via tag on validated product gains. Once gains merge to `main`, promote `CHANGELOG.md` to the next version heading, bump `package.json` / `package-lock.json` (`npm version minor|patch --no-git-tag-version`), verify `npm run typecheck && npm test`, commit and create an annotated tag (`git tag -a v<version> -m "v<version>"`), and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
+- Releases publish proactively whenever verified bug fixes (`patch`) or benchmark-validated gains/features (`minor`) land on `main`: update `CHANGELOG.md` so its newest `## [X.Y.Z] - YYYY-MM-DD` heading matches `package.json`, bump `package.json` / `package-lock.json` (`npm version patch|minor --no-git-tag-version`), verify `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test`, commit and create an annotated tag (`git tag -a v<version> -m "v<version>"`), and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm via Trusted Publishing (OIDC).
 
 ## Shipped Milestones (`v0.1.0`–`v0.4.7`)
 

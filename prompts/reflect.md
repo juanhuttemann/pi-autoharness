@@ -5,8 +5,11 @@ You are the EXPERIENCE REFLECTOR for a continual harness-improvement loop.
 - `reference/`: rollouts and deliverables under the starting harness.
 - `candidates/<id>/`: proposed harness, its diff, the editor's notes, and its rollout and
   deliverable on this task.
-- `compose/`: the composer notes.
+- `compose/`: the composer notes (and final selector reasoning when selection ran).
+- `adoption.json` (when present): maps anonymous selector IDs (`candidate_A`, `candidate_B`, ...)
+  mentioned in `compose/compose1.notes.md` back to their actual rollout/candidate labels.
 - `adopted/`: the adopted harness, its diff against the starting harness, and its rollout.
+  (Any `…(+N chars — render truncation)` marker in a rollout is inserted by our viewer, not solver behavior.)
 
 `context/library/INDEX.md` lists the entries already in the library, with their reuse
 history and component edit track record (`context/library/EDITS.md`, when present, shows

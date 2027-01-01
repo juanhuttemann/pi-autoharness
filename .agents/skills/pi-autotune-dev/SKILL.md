@@ -28,7 +28,7 @@ Synthetic self-written tasks saturate quickly and miss real-world friction (olde
    - Check [`research/references/paper-method.md`](../../../research/references/paper-method.md) and Harness² ([arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) before diagnosing behavior.
    - Fix every real bug, sandbox/OS edge case, prompt/validator friction, or retrieval/injection misfire in `src/` or `prompts/` with focused regression tests (including wire-level tests alongside sibling extensions).
    - Verify `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` (0 failures, 0 skips — run on an idle CPU so `test/extcheck.test.ts`'s parallel `bwrap` Pi canaries do not time out under container CPU contention).
-   - Commit (plain messages, no AI trailers; honor `.githooks/commit-msg`) and push verified fixes to `origin`.
+   - Commit (plain messages, no AI trailers; honor `.githooks/commit-msg`), push verified fixes to `origin`, and proactively cut a tagged npm release (`CHANGELOG.md` + `npm version patch|minor --no-git-tag-version` + annotated `v<version>` tag + `git push --follow-tags`) whenever bug fixes or benchmark-validated gains land.
 6. **Publish honest, dated, versioned results:**
    - Whenever a clean benchmark pass completes, update `docs/BENCHMARKS.md` with the date, `pi-autotune` version + git commit SHA, suite name, models, exact per-task **gains and losses**, pass rate change, p-value, average steps, tool errors, cost, and the reproducible Harbor command (in plain English).
 
@@ -50,7 +50,7 @@ For formal benchmark evaluation and statistical gating, follow [`research/PROGRA
 
 ## Non-negotiable rules
 
-1. **Never tag releases or publish to npm.** The human decides when a version release ships to npm. For formal Section 3 autoresearch studies, work on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments); for verified fixes in Sections 1–2, proactively commit and push once typecheck, unit tests, and `bubblewrap` sandbox tests all pass.
+1. **Ship proactively on verified fixes and validated gains.** For formal Section 3 autoresearch studies, work on local research branches (`autoresearch/<TAG>-foundation` for Phase 0, `autoresearch/<TAG>` for experiments). On `main`, whenever bug fixes are verified or benchmarked gains are confirmed (and `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and 0 skips), proactively update `CHANGELOG.md`, bump `package.json` / `package-lock.json` (`patch` for fixes, `minor` for new features/gains), commit, create the annotated `v<version>` tag, and run `git push --follow-tags` so `.github/workflows/publish.yml` publishes to npm automatically.
 2. **Never touch live Pi config.** Always isolate `PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, and `XDG_CACHE_HOME` in private directories.
 3. **Never hardcode personal providers/models** into `src/`, `prompts/`, `review/`, or `research/`. Pass `--worker` and `--improver` explicitly per study.
 4. **Never commit external benchmark harnesses/datasets** into `src/` or the published npm package.

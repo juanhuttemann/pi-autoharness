@@ -15,8 +15,9 @@ import { sha256, trunc } from "./util.ts";
  */
 
 const BINARY_DOC_EXTS = new Set([".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".odt", ".ods", ".odp"]);
-const MAX_DIFF_CHARS = 36_000;
+const MAX_DIFF_CHARS = 250_000;
 const MAX_DOC_CHARS = 16_000;
+const MAX_FINAL_MSG_CHARS = 48_000;
 
 async function tryParseBinaryDoc(filePath: string): Promise<string | null> {
 	try {
@@ -113,12 +114,22 @@ function splitDiffByFile(diff: string): FileDiffSection[] {
 	});
 }
 
-function formatBoundedDiff(sections: FileDiffSection[], maxChars: number): string {
+function renderTruncText(s: string, maxChars: number): { text: string; truncated: boolean } {
+	if (s.length <= maxChars) return { text: s, truncated: false };
+	const half = Math.floor(maxChars / 2);
+	return {
+		text: `${s.slice(0, half)}\n…(+${s.length - maxChars} chars — render truncation)\n${s.slice(-half)}`,
+		truncated: true,
+	};
+}
+
+function formatBoundedDiff(sections: FileDiffSection[], maxChars: number): { text: string; truncated: boolean } {
 	const full = sections.map((s) => s.raw).join("\n");
-	if (full.length <= maxChars) return full;
+	if (full.length <= maxChars) return { text: full, truncated: false };
 	const perFile = Math.max(1_200, Math.floor(maxChars / Math.max(1, sections.length)));
 	const out: string[] = [];
 	let used = 0;
+	let anyTruncated = false;
 	for (const s of sections) {
 		const lines = s.raw.split("\n");
 		// Always preserve the diff/---/+++ header lines so file boundaries never fuse!
@@ -127,57 +138,86 @@ function formatBoundedDiff(sections: FileDiffSection[], maxChars: number): strin
 		const header = lines.slice(0, hdrEnd).join("\n");
 		const body = lines.slice(hdrEnd).join("\n");
 		const budget = Math.max(200, Math.min(perFile, maxChars - used));
-		const piece = body.length + header.length + 1 <= budget
-			? s.raw
-			: `${header}\n${trunc(body, Math.max(200, budget - header.length - 1))}`;
-		out.push(piece);
-		used += piece.length + 1;
+		if (body.length + header.length + 1 <= budget) {
+			out.push(s.raw);
+			used += s.raw.length + 1;
+		} else {
+			const clipped = renderTruncText(body, Math.max(200, budget - header.length - 1));
+			anyTruncated = anyTruncated || clipped.truncated;
+			const piece = `${header}\n${clipped.text}`;
+			out.push(piece);
+			used += piece.length + 1;
+		}
 	}
-	return out.join("\n");
+	return { text: out.join("\n"), truncated: anyTruncated };
 }
 
 export async function renderDeliverable(opts: {
 	candidateId: string;
 	deliverableDiff: string;
 	workspaceDir?: string;
+	/** Optional final assistant response used when the task produced no workspace file diff (e.g. analysis/Q&A). */
+	finalMessage?: string;
+	maxDiffChars?: number;
 }): Promise<string> {
 	const diff = opts.deliverableDiff.trim();
+	const finalMsg = (opts.finalMessage ?? "").trim();
 	const sections: string[] = [
 		`# Candidate ${opts.candidateId} — Produced Deliverable`,
 		"",
 	];
+	let anyTruncated = false;
 
 	if (!diff || diff === "(no changes)") {
-		sections.push("_No workspace file changes were produced._");
-		return `${sections.join("\n")}\n`;
-	}
+		if (finalMsg) {
+			const clipped = renderTruncText(finalMsg, MAX_FINAL_MSG_CHARS);
+			anyTruncated = clipped.truncated;
+			sections.push(
+				"_No workspace file changes were produced; showing the candidate's final response._",
+				"",
+				"## Final Response",
+				"",
+				clipped.text,
+			);
+		} else {
+			sections.push("_No workspace file changes were produced._");
+		}
+	} else {
+		const fileDiffs = splitDiffByFile(diff);
+		const formatted = formatBoundedDiff(fileDiffs, opts.maxDiffChars ?? MAX_DIFF_CHARS);
+		anyTruncated = formatted.truncated;
+		sections.push("## Changed Files", "");
+		for (const f of fileDiffs) {
+			sections.push(`- \`${f.path}\` (+${f.added} / -${f.removed})`);
+		}
+		sections.push("", "## Unified Diff Against Starting Workspace", "", "```diff", formatted.text, "```");
 
-	const fileDiffs = splitDiffByFile(diff);
-	sections.push("## Changed Files", "");
-	for (const f of fileDiffs) {
-		sections.push(`- \`${f.path}\` (+${f.added} / -${f.removed})`);
-	}
-	sections.push("", "## Unified Diff Against Starting Workspace", "", "```diff", formatBoundedDiff(fileDiffs, MAX_DIFF_CHARS), "```");
-
-	if (opts.workspaceDir && existsSync(opts.workspaceDir)) {
-		const touched = changedPathsInDiff(diff);
-		const allFiles = touched.length ? touched : listWorkspaceFiles(opts.workspaceDir);
-		const docPaths = allFiles.filter((rel) => BINARY_DOC_EXTS.has(extname(rel).toLowerCase()) && existsSync(join(opts.workspaceDir!, rel)));
-		if (docPaths.length) {
-			sections.push("", "## Rendered Document Artifacts");
-			for (const rel of docPaths.slice(0, 8)) {
-				const abs = join(opts.workspaceDir, rel);
-				const buf = readFileSync(abs);
-				const parsed = await tryParseBinaryDoc(abs);
-				sections.push("", `### \`${rel}\` (${buf.length} bytes, sha256:${sha256(buf).slice(0, 12)})`);
-				if (parsed) {
-					sections.push("", "```", parsed, "```");
-				} else {
-					sections.push("", "_Binary document present on disk (install `@llamaindex/liteparse` for rendered text extraction)._");
+		if (opts.workspaceDir && existsSync(opts.workspaceDir)) {
+			const touched = changedPathsInDiff(diff);
+			const allFiles = touched.length ? touched : listWorkspaceFiles(opts.workspaceDir);
+			const docPaths = allFiles.filter((rel) => BINARY_DOC_EXTS.has(extname(rel).toLowerCase()) && existsSync(join(opts.workspaceDir!, rel)));
+			if (docPaths.length) {
+				sections.push("", "## Rendered Document Artifacts");
+				for (const rel of docPaths.slice(0, 8)) {
+					const abs = join(opts.workspaceDir, rel);
+					const buf = readFileSync(abs);
+					const parsed = await tryParseBinaryDoc(abs);
+					sections.push("", `### \`${rel}\` (${buf.length} bytes, sha256:${sha256(buf).slice(0, 12)})`);
+					if (parsed) {
+						sections.push("", "```", parsed, "```");
+					} else {
+						sections.push("", "_Binary document present on disk (install `@llamaindex/liteparse` for rendered text extraction)._");
+					}
 				}
 			}
 		}
 	}
 
-	return `${sections.join("\n")}\n`;
+	const body = `${sections.join("\n")}\n`;
+	const lines = body.split("\n").length;
+	const completeness = anyTruncated
+		? "Oversized spans carry '…(+N chars — render truncation)' markers inserted by this viewer (not defects in the artifact)."
+		: "COMPLETE -- nothing trimmed.";
+	const header = `<!-- candidate ${opts.candidateId}: ${body.length.toLocaleString("en-US")} chars, ${lines.toLocaleString("en-US")} lines. ${completeness} Navigate with grep/read offsets. -->\n`;
+	return header + body;
 }

@@ -18,6 +18,9 @@ Read `context/SUMMARY.md` and `digest.md` files first before inspecting full tra
 rollout and deliverable with the reference rollouts. When multiple base rollouts are present,
 read them as draws from ONE distribution: a failure that repeats across base rollouts is a
 real property of the base harness, whereas a one-off defect in 1/k is noise.
+The candidates were sampled separately from the same task and evidence and share likely model
+biases: agreement across candidates is support, not independent proof; contradiction is a
+reason to inspect the trajectories, not to vote.
 These contrasts are evidence, not proof of correctness, because runs are noisy.
 
 Judge downside as heavily as upside:

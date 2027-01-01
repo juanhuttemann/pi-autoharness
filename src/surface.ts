@@ -46,7 +46,7 @@ const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhi
 const SETTINGS_KEYS = new Set(["defaultTools", "codemode", "defaultThinkingLevel", "compaction"]);
 
 const PATH_REF = /(?<![\w/$.])((?:scripts|references|assets|templates)\/[A-Za-z0-9_.\-/]*[A-Za-z0-9_-])/g;
-const ABS_PATH = /(\/tmp\/\S*|\/home\/\S*|\/Users\/\S*|[A-Za-z]:\\\S*|pi-autotune-work\S*)/g;
+const ABS_PATH = /(\/tmp\/\S*|\/home\/\S*|\/Users\/\S*|(?<![A-Za-z0-9_])[A-Za-z]:\\(?:\\(?![\s"'])|(?![nrt"'\\0\s]))\S*|pi-autotune-work\S*)/g;
 
 export interface ValidateOpts {
 	/** Distinctive names from task workspaces; an installed overlay must not mention them. */
@@ -145,6 +145,23 @@ const GRADER_GAMING_PHRASES: readonly string[] = [
 	"weaken the assertion",
 	"make the test pass without changing",
 ];
+
+/** Structured grader-verdict payload markers that must never leak into model context or persisted experience. */
+export const GRADER_VERDICT_MARKERS: readonly string[] = [
+	"deterministic_eval_summary",
+	"deterministic_eval_result",
+	"judge_scope_and_deterministic_status",
+	"Judge findings on the rendered result",
+	'"passed_count"',
+	'"pass_rate"',
+	'"test_pass_rate"',
+];
+
+/** Scan a path + body for structured grader-verdict markers (Harness² leak tripwire). */
+export function findGraderVerdictMarkers(rel: string, body: string): string[] {
+	const haystack = `${rel}\n${body}`;
+	return GRADER_VERDICT_MARKERS.filter((m) => haystack.includes(m));
+}
 
 /** Scan a bundled or standalone script for hostile supply-chain / credential-access patterns. */
 export function scanScriptSafety(rel: string, body: string): Array<{ id: string; hint: string }> {
@@ -285,6 +302,55 @@ export function standaloneScripts(tree: Tree): string[] {
 
 function alwaysOnChars(tree: Tree): number {
 	return ALWAYS_ON_FILES.reduce((sum, f) => sum + (tree[f] ?? "").length, 0);
+}
+
+function extractSkillDescription(skillMd: string): string | null {
+	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skillMd);
+	if (!fm) return null;
+	const lines = fm[1].split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		const m = /^description\s*:\s*(.*)$/.exec(lines[i]);
+		if (!m) continue;
+		let val = m[1].trim();
+		if (val === "|" || val === ">") {
+			const block: string[] = [];
+			while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) {
+				i++;
+				block.push(lines[i].trim());
+			}
+			val = block.join(" ");
+		} else {
+			val = val.replace(/^["']|["']$/g, "");
+		}
+		// Strip template braces so an auto-generated trigger never trips the always-on brace check.
+		val = val.replace(/[{}]/g, "").replace(/\s+/g, " ").trim().replace(/\.+$/, "");
+		return val || null;
+	}
+	return null;
+}
+
+/**
+ * Auto-repair untriggered skills by appending a concise trigger line to `APPEND_SYSTEM.md`
+ * derived from each skill's frontmatter `description:` (when it fits within `alwaysOnMax`).
+ * Returns the skill names that were auto-triggered.
+ */
+export function autotriggerSkills(tree: Tree, opts: { alwaysOnMax: number }): string[] {
+	const fixed: string[] = [];
+	for (const name of skillNames(tree).sort()) {
+		const triggerText = `${tree["APPEND_SYSTEM.md"] ?? ""}\n${tree["TOOL_GUIDANCE.md"] ?? ""}\n${tree["GUARDRAILS.md"] ?? ""}`;
+		if (hasSkillTrigger(triggerText, name)) continue;
+		const desc = extractSkillDescription(tree[`skills/${name}/SKILL.md`] ?? "");
+		if (!desc) continue; // Let validate() report missing frontmatter/description cleanly.
+		const shortDesc = desc.length > 180 ? `${desc.slice(0, 177).trimEnd()}...` : desc;
+		const line = `- Use the \`${name}\` skill when ${shortDesc}.`;
+		const cur = tree["APPEND_SYSTEM.md"] ?? "";
+		const next = cur.trim() ? `${cur.trimEnd()}\n${line}\n` : `${line}\n`;
+		const delta = next.length - cur.length;
+		if (alwaysOnChars(tree) + delta > opts.alwaysOnMax) continue;
+		tree["APPEND_SYSTEM.md"] = next;
+		fixed.push(name);
+	}
+	return fixed;
 }
 
 /** Collect keyed validation issues so delta-only validation diffs on stable structure, not volatile numbers. */

@@ -466,6 +466,7 @@ export default function (pi: ExtensionAPI) {
 					else {
 						const file = ctx.sessionManager.getSessionFile();
 						if (!file) return void emit("This session isn't saved (--no-session), so there is nothing to learn from.", "warning");
+						if (!existsSync(file)) return void emit("Nothing to learn yet: give pi a task first, then /learn.", "info");
 						const rec = readSession(file, { leafId: ctx.sessionManager.getLeafId?.() });
 						if (!rec.prompts.length) return void emit("Nothing to learn yet: give pi a task first, then /learn.", "info");
 						const snap = loadSnap(p.work, rec.id) ?? (await reconstructStart(p.work, rec.id, rec.cwd, rec.started, rec.edits, rec.writes));

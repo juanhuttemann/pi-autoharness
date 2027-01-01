@@ -16,7 +16,7 @@ candidate to defer to and no credit for picking a more elaborate one.
 - `context/task.md`: the request, verbatim.
 - `context/source/`: the starting workspace / source material the work was done from.
 - `context/candidates/<id>.md`: what that run PRODUCED — the deliverable, rendered.
-  (Note: `...[N chars truncated]...` markers are viewer display limits on large diffs, NOT defects or syntax errors in the candidate.)
+  (Note: `…(+N chars — render truncation)` markers are viewer display limits on oversized spans, NOT defects or syntax errors in the candidate.)
 
 You are choosing between **ARTIFACTS**. You are not told how any of them was produced and
 you cannot see the harnesses or trajectories that made them, so judge each one solely on
