@@ -152,8 +152,8 @@ export function renderAlwaysBlock(dir: string, overlay: Tree): string {
 	if (mem) alwaysParts.push(`## Domain Memory\n${mem}`);
 	const scripts = standaloneScripts(overlay);
 	if (scripts.length) {
-		const lines = scripts.map((s) => `- \`${s}\` -> \`${join(dir, s)}\``);
-		alwaysParts.push(`## Harness Scripts (run via bash)\n${lines.join("\n")}`);
+		const lines = scripts.map((s) => `- \`${s.replace(/^scripts\//, "")}\`: \`${join(dir, s)}\``);
+		alwaysParts.push(`## Harness Scripts (run via bash with the exact absolute path; not inside the workspace)\n${lines.join("\n")}`);
 	}
 	return alwaysParts.join("\n\n");
 }

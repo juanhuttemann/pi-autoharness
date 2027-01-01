@@ -224,7 +224,7 @@ export const REUSE_MIN = 0.2;
 /** The editors that propose changes, each with its own scope and prompt (prompts/propose_*.md). */
 export const SCOPES = ["inv", "dom"] as const;
 /** Per-editor turn and token bounds so a single editor session cannot exhaust the whole replicate budget. */
-export const EDITOR_MAX_TURNS = 15;
+export const EDITOR_MAX_TURNS = 18;
 /** Mechanism editors also inspect Pi extension docs/examples and write both .ts and .check.json. */
 export const MECH_EDITOR_MAX_TURNS = 24;
 export const REFLECT_MAX_TURNS = 30;
@@ -866,8 +866,8 @@ export class Job {
 				: rawBase;
 			const text = basePrompt + instructions.replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax));
 			const wrapUpSteer = opts?.blindSelector
-				? "You are nearly out of turns or token budget. Stop reading more files and output your final decision now, ending with a fenced ```choice block naming the winning candidate ID."
-				: "You are nearly out of turns or token budget. Finish writing your edits to context/harness/ and reply with your <notes>...</notes> block now.";
+				? "You have only 2 turns left before FINAL TURN (no tools). Stop reading more files and output your final decision now, ending with a fenced ```choice block naming the winning candidate ID."
+				: "You have only 2 tool turns left before FINAL TURN (no tools). Stop reading context files immediately, write your edits to context/harness/ now, and prepare your <notes>...</notes> block.";
 			const finalTurnSteer = opts?.blindSelector
 				? "FINAL TURN: do NOT call any tools. Reply directly in plain text with your fenced ```choice block naming the winning candidate ID now."
 				: "FINAL TURN: do NOT call any tools. Reply directly in plain text with your <notes>...</notes> block summarizing what you wrote now.";

@@ -916,3 +916,56 @@ test("tasks: promptTask sets hiddenPaths to snap root and prepares standalone gi
 		rmrf(root);
 	}
 });
+
+test("pi RPC: wrapUpSteer fires 3 turns before maxTurns when maxTurns >= 8", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-wrap3-"));
+	try {
+		const fakeSteer = join(root, "fake-steer.mjs");
+		writeFileSync(
+			fakeSteer,
+			`import { createInterface } from "node:readline";
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let turn = 0;
+const emitToolTurn = () => {
+  turn++;
+  out({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "toolCall", name: "read", arguments: { path: "f" + turn } }] } });
+};
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const cmd = JSON.parse(line);
+  if (cmd.type === "prompt") {
+    out({ type: "response", id: cmd.id, command: "prompt", success: true });
+    for (let i = 0; i < 5; i++) emitToolTurn();
+  } else if (cmd.type === "steer") {
+    out({ type: "response", id: cmd.id, command: "steer", success: true });
+    if (cmd.message === "WRAP") {
+      // Two tool turns remain before final-turn steer at turn 7/8.
+      emitToolTurn();
+      emitToolTurn();
+    } else if (cmd.message === "FINAL") {
+      out({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 20, output: 10, totalTokens: 30 }, content: [{ type: "text", text: "DONE" }] } });
+      out({ type: "agent_settled" });
+    }
+  }
+});
+`,
+		);
+		const res = await runPi({
+			agentDir: root,
+			cwd: root,
+			prompt: "test wrap margin",
+			model: "fake/m",
+			eventsPath: join(root, "events.jsonl"),
+			timeoutSec: 15,
+			maxTurns: 8,
+			wrapUpSteer: "WRAP",
+			finalTurnSteer: "FINAL",
+			command: [process.execPath, fakeSteer],
+		});
+		assert.equal(res.final, "DONE");
+		assert.ok(res.loopInterventions?.some((x) => x.includes("wrap-up at turn 5/8")), `got ${JSON.stringify(res.loopInterventions)}`);
+		assert.ok(res.loopInterventions?.some((x) => x.includes("final-turn at turn 7/8")), `got ${JSON.stringify(res.loopInterventions)}`);
+		assert.ok(EDITOR_MAX_TURNS >= 18 && EDITOR_MAX_TURNS < MECH_EDITOR_MAX_TURNS);
+	} finally {
+		rmrf(root);
+	}
+});

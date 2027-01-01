@@ -47,6 +47,8 @@ test("C3/C5/C7 surfaces: MEMORY.md, sub_agents/<name>/AGENT.md, standalone scrip
 		assert.match(liveApp, /## Domain Memory/);
 		assert.match(liveApp, /1e-6 tolerance/);
 		assert.match(liveApp, /## Harness Scripts/);
+		assert.match(liveApp, new RegExp(`\`verify\\.py\`: \`${join(agent, "scripts", "verify.py").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\``));
+		assert.doesNotMatch(liveApp, /- `scripts\/verify\.py`/);
 		assert.ok(existsSync(join(agent, "scripts", "verify.py")));
 		assert.ok(existsSync(join(agent, "sub_agents", "auditor", "AGENT.md")));
 		assert.ok(existsSync(join(agent, SUBAGENT_RUNNER_FILE)), "built-in SDK subagent runner auto-mounted");

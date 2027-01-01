@@ -365,7 +365,8 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 					} else if (wantsMoreTurns) {
 						const remTok = r.maxTotalTokens ? r.maxTotalTokens - liveTotalTokens : Infinity;
 						const turnFinal = Boolean(r.maxTurns && r.maxTurns >= 3 && liveTurns === r.maxTurns - 1);
-						const turnWrap = Boolean(r.maxTurns && r.maxTurns >= 4 && liveTurns === r.maxTurns - 2);
+						const wrapMargin = r.maxTurns && r.maxTurns >= 8 ? 3 : 2;
+						const turnWrap = Boolean(r.maxTurns && r.maxTurns >= 4 && liveTurns === r.maxTurns - wrapMargin);
 						// Token-budget-aware steering: each next turn replays at least `totTok` context,
 						// so warn with ~2–3 turns of token headroom and force a plain-text reply at <= 1.5 turns.
 						const tokFinal = Boolean(r.maxTotalTokens && totTok > 0 && (remTok <= totTok * 1.5 || liveTotalTokens >= r.maxTotalTokens * 0.9));

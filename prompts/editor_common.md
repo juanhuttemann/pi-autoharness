@@ -10,6 +10,9 @@ Read it with your tools; do not guess and do not ask questions.
 - `context/digests/INDEX.md` and `context/digests/<label>.md`: compact structured digests of
   each run (tool histogram, top errors with `@step` indices, earliest divergence, and
   duplicate-call rework). Read `INDEX.md` + the digests FIRST before grepping full rollouts.
+  Budget your turns: inspect only the rollout slices and library entries you need, and start
+  writing edits to `context/harness/` well before half your turns are spent so you do not run
+  out of turns before writing.
 - `context/rollouts/<label>.md`: full trajectories of the agent under the current harness
   (every action, observation and error). They show BEHAVIOR, not correctness.
 - `context/rollouts/original-session.md` (when present): the user's real, interactive
