@@ -46,7 +46,7 @@ const GUIDANCE_ORDER = ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md",
 const COMPONENT_RE =
 	/(?:APPEND_SYSTEM|GUARDRAILS|TOOL_GUIDANCE|MEMORY)\.md|skills\/[a-z0-9-]+\/SKILL\.md|scripts\/[^\s`'",)]+|extensions\/[a-z0-9-]+\.ts/g;
 const NEGATIVE_COMPONENT_RE =
-	/\b(?:not supported|not reusable|do not install|no observed effect|never opened|never read|never fired|not adopted)\b/i;
+	/\b(?:not supported|not reusable|do not install|no observed effect|not adopted|keep out of an adopted)\b/i;
 const META_LESSON_START_RE =
 	/^(?:an?\s+)?(?:always-on|on-demand|one-line|narrow\s+`?tool_call`?|generic\b.*?\brule|skill\s+placed|skill\s+plus|before-settle|the\s+only\s+arm|extension\b)/i;
 const META_TERM_RE =
@@ -310,6 +310,7 @@ export function retrieveForPrompt(
 		let entryContributed = false;
 
 		// 1. Mount supported skills natively (Pi lists only name + description until the model reads SKILL.md).
+		const entrySkills: Skill[] = [];
 		for (const rel of Object.keys(h).sort()) {
 			const sm = /^skills\/([^/]+)\/SKILL\.md$/.exec(rel);
 			if (!sm || exp.unsupportedComponents.has(rel)) continue;
@@ -318,7 +319,7 @@ export function retrieveForPrompt(
 			const filePath = join(entryHarnessDir, rel);
 			if (!existsSync(filePath)) continue;
 			seenSkills.add(meta.name);
-			skills.push({
+			const skill: Skill = {
 				name: meta.name,
 				description: meta.description,
 				filePath,
@@ -330,7 +331,9 @@ export function retrieveForPrompt(
 					baseDir: dirname(filePath),
 				}),
 				disableModelInvocation: false,
-			});
+			};
+			skills.push(skill);
+			entrySkills.push(skill);
 			entryContributed = true;
 		}
 
@@ -348,11 +351,17 @@ export function retrieveForPrompt(
 
 		// 3. Collect verified worker-facing lessons + supported guidance files + on-disk helper script paths.
 		const parts: string[] = [];
+		if (entrySkills.length) {
+			parts.push(
+				`Matched skill${entrySkills.length > 1 ? "s" : ""} (read with the \`read\` tool first before acting): ${entrySkills.map((s) => `\`${s.name}\` (\`${s.filePath}\`)`).join(", ")}`,
+			);
+		}
 		if (exp.lessons.length) {
 			parts.push(`Key lessons from prior runs (verify in this workspace):\n${exp.lessons.map((l) => `- ${l}`).join("\n")}`);
 		}
 		for (const f of GUIDANCE_ORDER) {
-			if (exp.unsupportedComponents.has(f)) continue;
+			// Keep APPEND_SYSTEM.md when the entry mounts a supported skill so its skill trigger survives.
+			if (exp.unsupportedComponents.has(f) && !(f === "APPEND_SYSTEM.md" && entrySkills.length > 0)) continue;
 			const body = h[f]?.trim();
 			if (body) parts.push(body);
 		}

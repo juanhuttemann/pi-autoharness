@@ -499,6 +499,7 @@ test("parseExperienceForLive filters unsupported components and surfaces clean w
 		lib.add(
 			"sqlite-wal-entry",
 			{
+				"APPEND_SYSTEM.md": "Use the `sqlite-wal-recovery` skill and copy files before running sqlite3.",
 				"GUARDRAILS.md": "Generic unsupported guardrail text that should be skipped.",
 				"MEMORY.md": "SQLite WAL header starts with big-endian magic 0x377F0682.",
 				"skills/sqlite-wal-recovery/SKILL.md": [
@@ -522,6 +523,7 @@ test("parseExperienceForLive filters unsupported components and surfaces clean w
 				"",
 				"## Components",
 				"- `skills/sqlite-wal-recovery/SKILL.md` (dom1, adopted): carries lesson 1. Reusable as-is.",
+				"- `APPEND_SYSTEM.md` (dom1, adopted): routed dom1 to the skill; inv1 never opened it.",
 				"- `MEMORY.md` (dom1, adopted): carries lesson 1 WAL header facts. Reusable.",
 				"- `GUARDRAILS.md` (dom1, adopted): no rollout isolates it. Do not install on the strength of this evidence.",
 				"",
@@ -570,6 +572,8 @@ test("parseExperienceForLive filters unsupported components and surfaces clean w
 		const walMatch = retrieveForPrompt(lib, "Recover missing rows from SQLite database with encrypted WAL sidecar", root);
 		assert.deepEqual(walMatch.entries, ["sqlite-wal-entry"]);
 		assert.equal(walMatch.skills.length, 1);
+		assert.match(walMatch.sectionText, /Matched skill \(read with the `read` tool first before acting\): `sqlite-wal-recovery`/);
+		assert.match(walMatch.sectionText, /copy files before running sqlite3/, "APPEND_SYSTEM.md survives contrasting 'inv1 never opened it' note");
 		assert.match(walMatch.sectionText, /Key lessons from prior runs/);
 		assert.match(walMatch.sectionText, /Decode the rejected sidecar before running/);
 		assert.match(walMatch.sectionText, /0x377F0682/);
