@@ -1,8 +1,11 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readFileSync, statSync } from "node:fs";
+import { discoverAndLoadExtensions, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { staticErrors } from "./extcheck.ts";
 import type { RetrievedExtension } from "./retrieve.ts";
+import { rmrf } from "./util.ts";
 
 type AnyHandler = (event: unknown, ctx: ExtensionContext) => unknown;
 
@@ -98,8 +101,29 @@ export class LibraryExtensionHost {
 			this.cache.set(key, inst);
 			return inst;
 		} catch {
-			this.cache.set(key, null);
-			return null;
+			// Fall back to Pi's own jiti loader (resolves @earendil-works/pi-* and typebox aliases
+			// even when the library lives outside node_modules, e.g. ~/.pi/agent/pi-autotune/library/).
+			const emptyDir = mkdtempSync(join(tmpdir(), "pi-autotune-libext-"));
+			try {
+				const loaded = await discoverAndLoadExtensions([ext.filePath], emptyDir, emptyDir);
+				const first = loaded.extensions[0];
+				if (!first) {
+					this.cache.set(key, null);
+					return null;
+				}
+				const handlers = new Map<string, AnyHandler[]>();
+				for (const [ev, list] of first.handlers.entries()) {
+					handlers.set(ev, list as unknown as AnyHandler[]);
+				}
+				const inst: LoadedLibraryExtension = { key, entry: ext.entry, name: ext.name, handlers };
+				this.cache.set(key, inst);
+				return inst;
+			} catch {
+				this.cache.set(key, null);
+				return null;
+			} finally {
+				rmrf(emptyDir);
+			}
 		}
 	}
 

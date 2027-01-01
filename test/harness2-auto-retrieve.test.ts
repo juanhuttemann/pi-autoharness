@@ -663,6 +663,31 @@ test("LibraryExtensionHost dispatches matched library extensions only on matchin
 		assert.equal(unsafeMatch.extensions.length, 1);
 		await host.activate(unsafeMatch.extensions, { messageType: "user", prompt: "Audit secrets" }, fakeCtx);
 		assert.deepEqual(host.activeNames(), [], "unsafe extension must be refused by staticErrors()");
+
+		// Runtime value import from @earendil-works/pi-coding-agent outside node_modules loads via jiti fallback
+		lib.add(
+			"value-import-entry",
+			{
+				"extensions/guard-bash.ts": [
+					'import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+					"export default function (pi: ExtensionAPI) {",
+					'  pi.on("tool_call", (ev: any) => (isToolCallEventType("bash", ev) && /danger/.test(ev.input.command) ? { block: true, reason: "guarded" } : undefined));',
+					"}",
+				].join("\n"),
+			},
+			"## Domain\ncli-safety\n## Situation\nProtect shell commands from running destructive danger operations in CI.",
+			[],
+			"job-3",
+			"value-import-entry",
+		);
+		lib.writeIndex();
+		const valMatch = retrieveForPrompt(lib, "Protect shell commands from destructive danger operations in CI", root, {
+			enableExtensions: true,
+		});
+		await host.activate(valMatch.extensions, { messageType: "user", prompt: "Protect CI" }, fakeCtx);
+		assert.deepEqual(host.activeNames(), ["value-import-entry/guard-bash"]);
+		const valBlocked = await host.dispatchToolCall({ toolName: "bash", input: { command: "run danger now" } }, fakeCtx);
+		assert.equal(valBlocked?.block, true);
 	} finally {
 		rmrf(root);
 	}
