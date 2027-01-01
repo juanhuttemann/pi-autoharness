@@ -274,8 +274,14 @@ function handle(prompt) {
     msgEnd("NO_EXPERIENCE", []);
   } else {
     const app = existsSync(join(agent, "APPEND_SYSTEM.md")) ? readFileSync(join(agent, "APPEND_SYSTEM.md"), "utf8") : "";
-    // Base produces GOOD_RESULT; novel merge silently regresses to SILENT_REGRESSION (clean exit, no budget cap!)
-    const val = app.includes("Novel Merged") ? "SILENT_REGRESSION" : app.includes("Inv Rule") ? "PROBE_REGRESSION" : "GOOD_RESULT";
+    let val;
+    if (prompt.includes("RESCUE_PROBE")) {
+      // Base and novel merged final1 both fail softly; inv1 probe already delivered GOOD_RESULT!
+      val = app.includes("Inv Rule") ? "GOOD_RESULT" : app.includes("Novel Merged") ? "SILENT_REGRESSION" : "BAD_BASE";
+    } else {
+      // Base produces GOOD_RESULT; novel merge silently regresses to SILENT_REGRESSION (clean exit, no budget cap!)
+      val = app.includes("Novel Merged") ? "SILENT_REGRESSION" : app.includes("Inv Rule") ? "PROBE_REGRESSION" : "GOOD_RESULT";
+    }
     writeFileSync(join(cwd, "out.txt"), val + "\\n");
     msgEnd(val, [{ name: "write", args: { path: "out.txt" } }]);
   }
@@ -346,7 +352,7 @@ else {
 		assert.ok(resNovel.summary.notes.select_k1);
 		const audit = JSON.parse(readFileSync(auditPath, "utf8")) as { top: string[]; ids: string[] };
 		assert.deepEqual(audit.top, ["candidates", "source", "task.md"], "k=1 selector is strictly harness-blind");
-		assert.equal(audit.ids.length, 2, "compares [base, final1]");
+		assert.equal(audit.ids.length, 3, "compares [base, final1, ...cleanProbes] so a proven probe is never lost");
 
 		// 2. "off": skips blind selector on novel merge
 		const jobOff = new Job("m4-k1-off", {
@@ -383,6 +389,25 @@ else {
 		assert.equal(resAlways.keepBase, true, "always mode runs blind selection even on reused probe");
 		assert.equal(resAlways.finalLabel, "ref1");
 		assert.ok(resAlways.summary.notes.select_k1);
+
+		// 4. Rescue proven probe: when both base and novel final1 fail softly, select_k1 rescues the winning probe
+		const jobRescue = new Job("m4-k1-rescue", {
+			paths: { agentDir, state: stateDir, work: workDir },
+			config: { ...DEFAULTS, worker: "fake/m", improver: "fake/m", sandbox: false, piCommand: [process.execPath, fakePi] },
+			worker: "fake/m",
+			improver: "fake/m",
+			limiter,
+			routes: [],
+			owned: {},
+			log: () => {},
+			signal: new AbortController().signal,
+		});
+		await jobRescue.init();
+		const resRescue = await jobRescue.solveTask(mkTask("t-rescue", "RESCUE_PROBE"), { library: null, write: false });
+		assert.equal(resRescue.keepBase, false, "blind selector rescues winning probe instead of throwing it away for KEEP_BASE");
+		assert.equal(resRescue.finalLabel, "probe_inv1");
+		assert.equal(resRescue.adopted["APPEND_SYSTEM.md"], "Inv Rule\n");
+		assert.equal(readFileSync(join(resRescue.finalWorkspaceDir, "out.txt"), "utf8"), "GOOD_RESULT\n");
 	} finally {
 		await limiter.stop();
 		rmrf(root);

@@ -1660,18 +1660,44 @@ export class Job {
 				finalLabel !== usableRefLabels[0] &&
 				(k1SelectMode === "always" || (k1SelectMode === "novel" && ranNovelFinal)));
 		if (shouldBlindSelectK1) {
-			const pool = f10Pool ?? [
-				{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
-				{ harness: adopted, runLabel: finalLabel, notes: composeSummaryNotes, isBase: false },
-			];
+			let pool = f10Pool;
+			if (!pool) {
+				pool = [
+					{ harness: H, runLabel: usableRefLabels[0], notes: "KEEP_BASE -> unmodified base harness selected", isBase: true },
+					{ harness: adopted, runLabel: finalLabel, notes: composeSummaryNotes, isBase: false },
+				];
+				// When k=1 probed a novel merged `final1`, also include any distinct clean probed
+				// candidates (`probe_dom1`, `probe_inv1`, `probe_mech1`) in the harness-blind pool
+				// at zero extra worker cost: if the merge regressed softly (rc=0, empty/broken output)
+				// while a single candidate probe already delivered cleanly, the blind selector can
+				// rescue that proven probe instead of discarding it for KEEP_BASE.
+				if (ranNovelFinal) {
+					const seenHashes = new Set<string>([treeHash(H), treeHash(adopted)]);
+					for (const c of allCands) {
+						const h = treeHash(c.r.tree);
+						if (seenHashes.has(h)) continue;
+						const lab = c.probeLabels.find((l) => {
+							const m = this.readRunMeta(task, l);
+							return isUsableRun(m) && !m.budgetExceeded;
+						});
+						if (!lab) continue;
+						seenHashes.add(h);
+						pool.push({ harness: c.r.tree, runLabel: lab, notes: c.r.notes, isBase: false });
+					}
+				}
+			}
 			st("compose", `anonymized selector choosing among ${pool.length} deliverables (harness-blind)`);
 			const selected = await this.runFinalSelector(task, scope, "select_k1", pool, H, usableRefLabels[0]);
 			notes.select_k1 = selected.notes;
+			const pickedOrig = pool.find((p) => p.runLabel === selected.probe);
+			const replacedNovel = ranNovelFinal && selected.probe !== finalLabel && selected.probe !== usableRefLabels[0];
 			adopted = selected.tree;
 			finalLabel = selected.probe;
 			composeSummaryNotes = f10Pool
 				? `F10_FALLBACK -> blind selection\n\n### Final Selection (k=1)\n${selected.notes}`.trim()
-				: `${composeSummaryNotes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim();
+				: replacedNovel && pickedOrig
+					? `${pickedOrig.notes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim()
+					: `${composeSummaryNotes}\n\n### Final Selection (k=1)\n${selected.notes}`.trim();
 		}
 		writeJson(join(this.dir, scope, "adopted.json"), adopted);
 		return { adopted, finalLabel, composeSummaryNotes };
