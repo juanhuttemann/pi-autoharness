@@ -14,6 +14,8 @@ On Linux, install `bubblewrap` for sandboxed runs; on macOS, built-in `sandbox-e
 
 [![Watch pi-autoharness demo (57s): Base Pi fails on crashed SQLite WAL, /learn builds a reusable skill in bubblewrap, and the same frozen model recovers 6/6 rows on an unseen database](docs/demo-poster.png)](https://github.com/juanhuttemann/pi-autoharness/raw/main/docs/demo.mp4)
 
+https://github.com/user-attachments/assets/90c5aec1-3503-4666-88f5-936980d22633
+
 *57s demo (`gpt-oss-120b` worker): Base Pi recovers only 3/6 rows from `orders.db` → `/learn` runs sandboxed in `bubblewrap` and saves `sqlite-wal-recovery` → on an unseen `billing/invoices.db`, the same frozen model auto-loads the skill and recovers all 6/6 rows untouched.*
 
 ## How It Works
