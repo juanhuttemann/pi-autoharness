@@ -2,6 +2,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, re
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve as resolvePath, sep } from "node:path";
 import type { Limiter } from "./proxy.ts";
+import { bwrapSupportsOverlay } from "./sandbox.ts";
 import { SUBAGENT_RUNNER_EXTENSION, SUBAGENT_RUNNER_FILE } from "./subagent-runner.ts";
 import { ALWAYS_ON_FILES, standaloneScripts, subagentNames } from "./surface.ts";
 import { type Tree, writeTree } from "./tree.ts";
@@ -233,7 +234,7 @@ function mountAuth(realDir: string, dst: string): void {
 	const target = join(dst, "auth.json");
 	const home = realpathSync(homedir());
 	const resolved = realpathSync(src);
-	if (resolved === home || resolved.startsWith(`${home}${sep}`)) {
+	if (bwrapSupportsOverlay() && (resolved === home || resolved.startsWith(`${home}${sep}`))) {
 		symlinkSync(src, target);
 	} else {
 		cpSync(src, target);

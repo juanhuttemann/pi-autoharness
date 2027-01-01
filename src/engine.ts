@@ -566,10 +566,35 @@ export class Job {
 			// Every arm runs the same way, so a contrast never comes from the sandbox.
 			const sandboxed = await this.resolveSandbox();
 			const auth = join(this.d.paths.agentDir, "auth.json");
+			const sub = relative(wsRoot, cwd);
+			let mountRoot: string | undefined;
+			let mountCwd: string | undefined;
+			if (sandboxed && task.workspaceMount && existsSync(task.workspaceMount)) {
+				const cand = realpathSync(task.workspaceMount);
+				const safeToMask = this.sandboxHidden([cand]).some((h) => existsSync(h) && realpathSync(h) === cand);
+				const wdReal = realpathSync(wd);
+				const agentReal = realpathSync(this.d.paths.agentDir);
+				const overlapsRuntime =
+					wdReal === cand || wdReal.startsWith(`${cand}/`) || agentReal === cand || agentReal.startsWith(`${cand}/`);
+				if (safeToMask && !overlapsRuntime) {
+					mountRoot = cand;
+					mountCwd = sub ? join(cand, sub) : cand;
+				}
+			}
 			const r = await runPi({
 				agentDir: join(wd, "agent"),
 				// auth.json stays writable: a refreshed login token that was discarded would log the user out.
-				...(sandboxed ? { sandbox: { writable: [wd, auth], hidden: this.sandboxHidden(task.hiddenPaths), roBind: this.d.roBindPaths, network: true } } : {}),
+				...(sandboxed
+					? {
+							sandbox: {
+								writable: [wd, auth],
+								hidden: this.sandboxHidden(task.hiddenPaths),
+								roBind: this.d.roBindPaths,
+								...(mountRoot ? { bindMounts: [[wsRoot, mountRoot]], chdir: mountCwd } : {}),
+								network: true,
+							},
+						}
+					: {}),
 				cwd,
 				prompt: task.prompt,
 				turns: task.turns,
@@ -588,9 +613,13 @@ export class Job {
 			writeText(join(rd, "trajectory.md"), [r.trajectory, ...extensionErrors.map((e) => `[HARNESS ERROR] ${e}`)].join("\n\n"));
 			writeText(join(rd, "deliverable.diff"), await task.deliverable(wsRoot));
 			writeJson(join(rd, "harness.json"), overlay);
-			const sub = relative(wsRoot, cwd);
 			const touched = r.touchedPaths
-				.map((p) => (isAbsolute(p) ? (p.startsWith(wsRoot) ? relative(wsRoot, p) : null) : normalize(join(sub, p))))
+				.map((p) => {
+					if (!isAbsolute(p)) return normalize(join(sub, p));
+					if (p.startsWith(`${wsRoot}/`) || p === wsRoot) return relative(wsRoot, p);
+					if (mountRoot && (p.startsWith(`${mountRoot}/`) || p === mountRoot)) return relative(mountRoot, p);
+					return null;
+				})
 				.filter((p): p is string => !!p && !p.startsWith(".."));
 			const meta: RunMeta = {
 				label,

@@ -11,7 +11,7 @@ import { mkdirp, readJson, rmrf, runProc, writeJson } from "./util.ts";
  */
 
 /** Directories that are environment, not work: never copied, never diffed. */
-export const HEAVY = /(^|\/)(\.git|node_modules|\.venv|venv|env|__pycache__|\.cache|\.pytest_cache|\.mypy_cache|\.tox|\.next|dist|build|target|\.gradle|\.idea|\.vscode)(\/|$)/;
+export const HEAVY = /(^|\/)(\.git|node_modules|\.venv|venv|env|mamba|micromamba|conda|\.conda|__pycache__|\.cache|\.pytest_cache|\.mypy_cache|\.tox|\.next|dist|build|target|\.gradle|\.idea|\.vscode)(\/|$)/;
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_FILES = 20_000;
 

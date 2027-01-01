@@ -42,6 +42,8 @@ export interface Task {
 	hiddenMarkers: string[];
 	/** Filesystem paths masked from reading inside worker/editor sandboxes (e.g. task & grader dirs). */
 	hiddenPaths?: string[];
+	/** Original workspace root to bind-mount the scratch copy onto inside Linux bwrap so absolute paths in prompts resolve to the isolated scratch copy. */
+	workspaceMount?: string;
 	/** Retrospective grader, only for --verify reports. Never steers anything. */
 	check?: (workspaceRoot: string) => Promise<Score | null>;
 	/** Distinctive names from this task's inputs, for the generality tripwire. */
@@ -176,8 +178,10 @@ function listFiles(root: string, skip: (rel: string) => boolean = () => false): 
 			const p = join(d, n);
 			const rel = relative(root, p).split(sep).join("/");
 			if (skip(rel)) continue;
-			if (statSync(p).isDirectory()) walk(p);
-			else out.push(rel);
+			const st = lstatSync(p);
+			if (st.isSymbolicLink()) continue;
+			if (st.isDirectory()) walk(p);
+			else if (st.isFile()) out.push(rel);
 		}
 	};
 	if (existsSync(root)) walk(root);
@@ -478,6 +482,7 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 		turns: rec.prompts.length > 1 ? [...rec.prompts] : undefined,
 		hiddenMarkers: [],
 		hiddenPaths: [snap.root ?? snap.cwd],
+		workspaceMount: snap.root ?? snap.cwd,
 		original: rec.trajectory,
 		...(rec.injectedEntries?.length ? { sessionInjected: [...rec.injectedEntries] } : {}),
 		prepareWorkspace: prepare,
@@ -539,6 +544,7 @@ export function promptTask(id: string, prompt: string, snap: SnapMeta, work: str
 		prompt: prompt.trim(),
 		hiddenMarkers: [],
 		hiddenPaths: [snap.root ?? snap.cwd],
+		workspaceMount: snap.root ?? snap.cwd,
 		prepareWorkspace: prepare,
 		async sourceForEditors(dst) {
 			await prepare(dst);
