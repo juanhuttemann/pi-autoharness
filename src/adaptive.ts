@@ -30,7 +30,7 @@ export interface AdaptivePolicy {
 	maxProbes: number;
 	/** Fast-exit ceiling on reference turns (default 5). */
 	fastExitMaxTurns: number;
-	/** Minimum tool calls required before allowing fast-exit (prevents premature-stop false positives; default 4). */
+	/** Minimum tool calls required before allowing fast-exit (prevents premature 2-call stops; default 3). */
 	fastExitMinToolCalls: number;
 	/** Fast-exit ceiling on reference outputTokens as a fraction of workerMaxOutputTokens (default 0.35). */
 	fastExitMaxOutputFrac: number;
@@ -50,7 +50,7 @@ export const DEFAULT_ADAPTIVE_POLICY: Omit<AdaptivePolicy, "baseK" | "baseProbes
 	maxK: 2,
 	maxProbes: 1,
 	fastExitMaxTurns: 5,
-	fastExitMinToolCalls: 4,
+	fastExitMinToolCalls: 3,
 	fastExitMaxOutputFrac: 0.35,
 	escalateMinErrors: 3,
 };
@@ -140,6 +140,6 @@ export function decideAdaptiveBudget(
 		effectiveK: policy.baseK,
 		effectiveProbes: policy.baseProbes,
 		effectiveMode: baseMode,
-		reasons: [`moderate reference (${turns}t, ${meta.toolErrors} errors)`],
+		reasons: [`moderate reference (${turns}t, ${meta.toolCalls} calls, ${meta.toolErrors} errors)`],
 	};
 }

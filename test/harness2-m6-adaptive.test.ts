@@ -55,6 +55,20 @@ test("M6 decideAdaptiveBudget: fast_exit, standard, and failure-triggered escala
 	assert.equal(fast.action, "fast_exit");
 	assert.equal(fast.effectiveK, 0);
 
+	// 1a. Crisp 3-call inspect/edit/verify run (e.g. read+edit+bash or bash*2+edit) -> fast_exit
+	const threeCall = decideAdaptiveBudget(
+		{
+			meta: mkMeta({ turns: 4, toolCalls: 3, toolErrors: 0, tools: { bash: 2, edit: 1 }, outputTokens: 600 }),
+			deliverableEmpty: false,
+			maxTurns: 35,
+			maxOutputTokens: 40000,
+		},
+		policy,
+		"parallel",
+	);
+	assert.equal(threeCall.action, "fast_exit");
+	assert.equal(threeCall.effectiveK, 0);
+
 	// 1b. Premature stop (only 2 tool calls or zero shell checks) must NOT fast-exit -> stays at standard k=1
 	const premature = decideAdaptiveBudget(
 		{
@@ -68,6 +82,19 @@ test("M6 decideAdaptiveBudget: fast_exit, standard, and failure-triggered escala
 	);
 	assert.equal(premature.action, "standard");
 	assert.equal(premature.effectiveK, 1);
+
+	const noShell = decideAdaptiveBudget(
+		{
+			meta: mkMeta({ turns: 4, toolCalls: 3, toolErrors: 0, tools: { read: 2, edit: 1 }, outputTokens: 1000 }),
+			deliverableEmpty: false,
+			maxTurns: 35,
+			maxOutputTokens: 40000,
+		},
+		policy,
+		"parallel",
+	);
+	assert.equal(noShell.action, "standard");
+	assert.equal(noShell.effectiveK, 1);
 
 	// 2. Empty deliverable NEVER fast-exits -> escalates to k=2 parallel
 	const empty = decideAdaptiveBudget(
