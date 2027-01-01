@@ -27,6 +27,15 @@ Evaluated grader-blind on third-party [Terminal-Bench 2.0](https://github.com/ha
 
 See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results, caveats, and exact reproduction commands.
 
+## How `pi-autoharness` Compares to Other Ways to Improve Pi
+
+| Option | How it works | Produces | Key trade-off |
+| --- | --- | --- | --- |
+| **Hand-written `AGENTS.md` / `SKILL.md`** | You write and maintain rules by hand | Whatever you author | Zero compute cost, but manual and global rules bloat every prompt. |
+| **Session-memory plugins** | Summarizes past transcripts or tool errors | Memory notes, rules, or skills | Low compute cost, but no sandboxed replay to verify fixes actually work. |
+| **Test-driven optimizers** (DSPy, GEPA) | Hill-climbs against a score script | Prompts, code, or configs | Rigorous, but requires a labeled dataset or automated grader. |
+| **`pi-autoharness` (`/learn`)** | Replays rough sessions in a sandbox (no tests), selects winning diffs blindly | Scoped skills, scripts, guardrails, subagents, opt-in `.ts` extensions | Costs replay tokens during `/learn`, with zero prompt bloat on unrelated tasks (`0/20` false injections). |
+
 ## How It Works
 
 ![How Harness² works](docs/learn-flow.svg)
