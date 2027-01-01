@@ -1,6 +1,6 @@
 # pi-autoharness Roadmap
 
-`pi-autoharness` (formerly `pi-autotune`) implements Harness² (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) for [Pi](https://docs.earendil.com/pi/latest/). It improves the harness around a frozen model without ground-truth verifiers during learning.
+`pi-autoharness` implements Harness² (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)) for [Pi](https://docs.earendil.com/pi/latest/). It improves the harness around a frozen model without ground-truth verifiers during learning.
 
 This roadmap records shipped milestones through `v0.4.7`. Evaluations follow [research/PROGRAM.md](research/PROGRAM.md) and [research/eval_harness2.ts](research/eval_harness2.ts).
 

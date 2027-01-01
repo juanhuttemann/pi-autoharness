@@ -1,6 +1,6 @@
 # Benchmarks (`pi-autoharness`)
 
-We evaluate `pi-autoharness` (formerly `pi-autotune`) periodically against third-party, real-world tasks from [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) using the [Harbor](https://github.com/harbor-framework/harbor) evaluation runner and rootless Podman containers. All benchmark scripts, task runners, and logs live outside this repository so no test datasets or graders are ever bundled with `pi-autoharness`.
+We evaluate `pi-autoharness` periodically against third-party, real-world tasks from [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) using the [Harbor](https://github.com/harbor-framework/harbor) evaluation runner and rootless Podman containers. All benchmark scripts, task runners, and logs live outside this repository so no test datasets or graders are ever bundled with `pi-autoharness`.
 
 **How every benchmark is run:**
 1. **Base arm:** Stock Pi (`@earendil-works/pi-coding-agent`) runs each task with a fixed turn cap (`35` turns) and thinking level (`low`).

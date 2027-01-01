@@ -2,7 +2,7 @@
 
 **`/learn` for [Pi](https://docs.earendil.com/pi/latest/): automatically turn rough coding sessions into reusable skills, helper scripts, and guardrails without changing your model weights.**
 
-When Pi repeats a mistake or struggles on a task, run `/learn`. `pi-autoharness` (formerly `pi-autotune`) implements **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)): it replays the session inside a sandboxed scratch copy without looking at any test suite, builds and probes candidate harness edits around your frozen model, compares deliverables blindly against the unmodified baseline, and saves verified executable components into your local Experience Library.
+When Pi repeats a mistake or struggles on a task, run `/learn`. `pi-autoharness` implements **Harness²** (*Recursive Agent Harnessing for an Open World*, [arXiv:2610.14224v1](https://arxiv.org/html/2610.14224v1)): it replays the session inside a sandboxed scratch copy without looking at any test suite, builds and probes candidate harness edits around your frozen model, compares deliverables blindly against the unmodified baseline, and saves verified executable components into your local Experience Library.
 
 On future prompts, matching lessons load for that run only. Unrelated prompts run with zero injected tokens.
 
@@ -91,7 +91,7 @@ If neither `bubblewrap` (Linux) nor `sandbox-exec` (macOS) is available, `/learn
 
 | Location | Contents |
 | --- | --- |
-| `~/.pi/agent/pi-autoharness/config.json` | Model choices, request limits, and other extension settings (migrates automatically from `~/.pi/agent/pi-autotune/` on first start) |
+| `~/.pi/agent/pi-autoharness/config.json` | Model choices, request limits, and other extension settings |
 | `~/.pi/agent/pi-autoharness/library/` | Reusable lessons, the library index, and archived entries |
 | `~/.pi/agent/pi-autoharness/reports/` | Job reports and diffs |
 | `~/.pi/agent/pi-autoharness/backups/` | Backups for `/learn undo` |

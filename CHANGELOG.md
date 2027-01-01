@@ -1,6 +1,6 @@
 # Changelog
 
-All notable user-facing changes to `pi-autoharness` (formerly `pi-autotune`) are documented here.
+All notable user-facing changes to `pi-autoharness` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
