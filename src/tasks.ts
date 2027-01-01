@@ -456,9 +456,10 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 	const prepare = async (dst: string): Promise<string> => {
 		rmrf(dst);
 		if (snap.kind === "git") {
-			// A clone, never a worktree: nothing is written into the user's repository, and the
-			// remote is removed so a replayed request cannot push anywhere.
-			await git(["clone", "--quiet", "--shared", "--no-checkout", snap.root!, dst]);
+			// A standalone local clone (no `--shared` alternates back to snap.root, so snap.root can
+			// be masked inside bwrap without breaking git): nothing is written into the user's repo,
+			// and the remote is removed so a replayed request cannot push anywhere.
+			await git(["clone", "--quiet", "--no-checkout", snap.root!, dst]);
 			await git(["-C", dst, "checkout", "--quiet", "--detach", snap.head!]);
 			await git(["-C", dst, "remote", "remove", "origin"]);
 			const patch = join(sd, "uncommitted.patch");
@@ -476,6 +477,7 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 		prompt: sessionPrompt(rec.prompts),
 		turns: rec.prompts.length > 1 ? [...rec.prompts] : undefined,
 		hiddenMarkers: [],
+		hiddenPaths: [snap.root ?? snap.cwd],
 		original: rec.trajectory,
 		...(rec.injectedEntries?.length ? { sessionInjected: [...rec.injectedEntries] } : {}),
 		prepareWorkspace: prepare,
@@ -519,7 +521,7 @@ export function promptTask(id: string, prompt: string, snap: SnapMeta, work: str
 	const prepare = async (dst: string): Promise<string> => {
 		rmrf(dst);
 		if (snap.kind === "git") {
-			await git(["clone", "--quiet", "--shared", "--no-checkout", snap.root!, dst]);
+			await git(["clone", "--quiet", "--no-checkout", snap.root!, dst]);
 			await git(["-C", dst, "checkout", "--quiet", "--detach", snap.head!]);
 			await git(["-C", dst, "remote", "remove", "origin"]);
 			const patch = join(sd, "uncommitted.patch");
@@ -536,6 +538,7 @@ export function promptTask(id: string, prompt: string, snap: SnapMeta, work: str
 		title: `${snap.cwd}: ${prompt.replace(/\s+/g, " ").slice(0, 80)}`,
 		prompt: prompt.trim(),
 		hiddenMarkers: [],
+		hiddenPaths: [snap.root ?? snap.cwd],
 		prepareWorkspace: prepare,
 		async sourceForEditors(dst) {
 			await prepare(dst);

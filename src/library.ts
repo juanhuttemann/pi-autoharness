@@ -904,9 +904,15 @@ export class Library {
 		return { activeBefore, activeAfter, pruned, consolidated };
 	}
 
-	/** Entries named in editor/composer notes, as `<entry>/` or the bare entry id. */
+	/** Entries named in editor/composer notes, as `<entry>/` or the bare entry id (ignoring negated non-reuse lines). */
 	cited(notes: string): string[] {
-		return this.entries().filter((e) => new RegExp(`(?<![\\w-])${escapeRe(e)}(?![\\w-])`).test(notes));
+		const negated =
+			/\b(?:reused\s+(?:none|nothing)|no\s+library\s+entr(?:y|ies)\s+(?:reused|applied|copied)|did\s+not\s+(?:copy|reuse|use)|neither\s+applies|not\s+(?:reused|copied|applicable))\b/i;
+		const positiveNotes = notes
+			.split("\n")
+			.filter((l) => !negated.test(l))
+			.join("\n");
+		return this.entries().filter((e) => new RegExp(`(?<![\\w-])${escapeRe(e)}(?![\\w-])`).test(positiveNotes));
 	}
 }
 

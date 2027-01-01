@@ -26,7 +26,8 @@ import { Limiter } from "../src/proxy.ts";
 import { runPi } from "../src/pi.ts";
 import { retrieveForPrompt } from "../src/retrieve.ts";
 import { hasSkillTrigger, referencedSkillNames, scanGraderGaming, scanScriptSafety, validate } from "../src/surface.ts";
-import { loadFolderTasks } from "../src/tasks.ts";
+import { loadFolderTasks, promptTask } from "../src/tasks.ts";
+import { captureStart } from "../src/snapshot.ts";
 import { rmrf } from "../src/util.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -868,4 +869,50 @@ verdict: no observed effect
 	assert.equal(rows.length, 1);
 	assert.equal(rows[0].component, "extensions/test-discovery-guard.ts");
 	assert.equal(rows[0].verdict, "helped");
+});
+
+test("library: cited ignores negated non-reuse lines naming mounted entries", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-cited-neg-"));
+	try {
+		const lib = new Library(root);
+		lib.add("entry-a", { "GUARDRAILS.md": "rule a\n" }, "# Exp\n\n## Domain\nd\n\n## Situation\ns\n", [], "j1", "t1");
+		lib.add("entry-b", { "GUARDRAILS.md": "rule b\n" }, "# Exp\n\n## Domain\nd\n\n## Situation\ns\n", [], "j2", "t2");
+		const notes = [
+			"- kept -> GUARDRAILS.md -> fixed race",
+			"- reused nothing from the library: mounted entries (`entry-a`, `entry-b`) are unrelated; so I did not copy them.",
+		].join("\n");
+		assert.deepEqual(lib.cited(notes), []);
+		const posNotes = "- reused entry-a -> copied rule a -> ref1 failed\n- reused nothing from entry-b (did not copy)\n";
+		assert.deepEqual(lib.cited(posNotes), ["entry-a"]);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("tasks: promptTask sets hiddenPaths to snap root and prepares standalone git clone", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autotune-hide-snap-"));
+	try {
+		const repo = join(root, "repo");
+		const work = join(root, "work");
+		const dst = join(root, "scratch");
+		mkdirSync(repo, { recursive: true });
+		mkdirSync(work, { recursive: true });
+		writeFileSync(join(repo, "app.txt"), "v1\n");
+		const { execFileSync } = await import("node:child_process");
+		execFileSync("git", ["init", "-q"], { cwd: repo });
+		execFileSync("git", ["config", "user.email", "t@t"], { cwd: repo });
+		execFileSync("git", ["config", "user.name", "t"], { cwd: repo });
+		execFileSync("git", ["add", "-A"], { cwd: repo });
+		execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+		const snap = await captureStart(work, "s1", repo);
+		assert.ok(snap);
+		const task = promptTask("t1", "fix app", snap, work);
+		assert.deepEqual(task.hiddenPaths, [snap.root]);
+		await task.prepareWorkspace(dst);
+		// Standalone clone must not depend on snap.root/.git/objects via alternates.
+		assert.equal(existsSync(join(dst, ".git", "objects", "info", "alternates")), false);
+	} finally {
+		rmrf(root);
+	}
 });

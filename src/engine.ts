@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,7 @@ import { checkExtensions, extensionErrorsIn, type PiReference, REFERENCE_DOCS } 
 import { buildRolloutDigest, formatRolloutForEditor, leakHits } from "./events.ts";
 import { Library, parseReflectEdits, provenance, type ReflectEditRow, retiredReason } from "./library.ts";
 import { hasStopSentinel } from "./lock.ts";
-import { type PiResult, runPi } from "./pi.ts";
+import { piCommand, type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
 import { renderDeliverable } from "./render.ts";
 import { sandboxProblem } from "./sandbox.ts";
@@ -506,7 +506,7 @@ export class Job {
 	/** Paths masked inside bwrap so workers/editors cannot read graders, sibling jobs, ledger, or past sessions. */
 	private sandboxHidden(extra?: string[]): string[] {
 		const home = homedir();
-		return [
+		const base = [
 			this.d.paths.work,
 			this.d.paths.state,
 			join(this.d.paths.agentDir, "sessions"),
@@ -514,8 +514,31 @@ export class Job {
 			join(home, ".pi", "agent", "pi-autotune"),
 			join(home, ".cache", "pi-autotune"),
 			...(this.d.hiddenPaths ?? []),
-			...(extra ?? []),
 		];
+		const safeReal = (p: string): string | null => {
+			try {
+				return existsSync(p) ? realpathSync(p) : null;
+			} catch {
+				return null;
+			}
+		};
+		// Never let a task's extra hidden path (e.g. a session's snap.root) mask $HOME, work,
+		// agentDir, or the running pi/node binaries.
+		const protectedPaths = [
+			home,
+			this.d.paths.work,
+			this.d.paths.agentDir,
+			process.execPath,
+			...piCommand(this.d.config.piCommand).filter((tok) => isAbsolute(tok)),
+		]
+			.map(safeReal)
+			.filter((p): p is string => p !== null);
+		const safeExtra = (extra ?? []).filter((h) => {
+			const rh = safeReal(h);
+			if (!rh) return true;
+			return !protectedPaths.some((p) => p === rh || p.startsWith(`${rh}/`));
+		});
+		return [...base, ...safeExtra];
 	}
 
 	// ------------------------------------------------------------ worker runs
@@ -1656,7 +1679,11 @@ export class Job {
 		const cited = lib ? lib.cited([...allEdits.map((r) => r.notes), composeSummaryNotes].join("\n")) : [];
 		const keptLines = composeSummaryNotes
 			.split("\n")
-			.filter((l) => /^[\s>*`-]*(kept|revised|select|reused)\b/i.test(l) && !/\b(dropped|not kept|not reused)\b/i.test(l))
+			.filter(
+				(l) =>
+					/^[\s>*`-]*(kept|revised|select|reused)\b/i.test(l) &&
+					!/\b(dropped|not kept|not reused|reused\s+(?:none|nothing)|did not (?:copy|reuse|use))\b/i.test(l),
+			)
 			.join("\n");
 		// Also credit entries explicitly cited by a candidate whose tree was adopted wholesale
 		// (e.g., when a prose lesson is promoted into an extension or skill, so line containment < REUSE_MIN).
