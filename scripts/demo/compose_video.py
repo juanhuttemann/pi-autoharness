@@ -93,7 +93,6 @@ def main() -> None:
     ap.add_argument("--run-dir", default=os.path.join(SCRIPT_DIR, "run1"))
     ap.add_argument("--raw", default=os.path.join(SCRIPT_DIR, "raw.mp4"))
     ap.add_argument("--out", default=os.path.join(REPO_ROOT, "docs", "demo.mp4"))
-    ap.add_argument("--poster", default=os.path.join(REPO_ROOT, "docs", "demo-poster.png"))
     args = ap.parse_args()
 
     labels_json = os.path.join(args.run_dir, "labels.json")
@@ -176,29 +175,6 @@ def main() -> None:
     size_mb = os.path.getsize(args.out) / (1024 * 1024)
     out_dur = ff_probe_duration(args.out)
     print(f"[video] Built {args.out} ({size_mb:.2f} MB, {out_dur:.2f}s, 1440x1080 H.264 crf=16)")
-
-    if args.poster:
-        poster_t = max(0.0, out_dur - 1.4)
-        dur_label = f"{round(out_dur)}s"
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-v", "error",
-                "-y",
-                "-ss", f"{poster_t:.2f}",
-                "-i", args.out,
-                "-vframes", "1",
-                "-vf", (
-                    "drawbox=x=960:y=236:w=390:h=76:color=0x181924@0.95:t=fill,"
-                    "drawbox=x=960:y=236:w=390:h=76:color=0x50FA7B@1.0:t=3,"
-                    f"drawtext=fontfile={FONT_SANS_BOLD}:text='▶  Watch Demo ({dur_label})':"
-                    "fontsize=24:fontcolor=0x50FA7B:x=960+(390-tw)/2:y=236+(76-th)/2"
-                ),
-                args.poster,
-            ],
-            check=True,
-        )
-        print(f"[poster] Built {args.poster}")
 
 
 if __name__ == "__main__":
