@@ -108,23 +108,20 @@ Each entry under `~/.pi/agent/pi-autotune/library/<entry>/harness/` can store re
 | `settings.overlay.json` | Selected changes to default tools, thinking level, and context compaction. |
 | `extensions/<name>.ts` and `extensions/<name>.check.json` | Custom tools, hooks, and completion checks (requires `enableExtensions: true` and offline canary checks in Pi). |
 
-## Validation
+## Benchmarks
 
-Earlier versions (`v0.1.x`) consolidated lessons into one permanent global `~/.pi/agent/APPEND_SYSTEM.md`, which regressed unseen tasks by 2.7–3.8 points (matching Figure 7 of the Harness² paper). That is why `pi-autotune` saves lessons to a per-task Experience Library and only injects entries when a prompt matches.
+We test `pi-autotune` against third-party [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) tasks via [Harbor](https://github.com/harbor-framework/harbor) and Podman (kept completely outside this repo; `/tests/` is never mounted during `/learn`, and lessons are stored only in the per-task Experience Library with zero static global rules).
 
-We benchmarked the actual end-to-end `/learn` → auto-retrieve flow (`research/eval_learn_flow.ts`) on `openrouter/deepseek/deepseek-v4.1-flash-1214` (same model as worker and improver, `bubblewrap`-sandboxed, graders stripped during `/learn` and run afterward):
+**Latest results — 2027-01-01 (`pi-autotune` `0.4.10`, commit `56c7bf8`):**
 
-- **Restraint on clean sessions:** On 4 clean tasks (`b24`, `b30`, `b32`, `b36`), `/learn` kept the base harness on 4/4 and wrote **0 library entries** ($0.07 total).
-- **Learning from a real failure:** On 4 harder tasks (`b37`, `b28`, `b38`, `b39`, $0.18 total), `/learn` diagnosed `b37`'s giant-heredoc abort and saved `APPEND_SYSTEM.md` + `TOOL_GUIDANCE.md` without grader access.
-- **Single-pass live retrieval (`pi -e ./src/index.ts`, zero extra LLM calls, 32 interleaved runs, $0.26 total):**
+| Benchmark | Model (worker) | Runs/arm | Base Pi | Post-`/learn` Pi | Change | Honest notes |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 3 learned tasks (`db-wal-recovery`, `regex-log`, `log-summary-date-ranges`) | `gpt-oss-120b` | `18` (`6`/task) | `0.0%` (`0/18`) | **`38.9%` (`7/18`)** | **`+38.9` pts** (`p = 0.0076`) | `db-wal-recovery` `0/6 → 6/6` (`5/6` pure copy-first + `1/6` snapshot recovery), `regex-log` `0/6 → 1/6` (learned extension fired `6/6`), `log-summary-date-ranges` `0/6 → 0/6` |
+| 11-task selectivity & non-regression check | `gpt-oss-120b` | `22` (`2`/task) | `40.9%` (`9/22`) | `45.5%` (`10/22`) / `27.3%` (`6/22`) | `+4.5` / `-13.6` pts (`p ≥ 0.45`) | `0/20` false-positive injections on non-matching tasks; lower steps (`11.3 → 10.4`), errors (`2.09 → 1.82`), and cost (`$0.079 → $0.064`); `2`-run swings come from sampling noise on identical un-injected prompts |
+| 12 easy/medium tasks (zero-shot library) | `deepseek-v4.1-flash` | `24` (`2`/task) | `87.5%` (`21/24`) | `91.7%` (`22/24`) | `+4.2` pts | `1` gain, `0` losses (`100%` across 11 non-timeout tasks) |
+| 12 hard tasks | `deepseek-v4.1-flash` | `24` vs. `23` | `70.8%` (`17/24`) | `66.7%` (`16/23`) | `-4.2` pts (`p = 1.00`) | Statistically flat (`1` gain, `2` losses, `9` ties); fewer steps (`21.4 → 20.3`), fewer tool errors (`1.67 → 1.26`), lower cost (`$0.638 → $0.578`) |
 
-| Group | Runs/arm | Injected | Bare mean | With library |
-| --- | ---: | :---: | ---: | ---: |
-| Recurring hard task (`b37`) | 3 | 3/3 | 8.7% | **97.1%** |
-| Related held-out tasks (`b30`, `b38`, `b39`) | 9 | 9/9 | 89.1% | 89.1% |
-| Unrelated control tasks (`b12`, `b14`, `b26`, `b29`) | 4 | **0/4** | 100.0% | 96.4% |
-
-The unrelated control tasks received zero injected prompt bytes (`6/7` on `b26` was normal single-run variance with identical prompts). See [docs/HARNESS2_VALIDATION.md](docs/HARNESS2_VALIDATION.md) for per-task scores, scope limits, and the command to reproduce.
+See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full per-task tables, caveats (gains and losses), and reproducible Harbor commands.
 
 ## Development
 
