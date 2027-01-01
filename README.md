@@ -10,7 +10,7 @@ On future prompts, matching lessons load for that run only. Unrelated prompts ru
 pi install npm:pi-autoharness
 ```
 
-On Linux, install `bubblewrap` for sandboxed runs. On first run, it asks once which model should review runs and propose improvements (using the same model you code with works well, or pair a fast/local daily model with a sharper reviewer).
+On Linux, install `bubblewrap` for sandboxed runs; on macOS, built-in `sandbox-exec` (Seatbelt) works out of the box with no extra install. On first run, it asks once which model should review runs and propose improvements (using the same model you code with works well, or pair a fast/local daily model with a sharper reviewer).
 
 ## What `/learn` Actually Builds (Benchmarks)
 
@@ -41,7 +41,7 @@ See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results, cavea
 ![How Harness² works](docs/learn-flow.svg)
 
 1. **Use Pi normally.** When Pi hits repeated tool friction during a live turn, `pi-autoharness` notifies you that the session is worth capturing.
-2. **Run `/learn`.** Confirm the estimated worker runs and improver sessions before starting. `pi-autoharness` replays the session in a sandboxed scratch copy, proposes and probes targeted harness components, and compares rendered deliverables blindly against the unmodified base run.
+2. **Run `/learn`.** Confirm the estimated worker runs and improver sessions before starting. `pi-autoharness` replays the session in a sandboxed scratch copy (`bubblewrap` on Linux, `sandbox-exec` on macOS), proposes and probes targeted harness components, and compares rendered deliverables blindly against the unmodified base run.
 3. **Review before saving.** You see the full staged component files and `EXPERIENCE.md` in the report before approving. Nothing touches your global system prompt, and `/learn undo` reverts the last save anytime.
 4. **Automatic scoped retrieval.** Before future prompts start, `pi-autoharness` checks your Experience Library (`~/.pi/agent/pi-autoharness/library/`):
    - Matching entries mount their skills and concise guidance for **that run only** (shown in the footer as `library: <entry>`) and record live-run tool errors and user aborts so troubled lessons are flagged in `/learn library`.
@@ -77,9 +77,11 @@ Switch either model anytime with `/learn model`, or set them in `~/.pi/agent/pi-
 
 ## Safety and Isolation
 
-**Sandboxing required by default.** Pi runs replays in scratch copies inside Linux `bubblewrap`: the system is read-only, the home directory gets a temporary writable layer, and the kernel cleans up child processes when the sandbox exits. Workers and reviewers keep network access.
+**Sandboxing required by default.** Pi runs replays in isolated scratch copies:
+- **Linux (`bubblewrap`):** the system is read-only, the home directory gets a temporary writable layer, and the kernel cleans up child processes when the sandbox exits.
+- **macOS (`sandbox-exec` / Seatbelt):** works out of the box with zero extra installs; writes are restricted to the scratch copy, hidden paths (original repo, graders, sessions, library) are denied read/write access, and extension canaries run loopback-only.
 
-If `bubblewrap` is unavailable or fails (including on macOS), `/learn` **refuses to run** unless you explicitly opt in with `/learn --allow-unsandboxed` or `"allowUnsandboxed": true` in `config.json`. Prompts are replayed verbatim (including absolute file paths), so an unsandboxed replay runs with your user permissions and can overwrite real files outside the scratch copy. Both the start notice and final report prominently flag unsandboxed runs. Also, `/learn` replays your session's prompts with network access enabled, so avoid running `/learn` on sessions that mutated external or live systems (deploys, publishes, external APIs).
+If neither `bubblewrap` (Linux) nor `sandbox-exec` (macOS) is available, `/learn` **refuses to run** unless you explicitly opt in with `/learn --allow-unsandboxed` or `"allowUnsandboxed": true` in `config.json`. Prompts are replayed verbatim (including absolute file paths), so an unsandboxed replay runs with your user permissions and can overwrite real files outside the scratch copy. Both the start notice and final report prominently flag unsandboxed runs. Also, `/learn` replays your session's prompts with network access enabled, so avoid running `/learn` on sessions that mutated external or live systems (deploys, publishes, external APIs).
 
 **Staged library updates, full review before saving.** `/learn` stages Experience Library changes and asks before saving them to `~/.pi/agent/pi-autoharness/library/`, printing the full staged component files and `EXPERIENCE.md` in the report. Saving merges only the entries changed by the job so mid-job retirements or additions from other sessions are not undone. `/learn undo` restores the previous library backup, and `/learn library retire <entry>` stops a lesson from loading immediately.
 

@@ -77,24 +77,27 @@ async function runGrader(checkCmd: string[], taskDir: string, root: string): Pro
 	const tmp = mkdtempSync(join(tmpdir(), "pi-autoharness-grade-"));
 	const wsCopy = join(tmp, "ws");
 	const scoreDir = join(tmp, "score");
+	const gradeTmp = join(tmp, "tmp");
 	const scoreFile = join(scoreDir, "result.json");
 	const nonce = randomBytes(16).toString("hex");
 	try {
 		cpSync(root, wsCopy, { recursive: true });
 		mkdirp(scoreDir);
+		mkdirp(gradeTmp);
 		const innerCmd = py ? "python3" : c0;
 		const innerArgs = py ? [GRADE_PY, scoreFile, nonce, py.script, ...py.extra, wsCopy] : [...a0, wsCopy];
 		const sandboxed = !(await sandboxProblem());
 		const home = homedir();
 		const [cmd, args] = sandboxed
 			? sandboxArgs(innerCmd, innerArgs, {
-					writable: [wsCopy, scoreDir],
+					writable: [wsCopy, scoreDir, gradeTmp],
 					roBind: [taskDir, dirname(GRADE_PY)],
 					hidden: [join(home, ".pi"), join(home, ".cache", "pi-autoharness"), join(home, ".cache", "pi-autotune")],
 					network: false,
 				})
 			: [innerCmd, innerArgs];
-		const env = py ? process.env : { ...process.env, AUTOHARNESS_SCORE_FILE: scoreFile, AUTOTUNE_SCORE_FILE: scoreFile };
+		const baseEnv = process.platform === "darwin" ? { ...process.env, TMPDIR: gradeTmp } : process.env;
+		const env = py ? baseEnv : { ...baseEnv, AUTOHARNESS_SCORE_FILE: scoreFile, AUTOTUNE_SCORE_FILE: scoreFile };
 		const r = await runProc(cmd, args, { cwd: taskDir, env, timeoutMs: 300_000 });
 		if (r.code === null && r.timedOut) return null;
 		const detail = (r.stdout + r.stderr).slice(-2000);

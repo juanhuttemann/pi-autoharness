@@ -2,14 +2,23 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   verify:
-    name: Typecheck, Test & Pack
-    runs-on: ubuntu-latest
+    name: Typecheck, Test & Pack (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-latest
+          - label: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -17,7 +26,8 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-      - name: Install bubblewrap for sandbox tests
+      - name: Install bubblewrap for sandbox tests (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap

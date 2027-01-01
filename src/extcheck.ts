@@ -198,6 +198,11 @@ async function play(o: ExtCheckOpts, overlay: Tree, c: Pick<CheckCase, "prompt" 
 		writeText(log, "");
 		const env: NodeJS.ProcessEnv = {};
 		for (const k of ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "TMPDIR"]) if (process.env[k]) env[k] = process.env[k];
+		if (process.platform === "darwin") {
+			const scratchTmp = mkdirp(join(root, "tmp"));
+			env.TMPDIR = scratchTmp;
+			env.XDG_CACHE_HOME = mkdirp(join(scratchTmp, "cache"));
+		}
 		Object.assign(env, { PI_CODING_AGENT_DIR: agent, PI_SKIP_VERSION_CHECK: "1", [CHILD_ENV]: "1", AUTOHARNESS_CANARY_STEPS: JSON.stringify(c.steps), AUTOHARNESS_CANARY_LOG: log });
 		const [cmd, ...pre] = piCommand(o.command);
 		const args = [...pre, "--mode", "json", "--no-session", "--offline", "--no-mcp", "-na", "-nc", "--provider", "canary", "--model", "canary", "--", c.prompt ?? "Do the task."];

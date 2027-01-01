@@ -5,13 +5,16 @@ import { runProc } from "./util.ts";
 
 /*
  * Worker runs execute commands and, for extension candidates, model-written TypeScript with
- * the user's permissions. With bubblewrap (Linux):
- * - the system is read-only, /tmp starts empty, and the home folder is a throwaway overlay;
- * - paths in `hidden` (task/grader folders, other jobs, ledger, past sessions, repos) are
- *   masked with empty tmpfs / /dev/null BEFORE binding `roBind` and `writable`, so a run
- *   cannot read held-out tasks, graders, or sibling runs;
- * - writes outside `writable` are discarded, and `--unshare-pid` ensures the kernel reaps
- *   every descendant (including detached/setsid grandchildren) when `bwrap` exits.
+ * the user's permissions.
+ *
+ * - On Linux (`bubblewrap`): the system is read-only, /tmp starts empty, and the home folder is
+ *   a throwaway overlay (on bwrap >= 0.10.0); `hidden` paths are masked with empty tmpfs /
+ *   /dev/null before binding `roBind` and `writable`; writes outside `writable` are discarded;
+ *   and `--unshare-pid` ensures the kernel reaps every descendant when `bwrap` exits.
+ * - On macOS (`sandbox-exec` / Seatbelt): default-deny profile allows baseline reads/exec/IPC,
+ *   denies `file-read-data` on `hidden` paths (re-allowing nested `roBind` and `writable` paths),
+ *   restricts all file writes to `writable` + standard `/dev/*` pseudo-devices, and restricts
+ *   network to loopback-only when `network: false`.
  */
 
 export interface SandboxOpts {
@@ -45,7 +48,110 @@ export function bwrapSupportsOverlay(): boolean {
 	return overlaySupport;
 }
 
+/** Human-readable name of the active platform sandbox backend. */
+export function sandboxName(platform: NodeJS.Platform = process.platform): string {
+	if (platform === "darwin") return "macOS sandbox-exec";
+	return "bubblewrap";
+}
+
+/** Whether the active platform sandbox supports bind-mounting a scratch folder onto another path. */
+export function sandboxSupportsBindMounts(platform: NodeJS.Platform = process.platform): boolean {
+	return platform === "linux";
+}
+
+function escapeSbpl(s: string): string {
+	return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function sbplPathFilter(p: string, isDir: boolean): string {
+	return `(${isDir ? "subpath" : "literal"} "${escapeSbpl(p)}")`;
+}
+
+/**
+ * Build a macOS Seatbelt SBPL profile enforcing the same isolation contract as Linux `bwrap`:
+ * - Default-deny with baseline process/mach/sysctl/IPC rules needed by Node, Python, git, and Pi
+ * - Read access allowed globally except `hidden` paths (denying `file-read-data`, which blocks
+ *   both file reads and directory listing while keeping `file-read-metadata` traversal intact),
+ *   with explicit `roBind` and `writable` paths re-allowed afterward
+ * - Write access denied everywhere except standard `/dev/*` pseudo-devices and explicit `writable` paths
+ * - Network allowed globally when `network: true`, or restricted to loopback (`localhost`) when `network: false`
+ */
+export function buildSeatbeltProfile(o: SandboxOpts): string {
+	const lines: string[] = [
+		"(version 1)",
+		"(deny default)",
+		"(allow process-exec)",
+		"(allow process-fork)",
+		"(allow process-info* (target same-sandbox))",
+		"(allow signal (target same-sandbox))",
+		"(allow sysctl-read)",
+		"(allow mach-lookup)",
+		"(allow mach-register)",
+		"(allow ipc-posix-shm*)",
+		"(allow ipc-posix-sem*)",
+		"(allow file-ioctl)",
+		"(allow pseudo-tty)",
+		"(allow system-socket)",
+		"(allow file-read*)",
+	];
+
+	const resolveEntry = (p: string): { path: string; isDir: boolean } | null => {
+		if (!existsSync(p)) return null;
+		try {
+			const real = realpathSync(p);
+			return { path: real, isDir: statSync(real).isDirectory() };
+		} catch {
+			return null;
+		}
+	};
+
+	const seenHidden = new Set<string>();
+	const hiddenEntries = (o.hidden ?? [])
+		.map(resolveEntry)
+		.filter((e): e is { path: string; isDir: boolean } => e !== null)
+		.sort((a, b) => a.path.length - b.path.length);
+	for (const h of hiddenEntries) {
+		if (seenHidden.has(h.path)) continue;
+		seenHidden.add(h.path);
+		lines.push(`(deny file-read-data ${sbplPathFilter(h.path, h.isDir)})`);
+	}
+
+	const allowReadPaths = [...(o.roBind ?? []), ...o.writable];
+	const seenRead = new Set<string>();
+	for (const p of allowReadPaths) {
+		const e = resolveEntry(p);
+		if (!e || seenRead.has(e.path)) continue;
+		seenRead.add(e.path);
+		lines.push(`(allow file-read* ${sbplPathFilter(e.path, e.isDir)})`);
+	}
+
+	lines.push(
+		'(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/tty") (literal "/dev/dtracehelper") (literal "/dev/autofs_nowait") (regex #"^/dev/fd/") (regex #"^/dev/ttys[0-9]+$"))',
+	);
+	const seenWrite = new Set<string>();
+	for (const w of o.writable) {
+		const e = resolveEntry(w);
+		if (!e || seenWrite.has(e.path)) continue;
+		seenWrite.add(e.path);
+		lines.push(`(allow file-write* ${sbplPathFilter(e.path, e.isDir)})`);
+	}
+
+	if (o.network) {
+		lines.push("(allow network*)");
+	} else {
+		lines.push('(allow network-bind (local ip "localhost:*"))');
+		lines.push('(allow network-inbound (local ip "localhost:*"))');
+		lines.push('(allow network-outbound (remote ip "localhost:*"))');
+	}
+
+	return lines.join("\n");
+}
+
 export function sandboxArgs(cmd: string, args: string[], o: SandboxOpts): [string, string[]] {
+	if (process.platform === "darwin") {
+		const profile = buildSeatbeltProfile(o);
+		return ["/usr/bin/sandbox-exec", ["-p", profile, "--", cmd, ...args]];
+	}
 	const a = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"];
 	const home = realpathSync(homedir());
 	const useOverlay = bwrapSupportsOverlay();
@@ -107,10 +213,12 @@ let problem: Promise<string | null> | undefined;
 /** Why this machine cannot run the sandbox, or null (probed once by actually using it). */
 export function sandboxProblem(): Promise<string | null> {
 	problem ??= (async () => {
-		if (process.platform !== "linux") return "it needs Linux with bubblewrap";
-		const [c, a] = sandboxArgs("true", [], { writable: [], network: false });
+		if (process.platform !== "linux" && process.platform !== "darwin") {
+			return "it needs Linux (bubblewrap) or macOS (sandbox-exec)";
+		}
+		const [c, a] = sandboxArgs(process.platform === "darwin" ? "/usr/bin/true" : "true", [], { writable: [], network: false });
 		const r = await runProc(c, a, { timeoutMs: 10_000 });
-		return r.code === 0 ? null : `bubblewrap failed: ${r.stderr.trim().slice(0, 300)}`;
+		return r.code === 0 ? null : `${sandboxName()} failed: ${r.stderr.trim().slice(0, 300)}`;
 	})().catch((e) => String(e));
 	return problem;
 }

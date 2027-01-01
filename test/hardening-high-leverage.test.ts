@@ -918,8 +918,8 @@ test("tasks: promptTask sets hiddenPaths to snap root and prepares standalone gi
 	}
 });
 
-test("sandbox: bindMounts + chdir maps scratch workspace onto original repo root without touching host repo", async () => {
-	const { sandboxArgs, sandboxProblem } = await import("../src/sandbox.ts");
+test("sandbox: host repo stays untouched (Linux bindMounts+chdir; macOS Seatbelt read/write deny)", async () => {
+	const { sandboxArgs, sandboxProblem, sandboxSupportsBindMounts } = await import("../src/sandbox.ts");
 	const { runProc } = await import("../src/util.ts");
 	const prob = await sandboxProblem();
 	if (prob && !process.env.AUTOHARNESS_REQUIRE_SANDBOX && !process.env.AUTOTUNE_REQUIRE_SANDBOX) return;
@@ -932,16 +932,31 @@ test("sandbox: bindMounts + chdir maps scratch workspace onto original repo root
 		mkdirSync(scratch, { recursive: true });
 		writeFileSync(join(orig, "secret.txt"), "host-only\n");
 		writeFileSync(join(scratch, "data.txt"), "from-scratch\n");
-		const [c, a] = sandboxArgs(
-			"sh",
-			["-c", `pwd && cat "${orig}/data.txt" && echo written > "${orig}/out.txt" && test ! -e "${orig}/secret.txt"`],
-			{ writable: [scratch], hidden: [orig], bindMounts: [[scratch, orig]], chdir: orig, network: false },
-		);
-		const res = await runProc(c, a, { cwd: scratch, timeoutMs: 10_000 });
-		assert.equal(res.code, 0, `bwrap failed: ${res.stderr}`);
-		assert.match(res.stdout, new RegExp(orig.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-		assert.match(res.stdout, /from-scratch/);
-		assert.equal(readFileSync(join(scratch, "out.txt"), "utf8").trim(), "written");
+		if (sandboxSupportsBindMounts()) {
+			const [c, a] = sandboxArgs(
+				"sh",
+				["-c", `pwd && cat "${orig}/data.txt" && echo written > "${orig}/out.txt" && test ! -e "${orig}/secret.txt"`],
+				{ writable: [scratch], hidden: [orig], bindMounts: [[scratch, orig]], chdir: orig, network: false },
+			);
+			const res = await runProc(c, a, { cwd: scratch, timeoutMs: 10_000 });
+			assert.equal(res.code, 0, `bwrap failed: ${res.stderr}`);
+			assert.match(res.stdout, new RegExp(orig.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+			assert.match(res.stdout, /from-scratch/);
+			assert.equal(readFileSync(join(scratch, "out.txt"), "utf8").trim(), "written");
+		} else {
+			const [c, a] = sandboxArgs(
+				"sh",
+				[
+					"-c",
+					`cat "${orig}/secret.txt" 2>/dev/null && exit 10; echo pwned > "${orig}/out.txt" 2>/dev/null && exit 11; cat "${scratch}/data.txt" && echo written > "${scratch}/out.txt"`,
+				],
+				{ writable: [scratch], hidden: [orig], network: false },
+			);
+			const res = await runProc(c, a, { cwd: scratch, timeoutMs: 10_000 });
+			assert.equal(res.code, 0, `sandbox-exec failed: ${res.stderr}`);
+			assert.match(res.stdout, /from-scratch/);
+			assert.equal(readFileSync(join(scratch, "out.txt"), "utf8").trim(), "written");
+		}
 		assert.equal(existsSync(join(orig, "out.txt")), false, "host orig dir must stay untouched");
 		assert.equal(readFileSync(join(orig, "secret.txt"), "utf8").trim(), "host-only");
 	} finally {
@@ -953,6 +968,10 @@ test("sandbox: bwrapSupportsOverlay matches bwrap --help capability", async () =
 	const { bwrapSupportsOverlay, sandboxArgs } = await import("../src/sandbox.ts");
 	const { spawnSync } = await import("node:child_process");
 	const hasOverlay = bwrapSupportsOverlay();
+	if (process.platform !== "linux") {
+		assert.equal(hasOverlay, false);
+		return;
+	}
 	const help = spawnSync("bwrap", ["--help"], { encoding: "utf8" });
 	const expected = help.status === 0 && `${help.stdout ?? ""}${help.stderr ?? ""}`.includes("--overlay-src");
 	assert.equal(hasOverlay, expected);

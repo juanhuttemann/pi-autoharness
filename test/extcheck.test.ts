@@ -1,12 +1,12 @@
 // These run the real pi (the npm build in node_modules) with a scripted model: offline, no cost.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkExtensions, extensionErrorsIn, parseChecks, staticErrors } from "../src/extcheck.ts";
-import { sandboxArgs, sandboxProblem } from "../src/sandbox.ts";
+import { buildSeatbeltProfile, sandboxArgs, sandboxName, sandboxProblem, sandboxSupportsBindMounts } from "../src/sandbox.ts";
 import { runProc } from "../src/util.ts";
 import { loadOverlay } from "../review/overlays.ts";
 
@@ -19,10 +19,43 @@ const requireSandbox = process.env.AUTOHARNESS_REQUIRE_SANDBOX === "1" || proces
 const skip = requireSandbox ? false : (sbxProblem ?? false);
 
 if (requireSandbox) {
-	test("sandbox: bubblewrap is required when AUTOHARNESS_REQUIRE_SANDBOX=1 (no silent skips in CI)", () => {
+	test(`sandbox: ${sandboxName()} is required when AUTOHARNESS_REQUIRE_SANDBOX=1 (no silent skips in CI)`, () => {
 		assert.equal(sbxProblem, null, `sandbox tests must not skip in CI: ${sbxProblem}`);
 	});
 }
+
+test("macOS Seatbelt profile generator enforces write scoping, hidden deny order, and network toggle", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-sbpl-"));
+	try {
+		const hiddenDir = join(root, "secret dir");
+		const nestedAllowed = join(hiddenDir, "allowed-run");
+		const roDir = join(root, "ro-ref");
+		mkdirSync(nestedAllowed, { recursive: true });
+		mkdirSync(roDir, { recursive: true });
+		const offProfile = buildSeatbeltProfile({
+			writable: [nestedAllowed],
+			hidden: [hiddenDir],
+			roBind: [roDir],
+			network: false,
+		});
+		assert.match(offProfile, /^\(version 1\)\n\(deny default\)/);
+		const denyIdx = offProfile.indexOf("(deny file-read-data (subpath ");
+		const reAllowIdx = offProfile.indexOf("(allow file-read* (subpath ");
+		assert.ok(denyIdx > 0 && reAllowIdx > denyIdx, "hidden deny must precede nested roBind/writable allow");
+		assert.match(offProfile, /\(allow file-write\* \(subpath ".*allowed-run"\)\)/);
+		assert.match(offProfile, /\(allow network-bind \(local ip "localhost:\*"\)\)/);
+		assert.doesNotMatch(offProfile, /\(allow network\*\)/);
+
+		const onProfile = buildSeatbeltProfile({ writable: [nestedAllowed], network: true });
+		assert.match(onProfile, /\(allow network\*\)/);
+		assert.equal(sandboxName("darwin"), "macOS sandbox-exec");
+		assert.equal(sandboxName("linux"), "bubblewrap");
+		assert.equal(sandboxSupportsBindMounts("darwin"), false);
+		assert.equal(sandboxSupportsBindMounts("linux"), true);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 const ext = (body: string, cases: unknown[], head = "") => ({
 	"extensions/x.ts": `${head}\nexport default function (pi: any) {\n${body}\n}\n`,
@@ -58,16 +91,40 @@ test("static tripwire: network, environment, eval and foreign imports are refuse
 	assert.match((await check(t)).join("\n"), /has no extensions\/x\.check\.json/);
 });
 
-test("sandbox: writes outside the run folder are discarded, inside they are kept", { skip }, async () => {
+test("sandbox: writes outside the run folder are discarded/blocked, inside they are kept", { skip }, async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-autoharness-sbx-"));
 	const stray = join(homedir(), `.pi-autoharness-sandbox-test-${process.pid}`);
-	const [c, a] = sandboxArgs("sh", ["-c", `echo x > '${stray}' && echo x > '${dir}/kept'; touch /etc/zz 2>/dev/null; true`], { writable: [dir], network: false });
+	const [c, a] = sandboxArgs("sh", ["-c", `echo x > '${stray}' 2>/dev/null; echo x > '${dir}/kept'; touch /etc/zz 2>/dev/null; true`], { writable: [dir], network: false });
 	assert.equal((await runProc(c, a)).code, 0);
 	assert.ok(existsSync(join(dir, "kept")));
 	assert.ok(!existsSync(stray), "the home folder was not touched");
 });
 
-test("sandbox PID isolation: setsid grandchildren are reaped when bwrap exits", { skip }, async () => {
+test("sandbox network isolation: network=false allows loopback and blocks external connections", { skip }, async () => {
+	const script = [
+		'const http = require("node:http"), net = require("node:net");',
+		'const srv = http.createServer((_, res) => res.end("loopback-ok"));',
+		'srv.listen(0, "127.0.0.1", () => {',
+		'  const port = srv.address().port;',
+		'  http.get("http://127.0.0.1:" + port, (r) => {',
+		'    let d = ""; r.on("data", (c) => d += c);',
+		'    r.on("end", () => {',
+		'      srv.close();',
+		'      if (d !== "loopback-ok") process.exit(2);',
+		'      const sock = net.connect({ host: "192.0.2.1", port: 80, timeout: 1500 });',
+		'      sock.on("connect", () => { sock.destroy(); process.exit(3); });',
+		'      sock.on("error", () => process.exit(0));',
+		'      sock.on("timeout", () => { sock.destroy(); process.exit(0); });',
+		'    });',
+		'  }).on("error", (e) => { console.error(e); process.exit(4); });',
+		'});',
+	].join("\n");
+	const [c, a] = sandboxArgs(process.execPath, ["-e", script], { writable: [], network: false });
+	const r = await runProc(c, a, { timeoutMs: 10_000 });
+	assert.equal(r.code, 0, `network=false check failed (code=${r.code}): ${r.stderr}`);
+});
+
+test("sandbox PID isolation: setsid grandchildren are reaped when bwrap exits", { skip: process.platform !== "linux" ? "Linux PID namespace test" : skip }, async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-autoharness-pidns-"));
 	const marker = join(dir, "escaped");
 	try {

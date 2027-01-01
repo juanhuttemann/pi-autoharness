@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import { copyFileSync, createWriteStream, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseEvents, type RunStats } from "./events.ts";
 import { LoopGuard, type LoopGuardOpts } from "./loopguard.ts";
 import { stripThinkingSuffix } from "./pick.ts";
 import { type SandboxOpts, sandboxArgs } from "./sandbox.ts";
-import { killTree, rmrf, runProc, writeText } from "./util.ts";
+import { killTree, mkdirp, rmrf, runProc, writeText } from "./util.ts";
 
 /**
  * How to start pi again from inside pi. Upstream pi runs as `node .../cli.js`; compiled
@@ -85,10 +85,18 @@ function buildEnv(agentDir: string, sandboxed = false): NodeJS.ProcessEnv {
 	env.PI_SKIP_VERSION_CHECK = "1";
 	env[CHILD_ENV] = "1"; // pi-autoharness stays inert inside the pi processes it starts
 	if (sandboxed) {
-		// Inside bwrap, `/tmp` is always a writable tmpfs while a host-overridden XDG_CACHE_HOME
-		// or TMPDIR (e.g. under /var/tmp) may sit on a read-only mount and break go/cargo/pip builds.
-		env.TMPDIR = "/tmp";
-		env.XDG_CACHE_HOME = "/tmp/.cache";
+		if (process.platform === "darwin") {
+			// Under macOS Seatbelt, `/tmp` is host-shared and kept read-only; place TMPDIR and
+			// XDG_CACHE_HOME inside the run's writable scratch parent (`dirname(agentDir)`).
+			const scratchTmp = mkdirp(join(dirname(agentDir), ".tmp"));
+			env.TMPDIR = scratchTmp;
+			env.XDG_CACHE_HOME = mkdirp(join(scratchTmp, "cache"));
+		} else {
+			// Inside bwrap, `/tmp` is always a writable tmpfs while a host-overridden XDG_CACHE_HOME
+			// or TMPDIR (e.g. under /var/tmp) may sit on a read-only mount and break go/cargo/pip builds.
+			env.TMPDIR = "/tmp";
+			env.XDG_CACHE_HOME = "/tmp/.cache";
+		}
 	}
 	return env;
 }

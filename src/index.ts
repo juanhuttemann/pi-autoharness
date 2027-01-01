@@ -14,7 +14,7 @@ import { LibraryExtensionHost } from "./libext.ts";
 import { acquireJobLock, activeJobLock, clearStopSentinel, writeStopSentinel } from "./lock.ts";
 import { Limiter, looksLocal } from "./proxy.ts";
 import { applyPromptInjection, type PromptInjection, retrieveForPrompt } from "./retrieve.ts";
-import { sandboxProblem } from "./sandbox.ts";
+import { sandboxName, sandboxProblem } from "./sandbox.ts";
 import { captureStart, loadSnap, reconstructStart } from "./snapshot.ts";
 import { learnTask, loadFolderTasks, readSession, type Task } from "./tasks.ts";
 import { type Tree } from "./tree.ts";
@@ -515,8 +515,8 @@ export default function (pi: ExtensionAPI) {
 					return void emit(
 						[
 							`Refusing to run /learn without a sandbox (${sbxProb}).`,
-							"Prompts are replayed verbatim (including absolute file paths), so without bubblewrap a replay can overwrite real files outside the scratch copy.",
-							'On Linux, install bubblewrap. To opt in anyway, run "/learn --allow-unsandboxed" or set "allowUnsandboxed": true in ' + join(p.state, "config.json") + ".",
+							"Prompts are replayed verbatim (including absolute file paths), so without sandboxing a replay can overwrite real files outside the scratch copy.",
+							'On Linux, install bubblewrap (macOS uses built-in sandbox-exec). To opt in anyway, run "/learn --allow-unsandboxed" or set "allowUnsandboxed": true in ' + join(p.state, "config.json") + ".",
 						].join("\n"),
 						"warning",
 					);
@@ -526,7 +526,7 @@ export default function (pi: ExtensionAPI) {
 				const libEntries = new Library(join(p.state, "library")).entries().length;
 				const est = estimateLearnWork(tasks.length, effectiveConfig, verifyTasks.length, runs, libEntries);
 				const sandboxLine = isSandboxed
-					? "Sandbox: bubblewrap (writes outside scratch discarded)."
+					? `Sandbox: ${sandboxName()} (writes outside scratch blocked/discarded).`
 					: `WARNING: running UNSANDBOXED (${sbxProb}) — replayed prompts naming real paths may touch project files.`;
 				const capParts = [
 					effectiveConfig.learnMaxTokens
@@ -897,7 +897,7 @@ function buildReport(
 	out.push(
 		"## Cost and safety",
 		"",
-		`- Sandbox: ${job.sandboxed ? "bubblewrap (writes outside scratch discarded)" : `**UNSANDBOXED** (${job.sandboxStatus}) — replayed prompts could touch files outside scratch`}.`,
+		`- Sandbox: ${job.sandboxed ? `${job.sandboxStatus} (writes outside scratch blocked/discarded)` : `**UNSANDBOXED** (${job.sandboxStatus}) — replayed prompts could touch files outside scratch`}.`,
 		`- Improver: $${job.editorCost.toFixed(4)} (${(job.editorTokens / 1_000_000).toFixed(2)}M tokens); worker: $${job.workerCost.toFixed(4)} (${(job.workerTokens / 1_000_000).toFixed(2)}M tokens) (local models report $0).`,
 		`- Your real pi config during the job: ${changed.length ? `changed outside this tool: ${changed.join(", ")} (e.g. by your own pi session)` : "unchanged"}.`,
 		`- Records: \`${job.dir}\``,

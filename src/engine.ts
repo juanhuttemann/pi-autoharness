@@ -12,7 +12,7 @@ import { hasStopSentinel } from "./lock.ts";
 import { piCommand, type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
 import { renderDeliverable } from "./render.ts";
-import { sandboxProblem } from "./sandbox.ts";
+import { sandboxName, sandboxProblem, sandboxSupportsBindMounts } from "./sandbox.ts";
 import { autotriggerSkills, checkScripts, extensionNames, extensionOf, findGraderVerdictMarkers, promptNames, scanGraderGaming, skillNames, validate } from "./surface.ts";
 import type { Score, Task } from "./tasks.ts";
 import { readTree, type Tree, treeDiff, treeDiversity, treeHash, treesEqual, writeTree } from "./tree.ts";
@@ -286,7 +286,7 @@ export class SandboxRequiredError extends Error {
 	readonly reason: string;
 	constructor(reason: string) {
 		super(
-			`Refusing to run unsandboxed (${reason}). Replayed prompts can write to real files outside the scratch copy. Install bubblewrap (Linux), or opt in explicitly with --allow-unsandboxed or "allowUnsandboxed": true in config.json.`,
+			`Refusing to run unsandboxed (${reason}). Replayed prompts can write to real files outside the scratch copy. Install bubblewrap (Linux) or run on macOS (sandbox-exec), or opt in explicitly with --allow-unsandboxed or "allowUnsandboxed": true in config.json.`,
 		);
 		this.name = "SandboxRequiredError";
 		this.reason = reason;
@@ -426,7 +426,7 @@ export class Job {
 		const prob = await sandboxProblem();
 		if (!prob) {
 			this.sandboxed = true;
-			this.sandboxStatus = "bubblewrap";
+			this.sandboxStatus = sandboxName();
 			this.sandboxResolved = true;
 			return true;
 		}
@@ -580,7 +580,7 @@ export class Job {
 			const sub = relative(wsRoot, cwd);
 			let mountRoot: string | undefined;
 			let mountCwd: string | undefined;
-			if (sandboxed && task.workspaceMount && existsSync(task.workspaceMount)) {
+			if (sandboxed && sandboxSupportsBindMounts() && task.workspaceMount && existsSync(task.workspaceMount)) {
 				const cand = realpathSync(task.workspaceMount);
 				const safeToMask = this.sandboxHidden([cand]).some((h) => existsSync(h) && realpathSync(h) === cand);
 				const wdReal = realpathSync(wd);
