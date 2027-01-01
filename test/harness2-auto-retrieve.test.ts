@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -350,6 +353,138 @@ test("Pi extension before_agent_start hook injects matching library entries, kee
 	} finally {
 		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+		rmrf(root);
+	}
+});
+
+test("applyPromptInjection mirrors skills and library guidance into forceSystemPrompt set by an earlier extension", () => {
+	const root = tmp();
+	try {
+		const lib = seedLibrary(join(root, "library"));
+		const goRepo = join(root, "go-repo");
+		mkdirSync(goRepo, { recursive: true });
+		writeFileSync(join(goRepo, "go.mod"), "module example.com/sched\n");
+		const goMatch = retrieveForPrompt(lib, "Fix the goroutine deadlock in the DAG scheduler worker pool", goRepo);
+		assert.equal(goMatch.entries.length, 1);
+		assert.equal(goMatch.skills.length, 1);
+
+		// Case 1: Earlier extension returned { systemPrompt } with no existing <available_skills>
+		const opts1 = mkPromptOptions(goRepo);
+		opts1.forceSystemPrompt = "Base prompt.\n\nYou have a hard budget of 35 model turns.";
+		applyPromptInjection(opts1, goMatch);
+		assert.match(opts1.forceSystemPrompt, /hard budget of 35 model turns/);
+		assert.match(opts1.forceSystemPrompt, /<skills>[\s\S]*<available_skills>[\s\S]*<name>go-race-check<\/name>[\s\S]*<\/available_skills>[\s\S]*<\/skills>/);
+		assert.match(opts1.forceSystemPrompt, /<pi-autotune-library>[\s\S]*go-dag-scheduler[\s\S]*go test -race[\s\S]*<\/pi-autotune-library>/);
+
+		// Case 2: Earlier extension returned { systemPrompt } that already includes an <available_skills> block
+		const opts2 = mkPromptOptions(goRepo);
+		opts2.forceSystemPrompt = [
+			"Base prompt.",
+			"<skills>",
+			"<available_skills>",
+			"  <skill>",
+			"    <name>existing-skill</name>",
+			"    <description>Already present</description>",
+			"    <location>/tmp/existing/SKILL.md</location>",
+			"  </skill>",
+			"</available_skills>",
+			"</skills>",
+			"",
+			"You have a hard budget of 35 model turns.",
+		].join("\n");
+		applyPromptInjection(opts2, goMatch);
+		assert.equal(opts2.forceSystemPrompt.match(/<available_skills>/g)?.length, 1, "merges into existing <available_skills> block");
+		assert.match(opts2.forceSystemPrompt, /<name>existing-skill<\/name>[\s\S]*<name>go-race-check<\/name>[\s\S]*<\/available_skills>/);
+		assert.match(opts2.forceSystemPrompt, /<pi-autotune-library>[\s\S]*go-dag-scheduler[\s\S]*<\/pi-autotune-library>/);
+		assert.match(opts2.forceSystemPrompt, /hard budget of 35 model turns/);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("real pi wire request delivers retrieved skills and library guidance even alongside a CLI extension returning systemPrompt", async () => {
+	const piBin = join(process.cwd(), "node_modules", ".bin", "pi");
+	if (!existsSync(piBin)) return;
+	const root = tmp();
+	let capturedBody: { messages?: Array<{ role?: string; content?: unknown }> } | undefined;
+	const srv = createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			capturedBody = JSON.parse(body);
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end(
+				`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] })}\n\n` +
+					`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 } })}\n\n` +
+					"data: [DONE]\n\n",
+			);
+		});
+	});
+	try {
+		await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+		const { port } = srv.address() as AddressInfo;
+
+		const agentDir = join(root, "agent");
+		const workDir = join(root, "repo");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		writeFileSync(join(workDir, "go.mod"), "module example.com/sched\n");
+		seedLibrary(join(agentDir, "pi-autotune", "library"));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [join(process.cwd(), "src", "index.ts")] }));
+		writeFileSync(
+			join(agentDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					mock: {
+						baseUrl: `http://127.0.0.1:${port}/v1`,
+						apiKey: "test-key",
+						api: "openai-completions",
+						models: [{ id: "mock-1" }],
+					},
+				},
+			}),
+		);
+		const maxTurnsExt = join(root, "max-turns.ts");
+		writeFileSync(
+			maxTurnsExt,
+			`export default function (pi: any) {
+  pi.on("before_agent_start", (event: any) => ({
+    systemPrompt: event.systemPrompt + "\\n\\nYou have a hard budget of 35 model turns.",
+  }));
+}\n`,
+		);
+
+		const child = spawn(
+			piBin,
+			[
+				"--print",
+				"--mode",
+				"json",
+				"--no-session",
+				"--extension",
+				maxTurnsExt,
+				"--model",
+				"mock/mock-1",
+				"Fix the goroutine deadlock in the Go DAG scheduler worker pool",
+			],
+			{
+				cwd: workDir,
+				env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_AGENT_DIR: agentDir },
+				stdio: ["ignore", "pipe", "pipe"],
+			},
+		);
+		let stderr = "";
+		child.stderr.on("data", (c) => (stderr += String(c)));
+		const rc = await new Promise<number | null>((resolve) => child.on("close", resolve));
+		assert.equal(rc, 0, `pi exited with ${rc}: ${stderr}`);
+
+		const sys = capturedBody?.messages?.find((m) => m.role === "system" || m.role === "developer");
+		const sysText = typeof sys?.content === "string" ? sys.content : JSON.stringify(sys?.content ?? "");
+		assert.match(sysText, /hard budget of 35 model turns/, "other extension's forced systemPrompt survives");
+		assert.match(sysText, /<name>go-race-check<\/name>/, "retrieved skill reaches the wire request");
+		assert.match(sysText, /<pi-autotune-library>[\s\S]*go-dag-scheduler[\s\S]*go test -race/, "retrieved library guidance reaches the wire request");
+	} finally {
+		srv.close();
 		rmrf(root);
 	}
 });

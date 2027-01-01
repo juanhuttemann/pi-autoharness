@@ -1,5 +1,6 @@
 import {
 	createSyntheticSourceInfo,
+	formatSkillsForPrompt,
 	type NormalizedBuildSystemPromptOptions,
 	type Skill,
 } from "@earendil-works/pi-coding-agent";
@@ -251,13 +252,48 @@ export function retrieveForPrompt(
 export function applyPromptInjection(options: NormalizedBuildSystemPromptOptions, inj: PromptInjection): void {
 	if (!inj.entries.length) return;
 	const existing = new Set(options.skills.map((s) => s.name));
+	const addedSkills: Skill[] = [];
 	for (const skill of inj.skills) {
 		if (!existing.has(skill.name)) {
 			options.skills.push(skill);
 			existing.add(skill.name);
+			addedSkills.push(skill);
 		}
 	}
 	if (inj.sectionText) {
 		options.sections["pi-autotune-library"] = inj.sectionText;
+	}
+	// If an earlier before_agent_start extension already set `forceSystemPrompt` (e.g. by returning
+	// `{ systemPrompt: ... }`), Pi's forced-prompt projection sends ONLY `forceSystemPrompt` on the
+	// wire and ignores structured `options.skills` / `options.sections` edits. Mirror our additions
+	// into `forceSystemPrompt` too so retrieved skills and lessons always reach the model.
+	if (options.forceSystemPrompt !== undefined) {
+		const extra: string[] = [];
+		if (addedSkills.length) {
+			const declaredTools = options.selectedTools.filter((name) => !options.hiddenTools.includes(name));
+			const readers = ["read", "bash"] as const;
+			const reader =
+				readers.find((tool) => declaredTools.includes(tool)) ??
+				(readers.some((tool) => options.selectedTools.includes(tool)) ? "indirect" : undefined);
+			if (reader) {
+				const formatted = formatSkillsForPrompt(addedSkills, reader).trim();
+				if (formatted) {
+					const existingEnd = options.forceSystemPrompt.lastIndexOf("</available_skills>");
+					const itemsMatch = /<available_skills>\r?\n([\s\S]*?)\r?\n<\/available_skills>/.exec(formatted);
+					if (existingEnd !== -1 && itemsMatch) {
+						options.forceSystemPrompt =
+							`${options.forceSystemPrompt.slice(0, existingEnd)}${itemsMatch[1]}\n${options.forceSystemPrompt.slice(existingEnd)}`;
+					} else {
+						extra.push(`<skills>\n${formatted}\n</skills>`);
+					}
+				}
+			}
+		}
+		if (inj.sectionText) {
+			extra.push(`<pi-autotune-library>\n${inj.sectionText}\n</pi-autotune-library>`);
+		}
+		if (extra.length) {
+			options.forceSystemPrompt = `${options.forceSystemPrompt.trimEnd()}\n\n${extra.join("\n\n")}`;
+		}
 	}
 }
