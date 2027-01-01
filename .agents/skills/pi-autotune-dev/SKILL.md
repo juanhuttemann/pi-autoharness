@@ -30,7 +30,7 @@ Synthetic self-written tasks saturate quickly and miss real-world friction (olde
    - Verify `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` (0 failures, 0 skips — run on an idle CPU so `test/extcheck.test.ts`'s parallel `bwrap` Pi canaries do not time out under container CPU contention).
    - Commit (plain messages, no AI trailers; honor `.githooks/commit-msg`) and push verified fixes to `origin`.
 6. **Publish honest, dated, versioned results:**
-   - Whenever a clean benchmark pass completes, update `docs/BENCHMARKS.md` and `README.md` with the date, `pi-autotune` version + git commit SHA, suite name, models, exact per-task **gains and losses**, pass rate Δ, two-sided paired permutation p-value, avg steps, tool errors, USD cost, and the reproducible Harbor command.
+   - Whenever a clean benchmark pass completes, update `docs/BENCHMARKS.md` with the date, `pi-autotune` version + git commit SHA, suite name, models, exact per-task **gains and losses**, pass rate change, p-value, average steps, tool errors, cost, and the reproducible Harbor command (in plain English).
 
 ## 2. Fast Local Targeted Dogfooding (Inner Repro & Surface Loop)
 

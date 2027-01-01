@@ -110,18 +110,7 @@ Each entry under `~/.pi/agent/pi-autotune/library/<entry>/harness/` can store re
 
 ## Benchmarks
 
-We test `pi-autotune` against third-party [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) tasks via [Harbor](https://github.com/harbor-framework/harbor) and Podman (kept completely outside this repo; `/tests/` is never mounted during `/learn`, and lessons are stored only in the per-task Experience Library with zero static global rules).
-
-**Latest results — 2027-01-01 (`pi-autotune` `0.4.10`, commit `56c7bf8`):**
-
-| Benchmark | Model (worker) | Runs/arm | Base Pi | Post-`/learn` Pi | Change | Honest notes |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| 3 learned tasks (`db-wal-recovery`, `regex-log`, `log-summary-date-ranges`) | `gpt-oss-120b` | `18` (`6`/task) | `0.0%` (`0/18`) | **`38.9%` (`7/18`)** | **`+38.9` pts** (`p = 0.0076`) | `db-wal-recovery` `0/6 → 6/6` (`5/6` pure copy-first + `1/6` snapshot recovery), `regex-log` `0/6 → 1/6` (learned extension fired `6/6`), `log-summary-date-ranges` `0/6 → 0/6` |
-| 11-task selectivity & non-regression check | `gpt-oss-120b` | `22` (`2`/task) | `40.9%` (`9/22`) | `45.5%` (`10/22`) / `27.3%` (`6/22`) | `+4.5` / `-13.6` pts (`p ≥ 0.45`) | `0/20` false-positive injections on non-matching tasks; lower steps (`11.3 → 10.4`), errors (`2.09 → 1.82`), and cost (`$0.079 → $0.064`); `2`-run swings come from sampling noise on identical un-injected prompts |
-| 12 easy/medium tasks (zero-shot library) | `deepseek-v4.1-flash` | `24` (`2`/task) | `87.5%` (`21/24`) | `91.7%` (`22/24`) | `+4.2` pts | `1` gain, `0` losses (`100%` across 11 non-timeout tasks) |
-| 12 hard tasks | `deepseek-v4.1-flash` | `24` vs. `23` | `70.8%` (`17/24`) | `66.7%` (`16/23`) | `-4.2` pts (`p = 1.00`) | Statistically flat (`1` gain, `2` losses, `9` ties); fewer steps (`21.4 → 20.3`), fewer tool errors (`1.67 → 1.26`), lower cost (`$0.638 → $0.578`) |
-
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full per-task tables, caveats (gains and losses), and reproducible Harbor commands.
+We periodically evaluate `pi-autotune` against third-party [Terminal-Bench 2.0](https://github.com/harbor-framework/terminal-bench) tasks via [Harbor](https://github.com/harbor-framework/harbor) (kept strictly outside this repo, with `/tests/` unmounted during `/learn`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results (gains, losses, caveats, and commands to reproduce).
 
 ## Development
 
@@ -189,9 +178,9 @@ Rules:
   `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and
   0 skips (honor `.githooks/commit-msg` with plain commit messages, no AI trailers; never
   tag releases, publish to npm, or modify frozen files in `research/manifest.json`).
-- When a clean external benchmark pass finishes, update `docs/BENCHMARKS.md` and
-  `README.md` with plain-English dated results (version, commit SHA, gains AND losses,
-  steps, tool errors, cost, and reproducible Harbor command).
+- When a clean external benchmark pass finishes, update `docs/BENCHMARKS.md` with
+  plain-English dated results (version, commit SHA, gains AND losses, steps, tool
+  errors, cost, and reproducible Harbor command).
 ```
 
 See the [research protocol](research/PROGRAM.md) for offline benchmark evaluation procedures, the [changelog](CHANGELOG.md) for release history, and the [roadmap](ROADMAP.md) for milestone status.
