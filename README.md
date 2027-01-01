@@ -154,51 +154,11 @@ To run the tests in temporary Pi and cache directories without copying credentia
 npm run pi:isolated -- --test --clean --no-auth
 ```
 
-### Continuous `/learn` Dogfooding Loop
+### Development & Benchmarking Workflow
 
-To continuously harden `pi-autotune` against real models and real tasks using only `pi` and a local git checkout of this repo (the repo-local workflow in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md), excluded from the published npm package):
+Repo-local development guidelines live in [`.agents/skills/pi-autotune-dev/SKILL.md`](.agents/skills/pi-autotune-dev/SKILL.md) (excluded from the published npm package) and pair two loops:
 
-1. Make sure you have a local git checkout with `npm install` done, Linux `bubblewrap` (`bwrap`) installed, git push auth configured, and provider credentials in `~/.pi/agent/auth.json`.
-2. Start **plain `pi` without extensions** in the repo root (using a strong coding model as the outer engineer, and passing `--no-extensions` so the extension under test never hooks your outer dev session):
-
-```bash
-pi --no-extensions
-```
-
-3. **Copy-paste this prompt:**
-
-```text
-Follow `.agents/skills/pi-autotune-dev/SKILL.md` (Section 1) and run the continuous,
-fully unattended `/learn` dogfooding loop on this repo.
-
-Setup (before Cycle 1):
-- Run a quick preflight check (git checkout of pi-autotune, `node_modules` installed,
-  `bwrap --version`, `~/.pi/agent/auth.json` present; report anything missing).
-- Ask me which `--worker` and `--improver` models (`provider/model` IDs) I want to use
-  inside `/learn` (they can be the same model, or a fast/cheap worker paired with a
-  stronger improver). Once I confirm the models, run the loop unattended without pausing
-  again.
-
-Rules:
-- Treat `research/references/paper-method.md` and Harness² (arXiv:2610.14224v1) as the
-  bible: no grader scores or verdicts may ever steer `/learn`; keep deliverable selection
-  harness-blind and per-task Experience Library isolation intact.
-- Never touch live `~/.pi/agent` or `~/.cache/pi-autotune`; isolate `PI_CODING_AGENT_DIR`,
-  `PI_AGENT_DIR`, `XDG_CACHE_HOME`, and scratch workspaces under `/var/tmp/pi-autotune-dogfood/`
-  (copying only `auth.json`, and `models.json` if present, into the isolated agent dir)
-  so Linux `bubblewrap` overlayfs works cleanly.
-- Rotate domains (greenfield, bug-fix, CLI, concurrency, multi-turn steered sessions,
-  chained `/learn` over the accumulated library) using stdlib test runners (`node --test`,
-  `go test -race`, `python3 -m unittest`). Scale difficulty up one notch after passing
-  cycles (or back a notch if out of reach).
-- After model setup, never pause to ask for confirmation: diagnose every bug, validator
-  or prompt friction, retrieval misfire, or budget abort in `src/` or `prompts/`, add
-  regression tests, verify same-task + unseen-task transfer, and evolve
-  `.agents/skills/pi-autotune-dev/SKILL.md` when new operational lessons appear.
-- Proactively commit and push verified fixes to `origin` whenever
-  `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and
-  0 skips (honor `.githooks/commit-msg` with plain commit messages, no AI trailers; never
-  tag releases, publish to npm, or modify frozen files in `research/manifest.json`).
-```
+1. **External battle-tested benchmarks (outside this repo):** Periodically run paired Base → grader-blind `/learn` (no `/tests/` mounted) → Post-`/learn` A/B runs on real third-party suites (such as `terminal-bench@2.0` via [Harbor](https://github.com/harbor-framework/harbor) + Podman/Docker) to expose real OS/container, retrieval, and sibling-extension bugs and verify genuine pass-rate gains.
+2. **Targeted local `/learn` repros:** Use isolated scratch runs under `/var/tmp/pi-autotune-dogfood/` for fast 2-minute repros of specific Harness² surfaces (`extensions`, `sub_agents`, `skills`, `scripts`, `prompts`, chained `/learn`, and wire-level checks alongside sibling `{ systemPrompt }` extensions).
 
 See the [research protocol](research/PROGRAM.md) for offline benchmark evaluation procedures, the [changelog](CHANGELOG.md) for release history, and the [roadmap](ROADMAP.md) for milestone status.
