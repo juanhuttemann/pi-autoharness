@@ -1,5 +1,6 @@
 // These run the real pi (the npm build in node_modules) with a scripted model: offline, no cost.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -40,7 +41,7 @@ test("macOS Seatbelt profile generator enforces write scoping, hidden deny order
 		});
 		assert.match(offProfile, /^\(version 1\)\n\(deny default\)/);
 		const denyIdx = offProfile.indexOf("(deny file-read-data (subpath ");
-		const reAllowIdx = offProfile.indexOf("(allow file-read* (subpath ");
+		const reAllowIdx = offProfile.indexOf("(allow file-read-data (subpath ");
 		assert.ok(denyIdx > 0 && reAllowIdx > denyIdx, "hidden deny must precede nested roBind/writable allow");
 		assert.match(offProfile, /\(allow file-write\* \(subpath ".*allowed-run"\)\)/);
 		assert.match(offProfile, /\(allow network-bind \(local ip "localhost:\*"\)\)/);
@@ -242,7 +243,8 @@ test("safe grading (F9): sandboxed grader blocks score spoofing and host writes"
 });
 
 describe("extensions run in the real pi", { skip, concurrency: 8 }, () => {
-	test("the bash cap overlay works", async () => {
+	const hasTimeoutBin = spawnSync("timeout", ["--version"]).status === 0;
+	test("the bash cap overlay works", { skip: hasTimeoutBin ? false : "GNU timeout binary not installed" }, async () => {
 		assert.deepEqual(await check(loadOverlay(join(repo, "review/overlays/bashcap"))), []);
 	});
 

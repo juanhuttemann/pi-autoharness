@@ -42,7 +42,7 @@ export function rmrf(path: string): void {
 		rmSync(path, { recursive: true, force: true });
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "EACCES" || code === "EPERM") {
+		if (code === "EACCES" || code === "EPERM" || code === "ENOTEMPTY") {
 			try {
 				makeWritable(path);
 			} catch {

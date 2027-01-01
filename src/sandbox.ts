@@ -122,6 +122,7 @@ export function buildSeatbeltProfile(o: SandboxOpts): string {
 		const e = resolveEntry(p);
 		if (!e || seenRead.has(e.path)) continue;
 		seenRead.add(e.path);
+		lines.push(`(allow file-read-data ${sbplPathFilter(e.path, e.isDir)})`);
 		lines.push(`(allow file-read* ${sbplPathFilter(e.path, e.isDir)})`);
 	}
 

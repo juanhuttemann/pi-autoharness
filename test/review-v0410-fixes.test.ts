@@ -17,7 +17,7 @@ import { runPi } from "../src/pi.ts";
 import { Limiter } from "../src/proxy.ts";
 import { retrieveForPrompt } from "../src/retrieve.ts";
 import { validate } from "../src/surface.ts";
-import { sandboxProblem } from "../src/sandbox.ts";
+import { sandboxName, sandboxProblem } from "../src/sandbox.ts";
 import { captureStart } from "../src/snapshot.ts";
 import { learnTask, readSession } from "../src/tasks.ts";
 import { rmrf, runProc } from "../src/util.ts";
@@ -215,11 +215,11 @@ test("Review #1 & #11 UI: /learn refuses unsandboxed without opt-in and confirms
 			assert.match(confirms[0].body, /Improver \(fake\/m\): up to \d+ sessions/);
 			assert.match(confirms[0].body, /UNSANDBOXED/);
 		} else {
-			// On hosts with working bubblewrap, plain /learn still asks confirmation with improver sessions + bubblewrap.
+			// On hosts with a working sandbox, plain /learn still asks confirmation with improver sessions + sandbox name.
 			await learnHandler(taskDir, fakeCtx);
 			assert.equal(confirms.length, 1);
 			assert.match(confirms[0].body, /Improver \(fake\/m\): up to \d+ sessions/);
-			assert.match(confirms[0].body, /bubblewrap/);
+			assert.ok(confirms[0].body.includes(sandboxName()), `expected sandbox name "${sandboxName()}" in: ${confirms[0].body}`);
 		}
 	} finally {
 		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
