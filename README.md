@@ -158,4 +158,40 @@ Repo-local development guidelines live in [`.agents/skills/pi-autotune-dev/SKILL
 1. **External battle-tested benchmarks (outside this repo):** Periodically run paired Base → grader-blind `/learn` (no `/tests/` mounted) → Post-`/learn` A/B runs on real third-party suites (such as `terminal-bench@2.0` via [Harbor](https://github.com/harbor-framework/harbor) + Podman/Docker) to expose real OS/container, retrieval, and sibling-extension bugs and verify genuine pass-rate gains.
 2. **Targeted local `/learn` repros:** Use isolated scratch runs under `/var/tmp/pi-autotune-dogfood/` for fast 2-minute repros of specific Harness² surfaces (`extensions`, `sub_agents`, `skills`, `scripts`, `prompts`, chained `/learn`, and wire-level checks alongside sibling `{ systemPrompt }` extensions).
 
+To run this workflow from a plain `pi --no-extensions` session in the repo root (so the extension under test never hooks your outer dev session), copy-paste:
+
+```text
+Follow `.agents/skills/pi-autotune-dev/SKILL.md` to harden and benchmark `pi-autotune`.
+
+Setup (before Cycle 1):
+- Run a quick preflight check (git checkout of pi-autotune, `node_modules` installed,
+  `bwrap --version`, `~/.pi/agent/auth.json` present, plus `harbor --version` and
+  `podman`/`docker` if running external benchmarks; report anything missing).
+- Ask me which `--worker` and `--improver` models (`provider/model` IDs) I want to use,
+  and whether to run the external Harbor benchmark loop (Section 1) or targeted local
+  repros (Section 2). Once I confirm, run unattended without pausing again.
+
+Rules:
+- Treat `research/references/paper-method.md` and Harness² (arXiv:2610.14224v1) as the
+  bible: never mount `/tests/` or let grader scores steer `/learn`; keep deliverable
+  selection harness-blind and per-task Experience Library isolation intact.
+- Keep all external Harbor adapters, job logs, and test arms strictly outside this repo
+  (e.g. `~/pi-autotune-bench/`), and isolate local scratch runs (`PI_CODING_AGENT_DIR`,
+  `PI_AGENT_DIR`, `XDG_CACHE_HOME`) under `/var/tmp/pi-autotune-dogfood/` without ever
+  touching live `~/.pi/agent` or `~/.cache/pi-autotune`.
+- Always verify wire-level delivery (Turn-1 input tokens, actual `SKILL.md`/script reads,
+  scoped extension dispatch, and coexistence with sibling `{ systemPrompt }` extensions)
+  — never rely on session transcripts alone.
+- Diagnose every real bug, container/sandbox edge case, prompt/validator friction, or
+  retrieval misfire in `src/` or `prompts/`, add focused regression tests, and evolve
+  `.agents/skills/pi-autotune-dev/SKILL.md` when new operational lessons appear.
+- Proactively commit and push verified fixes to `origin` whenever
+  `npm run typecheck && AUTOTUNE_REQUIRE_SANDBOX=1 npm test` passes with 0 failures and
+  0 skips (honor `.githooks/commit-msg` with plain commit messages, no AI trailers; never
+  tag releases, publish to npm, or modify frozen files in `research/manifest.json`).
+- When a clean external benchmark pass finishes, update `docs/BENCHMARKS.md` and
+  `README.md` with plain-English dated results (version, commit SHA, gains AND losses,
+  steps, tool errors, cost, and reproducible Harbor command).
+```
+
 See the [research protocol](research/PROGRAM.md) for offline benchmark evaluation procedures, the [changelog](CHANGELOG.md) for release history, and the [roadmap](ROADMAP.md) for milestone status.
