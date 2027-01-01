@@ -11,7 +11,7 @@ All numbers below report **both gains and losses** as measured by Terminal-Bench
 
 ---
 
-## 2027-01-01 — `pi-autotune` `0.4.10` (`56c7bf8`)
+## 2027-01-01 — `pi-autoharness` `0.4.10` (`56c7bf8`)
 
 - **Suite:** `terminal-bench@2.0` via `harbor 0.32.0` (Podman)
 - **Pi settings:** `max_turns = 35`, `reasoning_effort = low`

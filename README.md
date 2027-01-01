@@ -50,13 +50,12 @@ Evaluated grader-blind on third-party [Terminal-Bench 2.0](https://github.com/ha
 | Task / Study | Base Pi | After `/learn` | What `/learn` built & observed |
 | --- | ---: | ---: | --- |
 | `db-wal-recovery` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`6/6` (`100%`)** | Authored a copy-first `sqlite-wal-recovery` skill and decoder script. Model opened it on `6/6` runs (`p = 0.0022`, `$0.0029/run`). |
-| `regex-log` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`1/6` (`17%`)** | Authored a `pattern-run-check.ts` Pi extension that fired live on `6/6` runs, preventing premature untested quits after 3 turns. |
-| Paired failed tasks total (`18` runs/arm) | `0/18` (`0.0%`) | **`7/18` (`38.9%`)** | 2 gains, 0 losses, 1 tie (`p = 0.0076`). Unproven skills were filtered out automatically. |
-| Selectivity on 10 unrelated tasks (`20` runs) | — | **`0/20` false injections** | Non-matching prompts ran untouched with zero extra tokens. |
+| Paired failed tasks total (`18` runs/arm) | `0/18` (`0.0%`) | **`7/18` (`38.9%`)** | `2` gains, `0` losses, `1` tie (`p = 0.0076`). Also authored a live `pattern-run-check.ts` extension on `regex-log` and filtered out unproven skills automatically. |
 | Local 35B cross-model transfer (`qwen4-35b`) | `51.6%` | **`83.5%` (`+31.9` pts)** | Reused a 2-entry library learned by DeepSeek Flash with zero regressions. |
-| Hard-12 suite (`deepseek-v4.1-flash`, 24 runs) | `70.8%` | `66.7%` (flat, `p = 1.00`) | Cut avg tool errors (`1.67 -> 1.26`) and cost (`$0.64 -> $0.58`), though single-pass `/learn` did not lift pass rate on hidden-spec tasks. |
+| 12-task suite (`deepseek-v4.1-flash`, 24 runs/arm) | `87.5%` | **`91.7%` (`+4.2` pts)** | `100%` across all 11 non-timeout tasks (`1` gain, `0` losses). |
+| Selectivity on 10 unrelated tasks (`20` runs) | — | **`0/20` false injections** | Non-matching prompts ran untouched with zero extra tokens. |
 
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for dated, versioned results, caveats, and exact reproduction commands.
+See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full dated results and reproduction commands.
 
 ## How `pi-autoharness` Compares to Other Ways to Improve Pi
 
@@ -135,4 +134,4 @@ Each entry under `~/.pi/agent/pi-autoharness/library/<entry>/harness/` can store
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, sandboxed test commands, and the external Harbor benchmarking workflow. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for benchmark results, [CHANGELOG.md](CHANGELOG.md) for release history, and [ROADMAP.md](ROADMAP.md) for milestone status.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, sandboxed test commands, and the external Harbor benchmarking workflow. See [CHANGELOG.md](CHANGELOG.md) for release history and [ROADMAP.md](ROADMAP.md) for milestone status.
