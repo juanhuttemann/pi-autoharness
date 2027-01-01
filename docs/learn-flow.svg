@@ -29,13 +29,13 @@
   <rect x="0" y="0" width="1120" height="464" rx="16" fill="#ffffff" stroke="#e5e7eb" stroke-width="1" />
 
   <!-- Top architectural header strip -->
-  <text x="40" y="36" class="f-mono eyebrow">PI-AUTOTUNE · HARNESS² LOOP</text>
+  <text x="40" y="36" class="f-mono eyebrow">PI-AUTOHARNESS · HARNESS² LOOP</text>
   <text x="1080" y="36" text-anchor="end" class="f-mono eyebrow">EDITS THE HARNESS, NOT THE MODEL</text>
   <line x1="40" y1="48" x2="1080" y2="48" stroke="#eceef1" stroke-width="1" />
 
   <!-- Subtle row zone markers (pure grayscale micro-labels) -->
   <text x="40" y="66" class="f-mono" font-size="9" letter-spacing="0.12em" fill="#9aa0a6">01 — TASK-LEVEL REPLAY &amp; SELECTION</text>
-  <text x="1080" y="268" text-anchor="end" class="f-mono" font-size="9" letter-spacing="0.12em" fill="#9aa0a6">02 — HARNESSING-LEVEL MEMORY &amp; INSTALL</text>
+  <text x="1080" y="268" text-anchor="end" class="f-mono" font-size="9" letter-spacing="0.12em" fill="#9aa0a6">02 — HARNESSING-LEVEL LIBRARY &amp; RETRIEVAL</text>
 
   <!-- ==================== CONNECTORS (drawn before boxes) ==================== -->
 
@@ -139,7 +139,7 @@
     <text x="1060" y="96" text-anchor="end" class="f-sans num">04</text>
     <text x="926" y="115" class="f-sans node-title">Compose &amp; Select</text>
     <text x="926" y="133" class="f-mono node-sub">merge or KEEP_BASE</text>
-    <text x="886" y="156" class="f-sans node-sub">Blind artifact selector if k&gt;1</text>
+    <text x="886" y="156" class="f-sans node-sub">Harness-blind deliverable select</text>
     <rect x="886" y="168" width="72" height="2" rx="1" fill="#e5e7eb" />
     <rect x="964" y="168" width="24" height="2" rx="1" fill="#f0f1f3" />
   </g>
@@ -206,7 +206,7 @@
     <text x="234" y="300" text-anchor="end" class="f-sans num">08</text>
     <text x="100" y="319" class="f-sans node-title">Auto-Retrieve</text>
     <text x="100" y="337" class="f-mono node-sub">before_agent_start</text>
-    <text x="60" y="362" class="f-sans node-sub">Loads matching skills/rules only</text>
+    <text x="60" y="362" class="f-sans node-sub">0 tokens on unrelated prompts</text>
     <rect x="60" y="374" width="60" height="2" rx="1" fill="#d8dce2" />
     <rect x="126" y="374" width="28" height="2" rx="1" fill="#e5e7eb" />
   </g>
@@ -223,7 +223,7 @@
   <text x="260" y="443" class="f-mono legend-txt">CROSS-TASK LIBRARY REUSE</text>
 
   <rect x="468" y="433" width="18" height="14" rx="5" fill="#f3f4f6" stroke="#1a1a1a" stroke-width="1.15" />
-  <text x="496" y="443" class="f-mono legend-txt">USER APPROVAL GATE</text>
+  <text x="496" y="443" class="f-mono legend-txt">SCOPED LIVE RETRIEVAL</text>
 
-  <text x="1080" y="443" text-anchor="end" class="f-mono legend-txt">OPTIONAL: /learn --verify HELD-OUT A/B</text>
+  <text x="1080" y="443" text-anchor="end" class="f-mono legend-txt">FROZEN WEIGHTS · ZERO PROMPT BLOAT</text>
 </svg>
