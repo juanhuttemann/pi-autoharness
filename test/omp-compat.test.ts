@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { makeEditorAgent, routeModels, snapshot } from "../src/agentdir.ts";
+import { applyOverlay, makeEditorAgent, OMP_PROBE_BRIDGE_FILE, routeModels, snapshot } from "../src/agentdir.ts";
 import { Library } from "../src/library.ts";
 import { Limiter } from "../src/proxy.ts";
 import { formatPromptInjectionBlock, parseExperienceForLive, retrieveForPrompt } from "../src/retrieve.ts";
@@ -188,6 +188,32 @@ test("retrieveForPrompt strips dangling trigger lines for skills marked unsuppor
 		assert.match(inj.sectionText, /Copy the database and WAL sidecar first/);
 		assert.match(inj.sectionText, /Verify output count before finishing/);
 		assert.doesNotMatch(inj.sectionText, /untested-wal/);
+	} finally {
+		rmSync(d, { recursive: true, force: true });
+	}
+});
+
+test("ompMode applyOverlay mounts zz-autoharness-omp-probe.ts with skill & bundled script paths for train/serve parity", () => {
+	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-ompbridge-"));
+	try {
+		applyOverlay(
+			d,
+			{
+				"APPEND_SYSTEM.md": "Use the `wal-fix` skill when WAL looks scrambled.",
+				"GUARDRAILS.md": "Copy DB and WAL first.",
+				"skills/wal-fix/SKILL.md": "---\nname: wal-fix\ndescription: Decode WAL\n---\nRun scripts/decode.py.\n",
+				"skills/wal-fix/scripts/decode.py": "#!/usr/bin/env python3\nprint('ok')\n",
+			},
+			{ ompMode: true },
+		);
+		const bridge = join(d, OMP_PROBE_BRIDGE_FILE);
+		assert.equal(existsSync(bridge), true, "omp probe bridge extension must be written");
+		assert.equal(existsSync(join(d, "APPEND_SYSTEM.md")), false, "ompMode delivers overlay via before_agent_start message, not APPEND_SYSTEM.md");
+		const code = readFileSync(bridge, "utf8");
+		assert.match(code, /before_agent_start/);
+		assert.match(code, /pi-autoharness-library/);
+		assert.match(code, /wal-fix\/SKILL\.md/);
+		assert.match(code, /wal-fix\/scripts\/decode\.py/);
 	} finally {
 		rmSync(d, { recursive: true, force: true });
 	}

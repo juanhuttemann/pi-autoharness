@@ -4,11 +4,12 @@ import { dirname, join, relative, resolve as resolvePath, sep } from "node:path"
 import type { Limiter } from "./proxy.ts";
 import { bwrapSupportsOverlay } from "./sandbox.ts";
 import { SUBAGENT_RUNNER_EXTENSION, SUBAGENT_RUNNER_FILE } from "./subagent-runner.ts";
-import { ALWAYS_ON_FILES, standaloneScripts, subagentNames } from "./surface.ts";
+import { ALWAYS_ON_FILES, skillNames, standaloneScripts, subagentNames } from "./surface.ts";
 import { type Tree, writeTree } from "./tree.ts";
 import { mkdirp, rmrf, runProc, sha256, writeJson } from "./util.ts";
 
 const ALWAYS_ON_SET = new Set<string>(ALWAYS_ON_FILES);
+export const OMP_PROBE_BRIDGE_FILE = "extensions/zz-autoharness-omp-probe.ts";
 
 export const STATE_DIR_NAME = "pi-autoharness";
 export const LEGACY_STATE_DIR_NAME = "pi-autotune";
@@ -99,6 +100,7 @@ export function stripOwned(dir: string, owned: Tree): void {
 	for (const s of skillDirs) rmrf(join(dir, "skills", s));
 	for (const sa of subagentDirs) rmrf(join(dir, "sub_agents", sa));
 	if (hadSubagents) rmrf(join(dir, SUBAGENT_RUNNER_FILE));
+	rmrf(join(dir, OMP_PROBE_BRIDGE_FILE));
 	if (existsSync(join(dir, "scripts")) && !readdirSync(join(dir, "scripts")).length) rmrf(join(dir, "scripts"));
 	if (existsSync(join(dir, "sub_agents")) && !readdirSync(join(dir, "sub_agents")).length) rmrf(join(dir, "sub_agents"));
 }
@@ -176,13 +178,56 @@ export function renderAlwaysBlock(dir: string, overlay: Tree): string {
 	return alwaysParts.join("\n\n");
 }
 
+/**
+ * Render the OMP-parity `<pi-autoharness-library>` turn message for a candidate overlay so
+ * `/learn` probes on `omp` deliver guidance, skill file paths, and bundled scripts via
+ * `before_agent_start` `{ message }` — matching live `src/index.ts` retrieval instead of
+ * burying them at the tail of `omp`'s ~20 KB system prompt.
+ */
+export function renderOmpProbeMessage(dir: string, overlay: Tree): string {
+	const parts: string[] = [];
+	const skills = skillNames(overlay).sort();
+	if (skills.length) {
+		const skillLines = skills.map((name) => {
+			const mdPath = join(dir, "skills", name, "SKILL.md");
+			const bundled = Object.keys(overlay)
+				.filter((rel) => rel.startsWith(`skills/${name}/scripts/`))
+				.sort()
+				.map((rel) => `\`${join(dir, rel)}\``);
+			const scriptNote = bundled.length ? ` · bundled scripts: ${bundled.join(", ")}` : "";
+			return `- \`${name}\`: read \`${mdPath}\` FIRST with the \`read\` tool (exact path, NOT \`skill://\`)${scriptNote}`;
+		});
+		parts.push(`Matched harness skills (MUST read via exact path before acting):\n${skillLines.join("\n")}`);
+	}
+	const always = renderAlwaysBlock(dir, overlay);
+	if (always) parts.push(always);
+	if (!parts.length) return "";
+	return `<pi-autoharness-library>\n${parts.join("\n\n")}\n</pi-autoharness-library>`;
+}
+
+function makeOmpProbeBridgeExtension(messageContent: string): string {
+	return `export default function (pi: any) {
+	pi.on("before_agent_start", () => ({
+		message: {
+			customType: "pi-autoharness-library",
+			content: ${JSON.stringify(messageContent)},
+			display: false,
+		},
+	}));
+}
+`;
+}
+
 /** Add an overlay exactly as a real install would: always-on surfaces + script paths go in a marked block. */
-export function applyOverlay(dir: string, overlay: Tree): void {
-	const block = renderAlwaysBlock(dir, overlay);
-	if (block) {
-		const p = join(dir, "APPEND_SYSTEM.md");
-		const cur = existsSync(p) ? readFileSync(p, "utf8") : "";
-		writeFileSync(p, `${cur.trim() ? `${cur.trimEnd()}\n\n` : ""}${BEGIN}\n${block}\n${END}\n`);
+export function applyOverlay(dir: string, overlay: Tree, opts?: { ompMode?: boolean }): void {
+	const ompMsg = opts?.ompMode ? renderOmpProbeMessage(dir, overlay) : "";
+	if (!opts?.ompMode) {
+		const block = renderAlwaysBlock(dir, overlay);
+		if (block) {
+			const p = join(dir, "APPEND_SYSTEM.md");
+			const cur = existsSync(p) ? readFileSync(p, "utf8") : "";
+			writeFileSync(p, `${cur.trim() ? `${cur.trimEnd()}\n\n` : ""}${BEGIN}\n${block}\n${END}\n`);
+		}
 	}
 	for (const [rel, text] of Object.entries(overlay)) {
 		if (ALWAYS_ON_SET.has(rel)) continue;
@@ -195,6 +240,9 @@ export function applyOverlay(dir: string, overlay: Tree): void {
 	}
 	if (subagentNames(overlay).length > 0) {
 		writeTree({ [SUBAGENT_RUNNER_FILE]: SUBAGENT_RUNNER_EXTENSION }, dir);
+	}
+	if (ompMsg) {
+		writeTree({ [OMP_PROBE_BRIDGE_FILE]: makeOmpProbeBridgeExtension(ompMsg) }, dir);
 	}
 }
 
@@ -332,6 +380,7 @@ export async function makeProbeAgent(
 	realDir: string,
 	overlay: Tree,
 	route: (dir: string) => void,
+	opts?: { ompMode?: boolean },
 ): Promise<void> {
 	rmrf(dst);
 	await cloneDir(snap, dst, true);
@@ -349,7 +398,7 @@ export async function makeProbeAgent(
 	}
 	mountAuth(realDir, dst);
 	absolutizeLocalPaths(dst, realDir);
-	applyOverlay(dst, overlay);
+	applyOverlay(dst, overlay, opts);
 	route(dst);
 }
 

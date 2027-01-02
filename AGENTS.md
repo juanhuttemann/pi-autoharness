@@ -2,32 +2,35 @@
 
 These rules apply to **every** coding agent working in this repository (Pi, Oh My Pi / `omp`, Codex, Claude Code, Antigravity, Cursor, or any other tool). Read `.agents/skills/pi-autoharness-dev/SKILL.md` for full benchmarking and dogfooding procedures.
 
-## 1. Proactive Closed-Loop Execution (Default Mode)
+## 1. Continuous Autonomous Dogfooding & Shipping Loop (Default Mode)
 
-Once the user's goal (and model choices, when spending API tokens) is clear, **run the full engineering loop without pausing to ask permission for obvious next steps**:
+Development on `pi-autoharness` runs as a **continuous, self-directed improvement cycle** with **escalating difficulty and varied/randomized real tasks** across domains (data recovery, systems/daemons, binary/protocol parsing, multi-file refactoring, tool/MCP coexistence, chained library reuse, etc.).
 
-1. **Diagnose** the root cause from real evidence (tests, wire payloads, trajectories, or sandboxes).
-2. **Fix** the bug or implement the improvement cleanly in `src/` or `prompts/`.
-3. **Add focused regression tests** covering the exact failure mode (including wire-level assertions when prompts/tools/extensions are involved).
-4. **Verify** with `npm run typecheck && AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` (0 failures, 0 skips).
-5. **Re-run the dogfood / verification check** until the fix is proven end-to-end — never stop after a failed first pass just to summarize findings and ask what to do next.
-6. **Commit, merge (when `main` is clean), and push** verified fixes and validated improvements proactively.
+Once the user's models/scope are known, **never stop after one pass, one bug fix, or one summary to wait for permission**. Keep executing the loop continuously:
+
+1. **Pick or escalate the next task:** Start from a real failure mode; once a tier passes cleanly (including unseen transfer + zero-bloat unrelated selectivity), escalate difficulty or switch to a randomized/unseen domain and test chained multi-entry library retrieval.
+2. **Diagnose from wire & trajectory evidence:** Never guess and never trust session logs alone — inspect actual wire payloads, tool calls, `skillReads`, script executions, and sandbox behavior.
+3. **Fix root causes immediately:** Patch `src/` or `prompts/` (general, never task-specific) and add focused regression tests (including wire-level checks).
+4. **Verify:** Run `npm run typecheck && AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` (must pass with **0 failures, 0 skips**).
+5. **Re-run the dogfood verification:** Prove the fix actually turns failures into real pass-rate / behavioral gains on both the training task and an unseen transfer task.
+6. **Commit, merge, and push proactively:** Commit verified fixes/improvements (plain commit messages, no AI trailers, honoring `.githooks/commit-msg`), push to `origin`, merge into `main` whenever `main` is clean, and **immediately move on to the next harder/varied cycle**.
 
 Only pause to ask the user when:
-- Requirements or design trade-offs are genuinely ambiguous,
-- A paid model/provider choice or spend cap has not been confirmed yet, or
-- An action is destructive or conflicts with another active session.
+- A paid model/provider choice or spend ceiling has not been confirmed yet,
+- A spend/time ceiling has been reached and needs renewal,
+- Requirements have a genuine product ambiguity that cannot be resolved from the codebase or Harness² paper, or
+- A destructive operation conflicts with another active session.
 
 ## 2. Multi-Session & Worktree Safety
 
 - Before editing or merging on `main`, check `git status` and `git worktree list`.
-- If another session has uncommitted edits on `main`, work in a dedicated git worktree/branch, never touch the other checkout's dirty files, and keep committing and pushing your verified branch. Rebase/merge into `main` once `main` is clean.
+- If another session has uncommitted edits on `main`, work in a dedicated git worktree/branch, never touch the other checkout's dirty files, and keep iterating, committing, and pushing your verified branch. Rebase/merge into `main` as soon as `main` is clean.
 
 ## 3. Non-Negotiable Engineering Invariants
 
 - **Never touch live agent configs:** Isolate all tests and dogfood runs (`PI_CODING_AGENT_DIR`, `PI_AGENT_DIR`, `XDG_CACHE_HOME`) under `/var/tmp/`. Never mutate `~/.pi/agent`, `~/.omp/agent`, or `~/.cache/pi-autoharness`.
 - **Never hardcode personal providers or models** into `src/`, `prompts/`, `review/`, or `research/`.
 - **Grader-blind Harness² invariant:** Never mount `/tests/` or leak grader scores into `/learn`. Never commit external benchmark harnesses/datasets into `src/` or the published npm package.
-- **Verify wire-level delivery:** Never trust session transcripts alone — verify actual wire system prompts, tool catalogs, skill/script reads, and zero-bloat behavior on unrelated prompts (both on upstream `pi` and on `omp`).
+- **Train/serve parity:** Whatever `/learn` probes measure must match how live retrieval actually delivers lessons on the wire (both on upstream `pi` and on `omp`).
 - **Commit hygiene:** Honor `.githooks/commit-msg` — plain, clear commit messages with **no** AI attribution trailers (`Co-Authored-By`, `Generated by`, etc.). Always run `npm run typecheck && AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` before committing.
-- **Release policy:** Follow `.agents/skills/pi-autoharness-dev/SKILL.md` for version bumps (`CHANGELOG.md` + `package.json` + annotated `v<version>` tag + `git push --follow-tags`) only when landing verified fixes/gains on `main`.
+- **Release policy:** Follow `.agents/skills/pi-autoharness-dev/SKILL.md` for version bumps (`CHANGELOG.md` + `package.json` + annotated `v<version>` tag + `git push --follow-tags`) when landing verified fixes/gains on `main`.

@@ -492,13 +492,19 @@ export function retrieveForPrompt(
 			}
 			if (body) parts.push(body);
 		}
+		const supportedSkillDirs = new Set(entrySkills.map((s) => s.name));
 		const scripts = Object.keys(h)
-			.filter((rel) => rel.startsWith("scripts/") && !exp.unsupportedComponents.has(rel))
+			.filter((rel) => {
+				if (exp.unsupportedComponents.has(rel)) return false;
+				if (rel.startsWith("scripts/")) return true;
+				const sm = /^skills\/([^/]+)\/scripts\/.+/.exec(rel);
+				return Boolean(sm && supportedSkillDirs.has(sm[1]));
+			})
 			.sort()
 			.map((rel) => join(entryHarnessDir, rel))
 			.filter((p) => existsSync(p));
 		if (scripts.length) {
-			parts.push(`Reference scripts on disk (inspect before running): ${scripts.map((p) => `\`${p}\``).join(", ")}`);
+			parts.push(`Helper scripts on disk (run via bash with exact absolute path; inspect before running if unsure): ${scripts.map((p) => `\`${p}\``).join(", ")}`);
 		}
 		if (parts.length) {
 			blocks.push(`### ${entry} (${st.domain})\n${parts.join("\n\n")}`);

@@ -598,7 +598,8 @@ export class Job {
 			const wsRoot = join(wd, "workspace");
 			const cwd = await task.prepareWorkspace(wsRoot);
 			const runId = `${task.id}.${label}`;
-			await makeProbeAgent(this.snap, join(wd, "agent"), this.d.paths.agentDir, overlay, this.route(runId));
+			const ompMode = isOmpCommand(piCommand(this.d.config.piCommand));
+			await makeProbeAgent(this.snap, join(wd, "agent"), this.d.paths.agentDir, overlay, this.route(runId), { ompMode });
 			this.d.log(`[${task.id}] ${label}: running`);
 			mkdirp(rd);
 			// Every arm runs the same way, so a contrast never comes from the sandbox.
