@@ -26,6 +26,44 @@ export interface RunStats {
 	 * settle is not a real 0% score; bench means exclude it and count it as a settle glitch.
 	 */
 	zeroSettle: boolean;
+	/** Present when a run terminated mid-stream before `message_end` after substantial output or a repetition loop. */
+	unfinishedStream?: { thinkingChars: number; textChars: number; repetition?: string };
+}
+
+/**
+ * Detect a degenerate single-turn streaming repetition loop in the tail of a `thinking_delta` or
+ * `text_delta` stream (e.g., an open-weight model repeating the same 15-200 char phrase dozens of
+ * times until timeout). Pure O(N) suffix check over the last 4096 chars.
+ */
+export function detectStreamRepetition(tail: string): { pattern: string; repeats: number } | null {
+	if (tail.length < 3_000) return null;
+	const s = tail.slice(-4_096);
+	const anchorLen = 16;
+	const end = s.length;
+	const anchor = s.slice(end - anchorLen);
+	const minPeriod = 12;
+	const maxPeriod = 260;
+	let pos = s.lastIndexOf(anchor, end - anchorLen - minPeriod);
+	while (pos >= 0 && end - anchorLen - pos <= maxPeriod) {
+		const period = end - anchorLen - pos;
+		const unit = s.slice(end - period);
+		const trimmed = unit.trim();
+		// Require meaningful content with at least 4 distinct non-whitespace chars so ASCII
+		// divider lines (`====`, `----`) or indentation blocks never false-positive.
+		if (trimmed.length >= 8 && new Set(trimmed.replace(/\s+/g, "")).size >= 4) {
+			let repeats = 1;
+			let cursor = end - period;
+			while (cursor >= period && s.slice(cursor - period, cursor) === unit) {
+				repeats++;
+				cursor -= period;
+			}
+			if (repeats >= 10 && repeats * period >= 400) {
+				return { pattern: trimmed.slice(0, 120), repeats };
+			}
+		}
+		pos = s.lastIndexOf(anchor, pos - 1);
+	}
+	return null;
 }
 
 const OBS_TRUNC = 24_000;
@@ -66,12 +104,45 @@ export function parseEvents(jsonl: string): RunStats {
 	const touched = new Set<string>();
 	let retrying = false;
 	let pendingRetryErrorIdx: number | null = null;
+	let inFlightThinkingChars = 0;
+	let inFlightTextChars = 0;
+	let inFlightThinkingTail = "";
+	let inFlightTextTail = "";
+	const pushTail = (cur: string, delta: string) => {
+		const next = cur + delta;
+		return next.length > 8_192 ? next.slice(-8_192) : next;
+	};
 	for (const raw of jsonl.split("\n")) {
 		if (!raw.trim()) continue;
-		let e: { type?: string; success?: boolean; message?: Record<string, unknown> };
+		let e: {
+			type?: string;
+			success?: boolean;
+			message?: Record<string, unknown>;
+			assistantMessageEvent?: { type?: string; delta?: string };
+		};
 		try {
 			e = JSON.parse(raw);
 		} catch {
+			continue;
+		}
+		// Track unfinished streaming turns so mid-stream timeouts/aborts (e.g. runaway thinking
+		// loops) stay visible to editors instead of vanishing silently before `message_end`.
+		if (e.type === "message_start") {
+			inFlightThinkingChars = 0;
+			inFlightTextChars = 0;
+			inFlightThinkingTail = "";
+			inFlightTextTail = "";
+			continue;
+		}
+		if (e.type === "message_update" && typeof e.assistantMessageEvent?.delta === "string") {
+			const d = e.assistantMessageEvent.delta;
+			if (e.assistantMessageEvent.type === "thinking_delta") {
+				inFlightThinkingChars += d.length;
+				inFlightThinkingTail = pushTail(inFlightThinkingTail, d);
+			} else if (e.assistantMessageEvent.type === "text_delta") {
+				inFlightTextChars += d.length;
+				inFlightTextTail = pushTail(inFlightTextTail, d);
+			}
 			continue;
 		}
 		// Track Pi's built-in auto-retry lifecycle so transient 429/5xx errors that Pi
@@ -93,6 +164,12 @@ export function parseEvents(jsonl: string): RunStats {
 		}
 		// Only fully assembled messages: streaming deltas split words across chunks.
 		if (e.type !== "message_end" || !e.message) continue;
+		if ((e.message as { role?: string }).role === "assistant") {
+			inFlightThinkingChars = 0;
+			inFlightTextChars = 0;
+			inFlightThinkingTail = "";
+			inFlightTextTail = "";
+		}
 		const m = e.message as {
 			role?: string;
 			content?: string | Block[];
@@ -175,6 +252,33 @@ export function parseEvents(jsonl: string): RunStats {
 				.join("")
 				.trim();
 			if (text) lines.push(`[EXTENSION_MESSAGE] (${m.customType ?? "custom"})\n${renderTrunc(text, OBS_TRUNC)}`);
+		}
+	}
+	const thinkRep = detectStreamRepetition(inFlightThinkingTail);
+	const textRep = detectStreamRepetition(inFlightTextTail);
+	if (inFlightThinkingChars >= 2_000 || inFlightTextChars >= 2_000 || thinkRep || textRep) {
+		const rep = thinkRep ?? textRep;
+		s.unfinishedStream = {
+			thinkingChars: inFlightThinkingChars,
+			textChars: inFlightTextChars,
+			...(rep ? { repetition: rep.pattern } : {}),
+		};
+		if (thinkRep) {
+			lines.push(
+				`[ERROR] unfinished assistant turn terminated mid-stream after ${inFlightThinkingChars} chars of thinking (degenerate repetition loop detected: ${JSON.stringify(thinkRep.pattern)} ×${thinkRep.repeats}+)`,
+			);
+		} else if (textRep) {
+			lines.push(
+				`[ERROR] unfinished assistant turn terminated mid-stream after ${inFlightTextChars} chars of text (degenerate repetition loop detected: ${JSON.stringify(textRep.pattern)} ×${textRep.repeats}+)`,
+			);
+		} else if (inFlightThinkingChars >= 2_000) {
+			lines.push(
+				`[ERROR] unfinished assistant turn terminated mid-stream after ${inFlightThinkingChars} chars of thinking before producing a tool call or reply`,
+			);
+		} else {
+			lines.push(
+				`[ERROR] unfinished assistant turn terminated mid-stream after ${inFlightTextChars} chars of text before finishing`,
+			);
 		}
 	}
 	s.trajectory = lines.join("\n\n");

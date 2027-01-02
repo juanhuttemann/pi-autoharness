@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { copyFileSync, createWriteStream, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { parseEvents, type RunStats } from "./events.ts";
+import { detectStreamRepetition, parseEvents, type RunStats } from "./events.ts";
 import { LoopGuard, type LoopGuardOpts } from "./loopguard.ts";
 import { stripThinkingSuffix } from "./pick.ts";
 import { type SandboxOpts, sandboxArgs } from "./sandbox.ts";
@@ -133,6 +133,55 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 	// agent_end) its work is done, but the process can linger — a keep-alive connection, a
 	// child holding the pipe. runProc kills it after a short grace period; the events are
 	// already on disk and parseEvents reads exactly those.
+	const streamAbort = new AbortController();
+	const onParentAbort = () => streamAbort.abort();
+	if (r.signal?.aborted) streamAbort.abort();
+	else r.signal?.addEventListener("abort", onParentAbort, { once: true });
+	let lineBuf = "";
+	let thinkTail = "";
+	let textTail = "";
+	let sinceCheck = 0;
+	let streamLoopExceeded: string | undefined;
+	const watchChunk = (chunk: Buffer) => {
+		out.write(chunk);
+		if (streamLoopExceeded) return;
+		lineBuf += chunk.toString("utf8");
+		let nl: number;
+		while ((nl = lineBuf.indexOf("\n")) >= 0) {
+			const line = lineBuf.slice(0, nl).trim();
+			lineBuf = lineBuf.slice(nl + 1);
+			if (!line) continue;
+			if (line.includes('"message_start"') || line.includes('"message_end"')) {
+				thinkTail = "";
+				textTail = "";
+				sinceCheck = 0;
+				continue;
+			}
+			if (!line.includes('"message_update"')) continue;
+			let ev: { assistantMessageEvent?: { type?: string; delta?: string } };
+			try {
+				ev = JSON.parse(line);
+			} catch {
+				continue;
+			}
+			const d = ev.assistantMessageEvent?.delta;
+			const t = ev.assistantMessageEvent?.type;
+			if (typeof d !== "string" || (t !== "thinking_delta" && t !== "text_delta")) continue;
+			if (t === "thinking_delta") thinkTail = (thinkTail + d).slice(-8_192);
+			else textTail = (textTail + d).slice(-8_192);
+			sinceCheck += d.length;
+			if (sinceCheck >= 1_024) {
+				sinceCheck = 0;
+				const rep = detectStreamRepetition(t === "thinking_delta" ? thinkTail : textTail);
+				if (rep) {
+					const kind = t === "thinking_delta" ? "thinking" : "text";
+					streamLoopExceeded = `streamRepetitionLoop (${kind}: ${JSON.stringify(rep.pattern.slice(0, 60))} ×${rep.repeats}+)`;
+					streamAbort.abort();
+					return;
+				}
+			}
+		}
+	};
 	const t0 = Date.now();
 	const [c, a] = r.sandbox ? sandboxArgs(cmd, args, r.sandbox) : [cmd, args];
 	const proc = await runProc(c, a, {
@@ -144,16 +193,23 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 			cancelPattern: /"type":"(auto_retry_start|agent_start)"/,
 			graceMs: 5_000,
 		},
-		signal: r.signal,
-		stdoutFile: (chunk) => out.write(chunk),
+		signal: streamAbort.signal,
+		stdoutFile: watchChunk,
 		maxCapture: 1,
 	});
+	r.signal?.removeEventListener("abort", onParentAbort);
 	await new Promise<void>((resolve) => out.end(resolve));
 	const secs = Math.round((Date.now() - t0) / 100) / 10;
 	writeText(r.eventsPath.replace(/\.jsonl$/, ".stderr"), proc.stderr);
 	const stats = parseEvents(readFileSync(r.eventsPath, "utf8"));
-	const rc = proc.timedOut ? "timeout" : proc.code === null && proc.settled ? 0 : proc.code;
-	return { ...stats, rc, secs, stderrTail: proc.stderr.slice(-2000) };
+	const rc = streamLoopExceeded ? 0 : proc.timedOut ? "timeout" : proc.code === null && proc.settled ? 0 : proc.code;
+	return {
+		...stats,
+		rc,
+		secs,
+		stderrTail: proc.stderr.slice(-2000),
+		...(streamLoopExceeded ? { budgetExceeded: streamLoopExceeded, loopInterventions: [`abort: ${streamLoopExceeded}`] } : {}),
+	};
 }
 
 /**
@@ -202,6 +258,9 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	let liveOutTokens = 0;
 	let liveTotalTokens = 0;
 	let inFlightOutChars = 0;
+	let inFlightThinkTail = "";
+	let inFlightTextTail = "";
+	let sinceStreamLoopCheck = 0;
 	let wrapUpSent = false;
 	let finalSteerSent = false;
 
@@ -330,9 +389,37 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 			}
 			if (ev.type === "message_start") {
 				inFlightOutChars = 0;
+				inFlightThinkTail = "";
+				inFlightTextTail = "";
+				sinceStreamLoopCheck = 0;
 			}
 			if (ev.type === "message_update" && typeof ev.assistantMessageEvent?.delta === "string") {
-				inFlightOutChars += ev.assistantMessageEvent.delta.length;
+				const delta = ev.assistantMessageEvent.delta;
+				inFlightOutChars += delta.length;
+				sinceStreamLoopCheck += delta.length;
+				const evType = ev.assistantMessageEvent.type;
+				if (evType === "thinking_delta") {
+					inFlightThinkTail = (inFlightThinkTail + delta).slice(-8_192);
+				} else if (evType === "text_delta") {
+					inFlightTextTail = (inFlightTextTail + delta).slice(-8_192);
+				}
+				if (!budgetExceeded && sinceStreamLoopCheck >= 1_024) {
+					sinceStreamLoopCheck = 0;
+					const rep =
+						evType === "thinking_delta"
+							? detectStreamRepetition(inFlightThinkTail)
+							: evType === "text_delta"
+								? detectStreamRepetition(inFlightTextTail)
+								: null;
+					if (rep) {
+						const kind = evType === "thinking_delta" ? "thinking" : "text";
+						const snippet = JSON.stringify(rep.pattern.slice(0, 60));
+						budgetExceeded = `streamRepetitionLoop (${kind}: ${snippet} ×${rep.repeats}+)`;
+						interventions.push(`abort: ${budgetExceeded}`);
+						send({ id: `abort-${++reqSeq}`, type: "abort" });
+						turnIdx = turns.length;
+					}
+				}
 				if (!budgetExceeded && (r.maxOutputTokens || r.maxTotalTokens)) {
 					// Conservative 5 chars/token floor catches runaway single-turn thinking/text streams
 					// before timeoutSec without falsely tripping normal turns.
@@ -350,6 +437,9 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 			}
 			if (ev.type === "message_end" && ev.message?.role === "assistant") {
 				inFlightOutChars = 0;
+				inFlightThinkTail = "";
+				inFlightTextTail = "";
+				sinceStreamLoopCheck = 0;
 				liveTurns++;
 				const u = ev.message.usage ?? {};
 				const outTok = u.output ?? 0;

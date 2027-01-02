@@ -27,10 +27,18 @@ export interface RetrievedExtension {
 	filePath: string;
 }
 
+export interface RetrievedSubagent {
+	entry: string;
+	name: string;
+	description: string;
+	filePath: string;
+}
+
 export interface PromptInjection {
 	entries: string[];
 	skills: Skill[];
 	extensions: RetrievedExtension[];
+	subagents: RetrievedSubagent[];
 	sectionText: string;
 	scores: RetrievedEntry[];
 }
@@ -44,7 +52,7 @@ export interface ParsedExperience {
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__", ".cache"]);
 const GUIDANCE_ORDER = ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md", "MEMORY.md"] as const;
 const COMPONENT_RE =
-	/(?:APPEND_SYSTEM|GUARDRAILS|TOOL_GUIDANCE|MEMORY)\.md|skills\/[a-z0-9-]+\/SKILL\.md|scripts\/[^\s`'",)]+|extensions\/[a-z0-9-]+\.ts/g;
+	/(?:APPEND_SYSTEM|GUARDRAILS|TOOL_GUIDANCE|MEMORY)\.md|skills\/[a-z0-9-]+\/SKILL\.md|sub_agents\/[a-z0-9-]+\/AGENT\.md|scripts\/[^\s`'",)]+|extensions\/[a-z0-9-]+(?:\/[A-Za-z0-9_.-]+)?\.ts/g;
 const NEGATIVE_COMPONENT_RE =
 	/\b(?:not supported|not reusable|do not install|no observed effect|not adopted|keep out of an adopted)\b/i;
 const META_LESSON_START_RE =
@@ -210,11 +218,51 @@ export function parseSkillMeta(skillMd: string, fallbackName: string): { name: s
 	return { name, description };
 }
 
+/** Parse `description` from a `sub_agents/<name>/AGENT.md` YAML frontmatter block. */
+export function parseSubagentMeta(agentMd: string, fallbackName: string): { name: string; description: string } {
+	const fm = /^---\s*\r?\n([\s\S]*?)\r?\n---/.exec(agentMd);
+	let description = "";
+	if (fm) {
+		const m = /^description\s*:\s*(.*)$/m.exec(fm[1]);
+		if (m) description = m[1].trim().replace(/^["']|["']$/g, "");
+	}
+	if (!description) {
+		const body = agentMd.replace(/^---[\s\S]*?---\s*/, "").trim();
+		description = body.split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#"))?.trim().slice(0, 180) || `Subagent role ${fallbackName}`;
+	}
+	return { name: fallbackName, description };
+}
+
+/** Return supported extension entrypoints (`extensions/<name>.ts` or `extensions/<name>/index.ts`). */
+function supportedExtensionEntries(
+	h: Record<string, string>,
+	unsupported: Set<string>,
+): Array<{ name: string; rel: string }> {
+	const out: Array<{ name: string; rel: string }> = [];
+	const seen = new Set<string>();
+	for (const rel of Object.keys(h).sort()) {
+		const m = /^extensions\/([a-z0-9][a-z0-9-]*)(?:\/index)?\.ts$/.exec(rel);
+		if (!m) continue;
+		const name = m[1];
+		if (seen.has(name)) continue;
+		if (
+			unsupported.has(rel) ||
+			unsupported.has(`extensions/${name}.ts`) ||
+			unsupported.has(`extensions/${name}/index.ts`)
+		) {
+			continue;
+		}
+		seen.add(name);
+		out.push({ name, rel });
+	}
+	return out;
+}
+
 /**
  * Task-conditioned library retrieval for normal Pi prompts (Harness² Fig. 7 / App. G):
- * returns matching native Pi `Skill` entries, optional scoped `extensions/*.ts`, and a compact
- * guidance section ONLY when an entry clears strict lexical overlap thresholds.
- * Unrelated prompts get zero injection.
+ * returns matching native Pi `Skill` entries, optional scoped `extensions/*.ts`, supported
+ * `sub_agents/<name>/AGENT.md` role files, and a compact guidance section ONLY when an entry
+ * clears strict lexical overlap thresholds. Unrelated prompts get zero injection.
  */
 export function retrieveForPrompt(
 	lib: Library,
@@ -222,7 +270,7 @@ export function retrieveForPrompt(
 	cwd: string,
 	opts: RetrieveOpts = {},
 ): PromptInjection {
-	const empty: PromptInjection = { entries: [], skills: [], extensions: [], sectionText: "", scores: [] };
+	const empty: PromptInjection = { entries: [], skills: [], extensions: [], subagents: [], sectionText: "", scores: [] };
 	const cleanPrompt = prompt.trim();
 	if (!cleanPrompt) return empty;
 	const active = lib.entries();
@@ -271,9 +319,11 @@ export function retrieveForPrompt(
 				(/^skills\/[^/]+\/SKILL\.md$/.test(rel) || rel.startsWith("scripts/")) &&
 				!exp.unsupportedComponents.has(rel),
 		);
-		const hasExtension =
-			allowExtensions && Object.keys(h).some((rel) => /^extensions\/[^/]+\.ts$/.test(rel));
-		const hasInjectable = hasSupportedGuidance || hasSupportedSkillOrScript || hasExtension;
+		const hasSupportedSubagent = Object.keys(h).some(
+			(rel) => /^sub_agents\/[a-z0-9][a-z0-9-]*\/AGENT\.md$/.test(rel) && !exp.unsupportedComponents.has(rel),
+		);
+		const hasExtension = allowExtensions && supportedExtensionEntries(h, exp.unsupportedComponents).length > 0;
+		const hasInjectable = hasSupportedGuidance || hasSupportedSkillOrScript || hasSupportedSubagent || hasExtension;
 		if (!hasInjectable) continue;
 		const st = lib.stats(r.entry);
 		const triedUses = st.uses.filter((u) => u.containment > 0);
@@ -292,13 +342,19 @@ export function retrieveForPrompt(
 	// Rank passing matches by cosine similarity first (length-invariant across terse vs verbose
 	// EXPERIENCE.md files), breaking ties by lexical+track score.
 	candidates.sort((a, b) => b.effSimilarity - a.effSimilarity || b.effScore - a.effScore);
-	const picked = candidates.slice(0, maxEntries);
+	// Drop weak secondary bystanders (e.g. sharing only "python" or "wheel") when a dominant #1
+	// match exists; keep genuinely co-relevant entries within 45% of the top similarity.
+	const topSim = candidates[0]?.effSimilarity ?? 0;
+	const picked = candidates
+		.filter((c, i) => i === 0 || c.effSimilarity >= topSim * 0.45)
+		.slice(0, maxEntries);
 
 	if (!picked.length) return empty;
 
 	const seenSkills = new Set<string>(opts.existingSkillNames ?? []);
 	const skills: Skill[] = [];
 	const extensions: RetrievedExtension[] = [];
+	const subagents: RetrievedSubagent[] = [];
 	const blocks: string[] = [];
 	const pickedEntries: RetrievedEntry[] = [];
 
@@ -337,16 +393,28 @@ export function retrieveForPrompt(
 			entryContributed = true;
 		}
 
-		// 2. Collect adopted extensions when enabled (dispatched per-prompt by LibraryExtensionHost).
+		// 2. Collect supported adopted extensions when enabled (dispatched per-prompt by LibraryExtensionHost).
 		if (allowExtensions) {
-			for (const rel of Object.keys(h).sort()) {
-				const em = /^extensions\/([^/]+)\.ts$/.exec(rel);
-				if (!em) continue;
+			for (const { name, rel } of supportedExtensionEntries(h, exp.unsupportedComponents)) {
 				const filePath = join(entryHarnessDir, rel);
 				if (!existsSync(filePath)) continue;
-				extensions.push({ entry, name: em[1], filePath });
+				extensions.push({ entry, name, filePath });
 				entryContributed = true;
 			}
+		}
+
+		// 2b. Collect supported subagent role definitions (`sub_agents/<name>/AGENT.md`).
+		const entrySubagents: RetrievedSubagent[] = [];
+		for (const rel of Object.keys(h).sort()) {
+			const am = /^sub_agents\/([a-z0-9][a-z0-9-]*)\/AGENT\.md$/.exec(rel);
+			if (!am || exp.unsupportedComponents.has(rel)) continue;
+			const filePath = join(entryHarnessDir, rel);
+			if (!existsSync(filePath)) continue;
+			const meta = parseSubagentMeta(h[rel], am[1]);
+			const sa: RetrievedSubagent = { entry, name: meta.name, description: meta.description, filePath };
+			subagents.push(sa);
+			entrySubagents.push(sa);
+			entryContributed = true;
 		}
 
 		// 3. Collect verified worker-facing lessons + supported guidance files + on-disk helper script paths.
@@ -354,6 +422,11 @@ export function retrieveForPrompt(
 		if (entrySkills.length) {
 			parts.push(
 				`Matched skill${entrySkills.length > 1 ? "s" : ""} (read with the \`read\` tool first before acting): ${entrySkills.map((s) => `\`${s.name}\` (\`${s.filePath}\`)`).join(", ")}`,
+			);
+		}
+		if (entrySubagents.length) {
+			parts.push(
+				`Matched subagent role${entrySubagents.length > 1 ? "s" : ""} (read with the \`read\` tool for focused read-only audit checklists): ${entrySubagents.map((a) => `\`${a.name}\` (\`${a.filePath}\` — ${a.description})`).join(", ")}`,
 			);
 		}
 		if (exp.lessons.length) {
@@ -389,12 +462,13 @@ export function retrieveForPrompt(
 		sectionText = full.length <= maxChars ? full : `${full.slice(0, Math.max(0, maxChars - 18)).trimEnd()}\n\n…(truncated)`;
 	}
 
-	if (!skills.length && !extensions.length && !sectionText) return empty;
+	if (!skills.length && !extensions.length && !subagents.length && !sectionText) return empty;
 
 	return {
 		entries: pickedEntries.map((p) => p.entry),
 		skills,
 		extensions,
+		subagents,
 		sectionText,
 		scores: pickedEntries,
 	};

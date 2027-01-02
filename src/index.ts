@@ -87,7 +87,7 @@ export default function (pi: ExtensionAPI) {
 		const cfg = loadConfig(p);
 		if (cfg.autoRetrieve === false) {
 			activeInjection = null;
-			libExtHost.clear();
+			libExtHost.clear(event);
 			try {
 				ctx.ui.setStatus("autoharness-lib", undefined);
 			} catch {
@@ -115,7 +115,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (activeInjection && activeInjection.entries.length > 0) {
 			applyPromptInjection(event.systemPromptOptions, activeInjection);
-			await libExtHost.activate(cfg.enableExtensions ? activeInjection.extensions : [], event, ctx);
+			const extStartRes = await libExtHost.activate(cfg.enableExtensions ? activeInjection.extensions : [], event, ctx);
 			// Record which library entries were injected as a non-LLM session entry so a later
 			// chained `/learn` knows `original-session.md` ran with these entries active (while ref1 runs bare).
 			try {
@@ -125,6 +125,7 @@ export default function (pi: ExtensionAPI) {
 					...(activeInjection.extensions.length
 						? { extensions: activeInjection.extensions.map((e) => e.name) }
 						: {}),
+					...(libExtHost.activeToolNames().length ? { tools: libExtHost.activeToolNames() } : {}),
 				});
 			} catch {
 				/* ignore */
@@ -151,8 +152,9 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				/* ignore */
 			}
+			if (extStartRes?.message !== undefined) return { message: extStartRes.message as never };
 		} else {
-			libExtHost.clear();
+			libExtHost.clear(event);
 			pendingLiveTurn = null;
 			try {
 				ctx.ui.setStatus("autoharness-lib", undefined);
@@ -160,6 +162,12 @@ export default function (pi: ExtensionAPI) {
 				/* ignore */
 			}
 		}
+	});
+	pi.on("context", async (event, ctx) => {
+		return (await libExtHost.dispatchContext(event as unknown as Record<string, unknown>, ctx)) as never;
+	});
+	pi.on("session_before_compact", async (event, ctx) => {
+		return (await libExtHost.dispatchSessionBeforeCompact(event as unknown as Record<string, unknown>, ctx)) as never;
 	});
 	pi.on("turn_start", async (event, ctx) => {
 		await libExtHost.dispatchNotify("turn_start", event, ctx);

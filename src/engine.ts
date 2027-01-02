@@ -239,8 +239,8 @@ export const REFLECT_MAX_TOKENS = 2_000_000;
 /** Tries an editor gets to satisfy the validator (initial try + up to 2 surgical fix passes; extensions get 4). */
 const TRIES = 3;
 const TRIES_WITH_EXTENSIONS = 4;
-/** Raw tool-call markup leaked into text/thinking (e.g. Harmony or XML tool-call parser glitches). */
-const RAW_TOOL_LEAK = /<tool_call>|<function=|<\|channel\|>|<\|call\|>|<\/assistant\s+to=/i;
+/** Raw tool-call markup leaked into text/thinking (Harmony, XML, or Gemma 4 `<tool_call|>` / `<|"|>` parser glitches). */
+export const RAW_TOOL_LEAK = /<tool_call>|<tool_call\|>|<function=|<\|channel\|>|<\|call\||<\|call:|<\|"\|>|<\/assistant\s+to=/i;
 
 /** The steps of one /learn, in order, for progress display. */
 export const STAGES = ["reference", "propose", "probe", "compose", "check", "reflect", "merge", "verify"] as const;

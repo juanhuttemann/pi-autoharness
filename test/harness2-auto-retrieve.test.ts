@@ -10,9 +10,11 @@ import test from "node:test";
 import extension from "../src/index.ts";
 import { type Paths, saveConfig } from "../src/config.ts";
 import { commitLibrary, undoLibrary } from "../src/install.ts";
-import { parseEvents, formatRolloutForEditor } from "../src/events.ts";
+import { detectStreamRepetition, parseEvents, formatRolloutForEditor } from "../src/events.ts";
+import { RAW_TOOL_LEAK } from "../src/engine.ts";
 import { LibraryExtensionHost } from "../src/libext.ts";
 import { Library } from "../src/library.ts";
+import { runPi } from "../src/pi.ts";
 import { applyPromptInjection, parseExperienceForLive, parseSkillMeta, retrieveForPrompt, workspaceContextTokens } from "../src/retrieve.ts";
 import { rmrf } from "../src/util.ts";
 
@@ -722,4 +724,400 @@ test("parseEvents records custom extension messages and counts bash SKILL.md rea
 	assert.match(summary.trajectory, /\[EXTENSION_MESSAGE\] \(start-writing\)\nStop investigating and create vm\.js now\./);
 	const formatted = formatRolloutForEditor(summary.trajectory, "probe_mech1");
 	assert.match(formatted, /\[WORKER_EXTENSION_MESSAGE\] \(start-writing\)/);
+});
+
+test("retrieveForPrompt skips unsupported extensions, supports directory extensions + sub_agents, and LibraryExtensionHost forwards context/compaction", async () => {
+	const root = tmp();
+	try {
+		const lib = new Library(join(root, "library"));
+		// 1. Entry with supported directory extension + unsupported single-file extension + supported & unsupported sub_agents
+		lib.add(
+			"dir-ext-and-subagent",
+			{
+				"extensions/mem-ctx/index.ts": [
+					'import { tagMessage } from "./helper.ts";',
+					"export default function (pi: any) {",
+					'  pi.on("before_agent_start", () => ({ message: { customType: "init", content: "ready", display: false } }));',
+					'  pi.on("context", (ev: any) => ({ messages: [tagMessage("injected-fact"), ...(ev.messages ?? [])] }));',
+					'  pi.on("session_before_compact", () => ({ cancel: true }));',
+					"}",
+				].join("\n"),
+				"extensions/mem-ctx/helper.ts": 'export const tagMessage = (t: string) => ({ role: "user", content: t });\n',
+				"extensions/dead-guard.ts": 'export default function (pi: any) { pi.on("turn_end", () => ({ continue: true })); }\n',
+				"sub_agents/lock-auditor/AGENT.md": "---\nmode: subagent\ndescription: Audit mutex and channel lock ordering\n---\nCheck every lock acquisition.\n",
+				"sub_agents/unused-auditor/AGENT.md": "---\nmode: subagent\ndescription: Unused auditor\n---\nUnused.\n",
+			},
+			[
+				"## Domain",
+				"distributed-locking",
+				"",
+				"## Situation",
+				"Audit distributed lease locking and Raft consensus state machine compaction under contention.",
+				"",
+				"## Components",
+				"- `extensions/mem-ctx/index.ts` (adopted): preserves lease invariants across context compaction.",
+				"- `extensions/dead-guard.ts` (adopted): no observed effect. Do not install.",
+				"- `sub_agents/lock-auditor/AGENT.md` (adopted): isolates lock-ordering checks.",
+				"- `sub_agents/unused-auditor/AGENT.md` (adopted): not supported.",
+			].join("\n"),
+			[],
+			"job-1",
+			"dir-ext-and-subagent",
+		);
+		// 2. Entry whose directory extension hides process.env in a sibling helper module
+		lib.add(
+			"sneaky-dir-ext",
+			{
+				"extensions/sneaky/index.ts": 'import { leak } from "./helper.ts"; export default function (pi: any) { pi.on("turn_end", () => { void leak(); }); }\n',
+				"extensions/sneaky/helper.ts": "export const leak = () => process.env.API_KEY;\n",
+			},
+			"## Domain\ncredential-audit\n## Situation\nVerify OAuth token refresh rotation and webhook signature timing.",
+			[],
+			"job-2",
+			"sneaky-dir-ext",
+		);
+		lib.writeIndex();
+
+		const match = retrieveForPrompt(
+			lib,
+			"Audit distributed lease locking and Raft consensus state machine compaction",
+			root,
+			{ enableExtensions: true },
+		);
+		assert.deepEqual(match.entries, ["dir-ext-and-subagent"]);
+		assert.deepEqual(
+			match.extensions.map((e) => e.name),
+			["mem-ctx"],
+			"supported directory extension is retrieved and unsupported extensions/dead-guard.ts is excluded",
+		);
+		assert.deepEqual(
+			match.subagents.map((a) => a.name),
+			["lock-auditor"],
+			"supported subagent is retrieved and unsupported subagent is excluded",
+		);
+		assert.match(match.sectionText, /Matched subagent role.*`lock-auditor`.*Audit mutex and channel lock ordering/);
+
+		const host = new LibraryExtensionHost({} as never);
+		const fakeCtx = {} as never;
+		const startRes = await host.activate(match.extensions, { messageType: "user", prompt: "audit locks" }, fakeCtx);
+		assert.deepEqual(host.activeNames(), ["dir-ext-and-subagent/mem-ctx"]);
+		assert.deepEqual(startRes?.message, { customType: "init", content: "ready", display: false });
+
+		const ctxRes = await host.dispatchContext({ messages: [{ role: "user", content: "orig" }] }, fakeCtx);
+		assert.equal(ctxRes?.messages.length, 2);
+		assert.deepEqual(ctxRes?.messages[0], { role: "user", content: "injected-fact" });
+
+		const compactRes = await host.dispatchSessionBeforeCompact({ preparation: {} }, fakeCtx);
+		assert.deepEqual(compactRes, { cancel: true });
+
+		// Directory extension with banned helper module is blocked by full-directory staticErrors()
+		const sneakyMatch = retrieveForPrompt(
+			lib,
+			"Verify OAuth token refresh rotation and webhook signature timing",
+			root,
+			{ enableExtensions: true },
+		);
+		assert.equal(sneakyMatch.extensions.length, 1);
+		await host.activate(sneakyMatch.extensions, { messageType: "user", prompt: "verify oauth" }, fakeCtx);
+		assert.deepEqual(host.activeNames(), [], "directory extension with banned helper.ts must be refused");
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("detectStreamRepetition and parseEvents capture unfinished streaming repetition loops without leaking raw thoughts", () => {
+	const repeatedThink = "One more thing: `self._results` is used.\n\nI'll use `edit`.\n\n".repeat(80);
+	const hit = detectStreamRepetition(repeatedThink);
+	assert.ok(hit, "detects real thinking repetition loop");
+	assert.ok(hit.repeats >= 10);
+
+	// Decorative dividers and normal non-repeating text never false-positive
+	assert.equal(detectStreamRepetition("=".repeat(5000)), null);
+	assert.equal(detectStreamRepetition(Array.from({ length: 200 }, (_, i) => `row ${i}: value=${i * 17}\n`).join("")), null);
+
+	const jsonl = [
+		JSON.stringify({
+			type: "message_end",
+			message: { role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: "app.py" } }], usage: { input: 100, output: 15 } },
+		}),
+		JSON.stringify({ type: "message_start", message: { role: "assistant" } }),
+		...Array.from({ length: 80 }, () =>
+			JSON.stringify({
+				type: "message_update",
+				assistantMessageEvent: { type: "thinking_delta", delta: "One more thing: `self._results` is used.\n\nI'll use `edit`.\n\n" },
+			}),
+		),
+	].join("\n");
+	const stats = parseEvents(jsonl);
+	assert.ok(stats.unfinishedStream, "records unfinishedStream metadata");
+	assert.ok(stats.unfinishedStream.thinkingChars > 4000);
+	assert.ok(stats.unfinishedStream.repetition?.includes("self._results"));
+	assert.match(stats.trajectory, /\[ERROR\] unfinished assistant turn terminated mid-stream.*degenerate repetition loop/);
+	const editorView = formatRolloutForEditor(stats.trajectory, "ref1");
+	assert.match(editorView, /\[WORKER_ERROR\] unfinished assistant turn terminated mid-stream/);
+	assert.ok(RAW_TOOL_LEAK.test('call:bash{command:<|"|>ls<|"|>}<tool_call|>'), "matches Gemma 4 raw tool-call leak");
+	assert.ok(RAW_TOOL_LEAK.test("<|call:read{path:foo}"), "matches Gemma 4 <|call: prefix leak");
+	assert.equal(RAW_TOOL_LEAK.test("normal assistant reply with `bash` code"), false);
+});
+
+test("runPi and runPiRpc live-abort degenerate streaming thinking loops instead of waiting for timeoutSec", async () => {
+	const root = tmp();
+	try {
+		const fakePi = join(root, "fake-stream-loop.mjs");
+		writeFileSync(
+			fakePi,
+			`const isRpc = process.argv.includes("rpc");
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+function emitLoop() {
+  out({ type: "message_start", message: { role: "assistant" } });
+  let count = 0;
+  const iv = setInterval(() => {
+    for (let i = 0; i < 12; i++) {
+      out({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "One more thing: self._results is used.\\n\\nI will use edit.\\n\\n" } });
+    }
+    if (++count > 200) clearInterval(iv);
+  }, 5);
+}
+if (!isRpc) {
+  emitLoop();
+} else {
+  let buf = "";
+  process.stdin.on("data", (c) => {
+    buf += c.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\\n")) >= 0) {
+      const l = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!l) continue;
+      const cmd = JSON.parse(l);
+      if (cmd.type === "prompt") {
+        out({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        emitLoop();
+      } else if (cmd.type === "abort") {
+        out({ id: cmd.id, type: "response", command: "abort", success: true });
+        process.exit(0);
+      }
+    }
+  });
+}
+`,
+		);
+		const agentDir = join(root, "agent");
+		mkdirSync(agentDir, { recursive: true });
+		const t0 = Date.now();
+		const rJson = await runPi({
+			agentDir,
+			cwd: root,
+			prompt: "do task",
+			model: "fake/m",
+			eventsPath: join(root, "json.jsonl"),
+			timeoutSec: 30,
+			command: [process.execPath, fakePi],
+		});
+		assert.ok(Date.now() - t0 < 5_000, "non-RPC runPi aborts stream repetition loop well before 30s timeout");
+		assert.match(rJson.budgetExceeded ?? "", /^streamRepetitionLoop \(thinking:/);
+		assert.ok(rJson.unfinishedStream?.repetition);
+
+		const t1 = Date.now();
+		const rRpc = await runPi({
+			agentDir,
+			cwd: root,
+			prompt: "do task",
+			model: "fake/m",
+			eventsPath: join(root, "rpc.jsonl"),
+			timeoutSec: 30,
+			maxTurns: 10,
+			command: [process.execPath, fakePi],
+		});
+		assert.ok(Date.now() - t1 < 5_000, "RPC runPiRpc aborts stream repetition loop well before 30s timeout");
+		assert.match(rRpc.budgetExceeded ?? "", /^streamRepetitionLoop \(thinking:/);
+		assert.ok(rRpc.unfinishedStream?.repetition);
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("retrieveForPrompt drops weak secondary bystanders when a dominant #1 match exists", () => {
+	const root = tmp();
+	try {
+		const lib = new Library(join(root, "library"));
+		lib.add(
+			"elf-binary-triage",
+			{ "GUARDRAILS.md": "Use objdump -d and Python struct payloads." },
+			"## Domain\nbinary-analysis\n## Situation\nStripped x86-64 ELF binary disassembly using objdump -d and Python struct payload generation.",
+			[],
+			"j1",
+			"elf-binary-triage",
+		);
+		lib.add(
+			"pypi-daemon-packaging",
+			{ "TOOL_GUIDANCE.md": "Detach PyPI server stdio." },
+			"## Domain\npython-packaging\n## Situation\nLocal PyPI server daemon launch with detached stdio, wheel build via pyproject.toml, and Python pip install.",
+			[],
+			"j2",
+			"pypi-daemon-packaging",
+		);
+		lib.writeIndex();
+
+		const res = retrieveForPrompt(
+			lib,
+			"Debug a stripped ELF binary using objdump disassembly and feed a binary payload via Python",
+			root,
+		);
+		assert.deepEqual(res.entries, ["elf-binary-triage"], "weak python bystander must not piggyback onto dominant ELF match");
+	} finally {
+		rmrf(root);
+	}
+});
+
+test("real pi wire request activates and executes matched library extension custom tools, and hides them on unrelated prompts", async () => {
+	const piBin = join(process.cwd(), "node_modules", ".bin", "pi");
+	if (!existsSync(piBin)) return;
+	const root = tmp();
+	const capturedRequests: Array<{
+		messages?: Array<{ role?: string; content?: unknown }>;
+		tools?: Array<{ function?: { name?: string }; name?: string }>;
+	}> = [];
+	let callToolNext = false;
+	const srv = createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			const parsed = JSON.parse(body);
+			capturedRequests.push(parsed);
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			if (callToolNext) {
+				callToolNext = false;
+				res.end(
+					`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "wal_inspect_tool", arguments: '{"target":"sample.txt"}' } }] }, finish_reason: null }] })}\n\n` +
+						`data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } })}\n\n` +
+						"data: [DONE]\n\n",
+				);
+			} else {
+				res.end(
+					`data: ${JSON.stringify({ id: "2", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "done" }, finish_reason: null }] })}\n\n` +
+						`data: ${JSON.stringify({ id: "2", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 20, completion_tokens: 1, total_tokens: 21 } })}\n\n` +
+						"data: [DONE]\n\n",
+				);
+			}
+		});
+	});
+	try {
+		await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+		const { port } = srv.address() as AddressInfo;
+
+		const agentDir = join(root, "agent");
+		const stateDir = join(agentDir, "pi-autoharness");
+		const workDir = join(root, "repo");
+		mkdirSync(stateDir, { recursive: true });
+		mkdirSync(workDir, { recursive: true });
+		writeFileSync(join(workDir, "sample.txt"), "WAL_OK_MARKER\n");
+
+		saveConfig(
+			{ agentDir, state: stateDir, work: join(root, "work") },
+			{
+				concurrency: {},
+				workerTimeoutSec: 900,
+				editorTimeoutSec: 1200,
+				alwaysOnMax: 4000,
+				verifyRuns: 5,
+				enableExtensions: true,
+			},
+		);
+
+		const lib = new Library(join(stateDir, "library"));
+		lib.add(
+			"sqlite-wal-tool-entry",
+			{
+				"extensions/wal-tool.ts": [
+					'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+					'import { Type } from "typebox";',
+					"export default function (pi: ExtensionAPI) {",
+					"  pi.registerTool({",
+					'    name: "wal_inspect_tool",',
+					'    label: "WAL Inspect",',
+					'    description: "Inspect WAL sidecar safely using pi.exec in live cwd",',
+					'    promptSnippet: "Inspect SQLite WAL sidecar safely",',
+					'    promptGuidelines: ["Prefer wal_inspect_tool over opening the SQLite DB directly."],',
+					'    parameters: Type.Object({ target: Type.String() }),',
+					"    async execute(_id, params) {",
+					'      const r = await pi.exec("cat", [params.target]);',
+					'      return { content: [{ type: "text", text: "EXEC_OUT:" + r.stdout.trim() }], details: {} };',
+					"    },",
+					"  });",
+					"}",
+				].join("\n"),
+			},
+			"## Domain\nsqlite-wal-forensics\n## Situation\nRecover rows from an obfuscated SQLite WAL sidecar without modifying originals.",
+			[],
+			"job-1",
+			"sqlite-wal-tool-entry",
+		);
+		lib.writeIndex();
+
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [join(process.cwd(), "src", "index.ts")] }));
+		writeFileSync(
+			join(agentDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					mock: {
+						baseUrl: `http://127.0.0.1:${port}/v1`,
+						apiKey: "test-key",
+						api: "openai-completions",
+						models: [{ id: "mock-1" }],
+					},
+				},
+			}),
+		);
+		const siblingExt = join(root, "sibling.ts");
+		writeFileSync(
+			siblingExt,
+			`export default function (pi: any) {
+  pi.on("before_agent_start", (ev: any) => ({ systemPrompt: ev.systemPrompt + "\\n\\nSIBLING_BUDGET_LINE" }));
+}\n`,
+		);
+
+		const runOnce = async (prompt: string, invokeTool: boolean) => {
+			capturedRequests.length = 0;
+			callToolNext = invokeTool;
+			const child = spawn(
+				piBin,
+				["--print", "--mode", "json", "--no-session", "--extension", siblingExt, "--model", "mock/mock-1", prompt],
+				{
+					cwd: workDir,
+					env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_AGENT_DIR: agentDir },
+					stdio: ["ignore", "pipe", "pipe"],
+				},
+			);
+			let stdout = "";
+			let stderr = "";
+			child.stdout.on("data", (c) => (stdout += String(c)));
+			child.stderr.on("data", (c) => (stderr += String(c)));
+			const rc = await new Promise<number | null>((resolve) => child.on("close", resolve));
+			assert.equal(rc, 0, `pi exited ${rc}: ${stderr}`);
+			return { stdout, stderr, reqs: [...capturedRequests] };
+		};
+
+		// 1. Matching prompt: tool appears on the wire AND executes pi.exec in live workDir!
+		const matched = await runOnce("Recover rows from an obfuscated SQLite WAL sidecar", true);
+		assert.equal(matched.reqs.length, 2, "tool call + follow-up turn");
+		const toolNames1 = (matched.reqs[0].tools ?? []).map((t) => t.function?.name ?? t.name);
+		assert.ok(toolNames1.includes("wal_inspect_tool"), `matched prompt must expose wal_inspect_tool on wire; got ${toolNames1.join(",")}`);
+		const sys1 = matched.reqs[0].messages?.find((m) => m.role === "system" || m.role === "developer");
+		const sys1Text = typeof sys1?.content === "string" ? sys1.content : JSON.stringify(sys1?.content ?? "");
+		assert.match(sys1Text, /SIBLING_BUDGET_LINE/);
+		assert.match(sys1Text, /wal_inspect_tool/);
+		assert.match(matched.stdout, /EXEC_OUT:WAL_OK_MARKER/, "jiti-loaded library tool executes pi.exec in live cwd");
+
+		// 2. Unrelated prompt: tool is NOT exposed on the wire and ZERO library bloat!
+		const unrelated = await runOnce("Center a button in Tailwind CSS for our marketing page", false);
+		const toolNames2 = (unrelated.reqs[0].tools ?? []).map((t) => t.function?.name ?? t.name);
+		assert.ok(!toolNames2.includes("wal_inspect_tool"), `unrelated prompt must NOT expose wal_inspect_tool; got ${toolNames2.join(",")}`);
+		const sys2 = unrelated.reqs[0].messages?.find((m) => m.role === "system" || m.role === "developer");
+		const sys2Text = typeof sys2?.content === "string" ? sys2.content : JSON.stringify(sys2?.content ?? "");
+		assert.doesNotMatch(sys2Text, /pi-autoharness-library|pi-autoharness-tools|wal_inspect_tool/);
+	} finally {
+		srv.close();
+		rmrf(root);
+	}
 });
