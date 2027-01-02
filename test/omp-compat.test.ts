@@ -193,6 +193,49 @@ test("retrieveForPrompt strips dangling trigger lines for skills marked unsuppor
 	}
 });
 
+test("retrieveForPrompt prevents cross-domain bleed when an experience-only #1 dominates or domain anchors are absent", () => {
+	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-bleed-"));
+	try {
+		const lib = new Library(join(d, "lib"));
+		lib.add(
+			"t1-wal-orders",
+			{
+				"APPEND_SYSTEM.md": "Use the `sqlite-sidecar-recovery` skill when recovering corrupted SQLite WAL sidecars.",
+				"skills/sqlite-sidecar-recovery/SKILL.md":
+					"---\nname: sqlite-sidecar-recovery\ndescription: Recover corrupted SQLite WAL sidecar records sorted ascending as JSON array\n---\nCopy DB and WAL first.\n",
+			},
+			"## Domain\nsqlite-wal-recovery\n\n## Situation\nRecover valid records from a corrupted SQLite database and WAL sidecar, sorted ascending to a JSON array.\n\n## Lessons\n- Copy database and WAL sidecar before opening.\n",
+			[],
+			"j1",
+			"t1-wal-orders",
+		);
+		// Even when N=1 (before any binary-framing entry exists), a binary CRC32 framing prompt
+		// shares only generic words (recover, corrupted, JSON array, sorted ascending) and zero
+		// SQLite/WAL domain anchors — so sqlite-wal-recovery must NOT bleed into it.
+		const binPrompt =
+			"Recover all valid metric packets from the corrupted binary log metrics_dump.bin using 4-byte ASCII magic METR, big-endian length, and IEEE CRC32. Keep latest valid packet on duplicate id and write the JSON array sorted ascending.";
+		assert.deepEqual(retrieveForPrompt(lib, binPrompt, d).entries, []);
+
+		// True domain match (unseen SQLite WAL invoice recovery) still retrieves t1-wal-orders cleanly.
+		const walPrompt =
+			"A billing worker crashed leaving invoices.db and invoices.db-wal. Recent invoices are missing and the SQLite WAL sidecar appears corrupted. Recover all valid records sorted ascending to recovered_invoices.json.";
+		assert.deepEqual(retrieveForPrompt(lib, walPrompt, d).entries, ["t1-wal-orders"]);
+
+		// Adding an experience-only binary framing entry (#1 match) still blocks weak bystander bleed.
+		lib.add(
+			"t2-bin-sensors",
+			{},
+			"## Domain\nbinary-framing\n\n## Situation\nRecover valid frames from a corrupted binary stream with magic header, big-endian length, and IEEE CRC32, keeping latest valid on duplicate id.\n",
+			[],
+			"j2",
+			"t2-bin-sensors",
+		);
+		assert.deepEqual(retrieveForPrompt(lib, binPrompt, d).entries, []);
+	} finally {
+		rmSync(d, { recursive: true, force: true });
+	}
+});
+
 test("ompMode applyOverlay mounts zz-autoharness-omp-probe.ts with skill & bundled script paths for train/serve parity", () => {
 	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-ompbridge-"));
 	try {

@@ -82,6 +82,40 @@ export interface ParsedExperience {
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__", ".cache"]);
+const GENERIC_ANCHOR_WORDS = new Set([
+	"general", "recovery", "recover", "repair", "fix", "bug", "debug", "debugging", "workflow",
+	"coding", "code", "tooling", "tool", "tools", "data", "file", "files", "script", "scripts",
+	"error", "errors", "test", "tests", "task", "tasks", "artifact", "artifacts", "handling",
+	"format", "json", "text", "check", "verify", "validation", "helper", "utils", "common",
+	"encoded", "corrupt", "corrupted", "damaged", "missing", "order", "orders", "record", "records",
+]);
+
+function entryAnchorTokens(domain: string, harness: Record<string, string>): string[] {
+	const raw: string[] = [domain];
+	for (const rel of Object.keys(harness)) {
+		const sm = /^skills\/([^/]+)\/SKILL\.md$/.exec(rel);
+		if (sm) raw.push(sm[1]);
+		const em = /^extensions\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(rel);
+		if (em) raw.push(em[1]);
+	}
+	const anchors = new Set<string>();
+	for (const chunk of raw) {
+		for (const w of chunk.toLowerCase().split(/[^a-z0-9]+/)) {
+			if (w.length < 3 || GENERIC_ANCHOR_WORDS.has(w)) continue;
+			anchors.add(w);
+		}
+	}
+	return [...anchors];
+}
+
+function queryMatchesAnyAnchor(queryLower: string, anchors: string[]): boolean {
+	if (!anchors.length) return true;
+	for (const a of anchors) {
+		const stem = a.length > 4 && a.endsWith("s") ? a.slice(0, -1) : a;
+		if (new RegExp(`(?<![a-z0-9])${stem}[a-z0-9]{0,3}(?![a-z0-9])`, "i").test(queryLower)) return true;
+	}
+	return false;
+}
 const GUIDANCE_ORDER = ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md", "MEMORY.md"] as const;
 const COMPONENT_RE =
 	/(?:APPEND_SYSTEM|GUARDRAILS|TOOL_GUIDANCE|MEMORY)\.md|skills\/[a-z0-9-]+\/SKILL\.md|sub_agents\/[a-z0-9-]+\/AGENT\.md|scripts\/[^\s`'",)]+|extensions\/[a-z0-9-]+(?:\/[A-Za-z0-9_.-]+)?\.ts/g;
@@ -325,6 +359,8 @@ export function retrieveForPrompt(
 	const promptOnly = new Map(lib.retrieve(cleanPrompt).map((r) => [r.entry, r]));
 
 	const editByComp = new Map(lib.editStats().map((s) => [s.component, s]));
+	const queryLower = query.toLowerCase();
+	let bestOverallSim = 0;
 	const candidates: Array<{ r: RetrievedEntry; effSimilarity: number; effScore: number; exp: ParsedExperience }> = [];
 	for (const r of ranked) {
 		const pMatch = promptOnly.get(r.entry);
@@ -341,9 +377,18 @@ export function retrieveForPrompt(
 		if (effLexical < minLexical || effSimilarity < minSimilarity || (effMatched < minMatched && !singleRareMatch)) continue;
 		if (effScore <= 0) continue;
 
+		// Track dominant similarity across ALL matching entries (including experience-only ones)
+		// so a weak off-domain bystander cannot hijack a prompt clearly owned by another entry.
+		if (effSimilarity > bestOverallSim) bestOverallSim = effSimilarity;
+
 		// Skip reflection-only entries with no supported injectable components, and entries whose
 		// probed reuse history (containment > 0) or dedicated components are net-negative.
 		const h = lib.harness(r.entry);
+		const st = lib.stats(r.entry);
+		const anchors = entryAnchorTokens(st.domain, h);
+		if (anchors.length > 0 && !queryMatchesAnyAnchor(queryLower, anchors) && effSimilarity < Math.max(minSimilarity * 1.5, 0.18)) {
+			continue;
+		}
 		const exp = parseExperienceForLive(lib.experience(r.entry));
 		const hasSupportedGuidance = GUIDANCE_ORDER.some((f) => Boolean(h[f]?.trim()) && !exp.unsupportedComponents.has(f));
 		const hasSupportedSkillOrScript = Object.keys(h).some(
@@ -357,7 +402,6 @@ export function retrieveForPrompt(
 		const hasExtension = allowExtensions && supportedExtensionEntries(h, exp.unsupportedComponents).length > 0;
 		const hasInjectable = hasSupportedGuidance || hasSupportedSkillOrScript || hasSupportedSubagent || hasExtension;
 		if (!hasInjectable) continue;
-		const st = lib.stats(r.entry);
 		const triedUses = st.uses.filter((u) => u.containment > 0);
 		const reused = triedUses.length;
 		const kept = triedUses.filter((u) => u.kept).length;
@@ -374,11 +418,11 @@ export function retrieveForPrompt(
 	// Rank passing matches by cosine similarity first (length-invariant across terse vs verbose
 	// EXPERIENCE.md files), breaking ties by lexical+track score.
 	candidates.sort((a, b) => b.effSimilarity - a.effSimilarity || b.effScore - a.effScore);
-	// Drop weak secondary bystanders (e.g. sharing only "python" or "wheel") when a dominant #1
-	// match exists; keep genuinely co-relevant entries within 45% of the top similarity.
-	const topSim = candidates[0]?.effSimilarity ?? 0;
+	// Drop weak secondary bystanders when a dominant #1 match exists (even if the #1 match is
+	// experience-only); keep genuinely co-relevant entries within 45% of top similarity.
+	const topSim = Math.max(bestOverallSim, candidates[0]?.effSimilarity ?? 0);
 	const picked = candidates
-		.filter((c, i) => i === 0 || c.effSimilarity >= topSim * 0.45)
+		.filter((c) => c.effSimilarity >= topSim * 0.45)
 		.slice(0, maxEntries);
 
 	if (!picked.length) return empty;
