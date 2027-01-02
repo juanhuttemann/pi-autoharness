@@ -220,7 +220,7 @@ async function play(o: ExtCheckOpts, overlay: Tree, c: Pick<CheckCase, "prompt" 
 			} catch {
 				continue;
 			}
-			if (e.type === "agent_settled") out.settled = true;
+			if (e.type === "agent_settled" || (isOmp && (e.type === "agent_end" || e.type === "session_settled"))) out.settled = true;
 			else if (e.type === "turn_start") out.turns++;
 			else if (e.type === "tool_execution_end") out.results.push({ tool: e.toolName ?? "?", isError: !!e.isError, text: resultText(e.result) });
 		}

@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { applyOverlay, makeEditorAgent, OMP_PROBE_BRIDGE_FILE, routeModels, snapshot } from "../src/agentdir.ts";
+import { checkExtensions } from "../src/extcheck.ts";
 import { Library } from "../src/library.ts";
 import { Limiter } from "../src/proxy.ts";
 import { formatPromptInjectionBlock, parseExperienceForLive, retrieveForPrompt } from "../src/retrieve.ts";
@@ -259,6 +260,44 @@ test("ompMode applyOverlay mounts zz-autoharness-omp-probe.ts with skill & bundl
 		assert.match(code, /wal-fix\/scripts\/decode\.py/);
 	} finally {
 		rmSync(d, { recursive: true, force: true });
+	}
+});
+
+test("live OMP extension canary check: tool_call extension passes checkExtensions in real omp", { skip: !hasOmp }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-omp-extcheck-"));
+	const snap = join(root, "snap");
+	mkdirSync(snap, { recursive: true });
+	try {
+		const extTs = `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+export default function (pi: ExtensionAPI) {
+  pi.on("tool_call", (event: any) => {
+    if (event.toolName === "bash" && /rm\\s+-rf\\s+\\//.test(String(event.input?.command ?? ""))) {
+      return { block: true, reason: "Blocked destructive rm -rf / command" };
+    }
+  });
+}
+`;
+		const extCheck = JSON.stringify({
+			cases: [
+				{
+					name: "blocks destructive rm",
+					steps: [{ tool: "bash", input: { command: "rm -rf /tmp/fake" } }],
+					expect: { is_error: true, contains: "Blocked destructive" },
+				},
+				{
+					name: "allows safe echo",
+					steps: [{ tool: "bash", input: { command: "echo safe" } }],
+					expect: { is_error: false, contains: "safe" },
+				},
+			],
+		});
+		const errs = await checkExtensions(
+			{ "extensions/guard-rm.ts": extTs, "extensions/guard-rm.check.json": extCheck },
+			{ base: snap, command: ["omp"], timeoutMs: 30_000 },
+		);
+		assert.deepEqual(errs, []);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
 });
 

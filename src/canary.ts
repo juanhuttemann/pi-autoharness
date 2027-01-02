@@ -13,9 +13,22 @@ export default async function (pi) {
 		let body = "";
 		req.on("data", (c) => (body += c));
 		req.on("end", () => {
+			if (req.method !== "POST" || !body.trim()) {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end("{}");
+				return;
+			}
+			let parsed = {};
+			try {
+				parsed = JSON.parse(body);
+			} catch {
+				res.writeHead(400, { "content-type": "application/json" });
+				res.end("{}");
+				return;
+			}
 			appendFileSync(log, body + "\\n");
 			// A request without tools is a side job of some package (a summary, a title), not the agent.
-			const agent = JSON.parse(body).tools?.length > 0;
+			const agent = parsed.tools?.length > 0;
 			const step = agent ? steps[n++] : undefined;
 			if (n > steps.length + 8) process.exit(97); // the extension never lets the agent finish
 			res.writeHead(200, { "content-type": "text/event-stream" });

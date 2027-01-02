@@ -831,6 +831,12 @@ export class Job {
 			for (const t of this.installedTools) {
 				lines.push(t.summary ? `- \`${t.name}\`: ${t.summary}` : `- \`${t.name}\``);
 			}
+			if (isOmpCommand(cmd)) {
+				lines.push(
+					"",
+					"Note for Oh My Pi (`omp`) extensions: `omp` supports `tool_call`, `tool_result`, `before_agent_start`, `context`, `turn_end`, `agent_end`, and `pi.registerTool`, but does NOT emit upstream Pi's `agent_before_settle` event.",
+				);
+			}
 		} else {
 			lines.push("", "The tools the agent actually called are visible in the rollouts' `[WORKER_ACTION]` lines.");
 		}
