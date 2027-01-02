@@ -88,16 +88,26 @@ export function parseOmpRenderSystem(text: string): ToolSummary[] {
 			if (name && !seen.has(name)) seen.set(name, "built-in tool");
 		}
 	}
+	const parseCommandBlock = (block: string) => {
+		for (const m of block.matchAll(/^-\s+`([A-Za-z0-9_.:-]+)`(?:\s*\(([^)\n]*)\))?\s*(?:—|--|-|:)\s*(.+)$/gm)) {
+			const name = m[1].trim();
+			const tag = m[2]?.trim();
+			const desc = m[3].replace(/\s+/g, " ").trim().slice(0, 160);
+			const prefix = tag ? `bash tool command (${tag}, \`${name} --help\`): ` : `bash tool command (\`${name} --help\`): `;
+			seen.set(name, `${prefix}${desc}`);
+		}
+	};
 	const cmdIdx = text.search(/^#\s+Tool Commands\b/m);
 	if (cmdIdx >= 0) {
 		const tail = text.slice(cmdIdx);
 		const nextTop = tail.slice(1).search(/\n#\s+/);
-		const block = nextTop >= 0 ? tail.slice(0, nextTop + 1) : tail;
-		for (const m of block.matchAll(/^-\s+`([A-Za-z0-9_.:-]+)`\s*(?:—|--|-|:)\s*(.+)$/gm)) {
-			const name = m[1].trim();
-			const desc = m[2].replace(/\s+/g, " ").trim().slice(0, 160);
-			seen.set(name, `bash tool command (\`${name} --help\`): ${desc}`);
-		}
+		parseCommandBlock(nextTop >= 0 ? tail.slice(0, nextTop + 1) : tail);
+	}
+	const mcpIdx = text.search(/^#{1,2}\s+MCP Tool Commands\b/m);
+	if (mcpIdx >= 0) {
+		const tail = text.slice(mcpIdx);
+		const nextSec = tail.slice(1).search(/\n#{1,2}\s+/);
+		parseCommandBlock(nextSec >= 0 ? tail.slice(0, nextSec + 1) : tail);
 	}
 	return [...seen.entries()].map(([name, summary]) => ({ name, summary }));
 }
@@ -233,6 +243,63 @@ export function discoverMcpServers(agentDir: string): string[] {
 		}
 	}
 	return [...names].sort();
+}
+
+/** Parse `pi mcp list --json` output into `ToolSummary` entries for editor tool awareness. */
+export function parsePiMcpListJson(text: string): ToolSummary[] {
+	let parsed: {
+		servers?: Array<{
+			name?: string;
+			enabled?: boolean;
+			exposure?: string;
+			state?: string;
+			tools?: string[];
+		}>;
+	};
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return [];
+	}
+	const out: ToolSummary[] = [];
+	const seen = new Set<string>();
+	for (const srv of parsed.servers ?? []) {
+		if (!srv || srv.enabled === false || !srv.name || !Array.isArray(srv.tools)) continue;
+		const exposure = srv.exposure || "codemode";
+		for (const tool of srv.tools) {
+			if (typeof tool !== "string" || !tool) continue;
+			const fullName = `mcp__${srv.name}__${tool}`;
+			if (seen.has(fullName)) continue;
+			seen.add(fullName);
+			out.push({
+				name: fullName,
+				summary: `MCP tool "${tool}" on server "${srv.name}" (exposure: ${exposure})`,
+			});
+		}
+	}
+	return out;
+}
+
+/** Query `pi mcp list --json` once (best-effort, zero LLM cost) when upstream Pi has configured MCP servers. */
+export async function discoverPiMcpTools(cmd: string[], agentDir: string, cwd: string): Promise<ToolSummary[]> {
+	if (isOmpCommand(cmd)) return [];
+	const [exe, ...pre] = cmd;
+	const env: NodeJS.ProcessEnv = {};
+	for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("PI_")) env[k] = v;
+	env.PI_CODING_AGENT_DIR = agentDir;
+	env.PI_SKIP_VERSION_CHECK = "1";
+	try {
+		const r = await runProc(exe, [...pre, "mcp", "list", "--json"], {
+			cwd,
+			env,
+			timeoutMs: 15_000,
+			maxCapture: 256_000,
+		});
+		if (r.code !== 0 || !r.stdout.trim()) return [];
+		return parsePiMcpListJson(r.stdout);
+	} catch {
+		return [];
+	}
 }
 
 /** Discover OMP-style user subagent definitions (`agents/`) and rules (`rules/`) in `agentDir`. */

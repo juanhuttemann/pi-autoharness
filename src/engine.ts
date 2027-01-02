@@ -16,6 +16,7 @@ import {
 	discoverAgentsAndRules,
 	discoverMcpServers,
 	discoverOmpToolCatalog,
+	discoverPiMcpTools,
 	discoverSkillCatalog,
 	editorFlagsFor,
 	isOmpCommand,
@@ -432,6 +433,8 @@ export class Job {
 		const cmd = piCommand(this.d.config.piCommand);
 		if (isOmpCommand(cmd)) {
 			this.installedTools = await discoverOmpToolCatalog(cmd, this.snap, this.dir, this.d.worker);
+		} else if (this.installedMcpServers.length > 0) {
+			this.installedTools = await discoverPiMcpTools(cmd, this.snap, this.dir);
 		}
 		// Names from earlier jobs' training tasks stay forbidden in anything installed.
 		for (const e of this.lib.entries()) for (const n of this.lib.names(e)) this.forbidden.add(n);

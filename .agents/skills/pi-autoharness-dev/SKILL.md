@@ -59,8 +59,8 @@ Do **not** repeat saturated local scenarios unless debugging a regression (they 
   - Pre-installed user extension tool discovery (`omp render-system -p` `# Tool Commands`) & zero user-config mutation.
   - Dynamic library custom tools (`pi.registerTool` + `pi.exec`) on `omp`: canary verification, active-tool surfacing in `<pi-autoharness-library>` + `renderOmpProbeMessage()` parity, live 0/4 -> 4/4 train + unseen transfer gain, multi-turn deactivation, and `0` tool bloat on unrelated prompts.
   - Library-authored subagents (`sub_agents/<name>/AGENT.md`) on `omp`: load-time safe `autoharness_task` registration alongside `omp`'s built-in `task`, live serve + probe parity (`createLiveSubagentTool` with `toolNames: ["read","grep","glob"]`), bash-command delivery hint, live unseen transfer with 0 errors and fewer main-agent calls, and `0` bloat on unrelated prompts.
+  - Real stdio MCP server coexistence on `omp` + `pi`: `parseOmpRenderSystem` captures `## MCP Tool Commands` with `(MCP tool "...")` annotations, `discoverPiMcpTools` queries `pi mcp list --json` when `mcp.json` is configured, sandboxed `/learn` probes execute real local stdio MCP tools on both runtimes with zero user `mcp.json` mutation (`configHash` unchanged).
 - **Open frontiers (prioritize next):**
-  - [ ] **Real stdio MCP server coexistence:** configure an actual local MCP server in `omp` + `pi`, verify `/learn` discovers and uses it without duplicating or modifying user MCP config.
   - [ ] **`omp` native code tools (`lsp`, `ast_edit`, `debug`) on real multi-file repos:** verify `/learn` leverages `omp` built-ins rather than re-inventing shell hacks.
   - [ ] **Large library scale & lifecycle (15–30 entries):** stress retrieval precision, bare-vs-injected attribution, revision, retirement, and adaptive `fast_exit` across diverse domains.
   - [ ] **Cross-runtime portability:** `/learn` on `pi` -> live serve on `omp`, and `/learn` on `omp` -> live serve on `pi`.

@@ -15,6 +15,8 @@ import { formatPromptInjectionBlock, parseExperienceForLive, retrieveForPrompt }
 import {
 	discoverAgentsAndRules,
 	discoverMcpServers,
+	discoverOmpToolCatalog,
+	discoverPiMcpTools,
 	discoverSkillCatalog,
 	editorFlagsFor,
 	isOmpCommand,
@@ -22,6 +24,7 @@ import {
 	OMP_SELECTOR_FLAGS,
 	parseOmpRenderSystem,
 	parseOmpToolPrompts,
+	parsePiMcpListJson,
 	PI_EDITOR_FLAGS,
 	PI_SELECTOR_FLAGS,
 } from "../src/runtime.ts";
@@ -75,6 +78,12 @@ The commands documented below run inside \`bash\`:
 ## More commands (help on demand)
 - \`lsp\` — Query LSP for diagnostics and references
 - \`corp_seal\` — Compute internal company release seal (mode='v2-strict' for prod)
+
+# General
+Follow instructions.
+
+## MCP Tool Commands
+- \`mcp__vault_seal_compute_release_seal\` (MCP tool "compute_release_seal") — Compute release seal (profile='prod-strict' for prod)
 `);
 	assert.deepEqual(rendered, [
 		{ name: "read", summary: "built-in tool" },
@@ -86,7 +95,29 @@ The commands documented below run inside \`bash\`:
 			name: "corp_seal",
 			summary: "bash tool command (`corp_seal --help`): Compute internal company release seal (mode='v2-strict' for prod)",
 		},
+		{
+			name: "mcp__vault_seal_compute_release_seal",
+			summary:
+				'bash tool command (MCP tool "compute_release_seal", `mcp__vault_seal_compute_release_seal --help`): Compute release seal (profile=\'prod-strict\' for prod)',
+		},
 	]);
+
+	assert.deepEqual(
+		parsePiMcpListJson(
+			JSON.stringify({
+				servers: [
+					{ name: "vault_seal", enabled: true, exposure: "direct", state: "connected", tools: ["compute_release_seal"] },
+					{ name: "disabled_srv", enabled: false, exposure: "codemode", state: "disabled", tools: ["nope"] },
+				],
+			}),
+		),
+		[
+			{
+				name: "mcp__vault_seal__compute_release_seal",
+				summary: 'MCP tool "compute_release_seal" on server "vault_seal" (exposure: direct)',
+			},
+		],
+	);
 
 	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-disc-"));
 	try {
@@ -807,6 +838,60 @@ test("live OMP wire test: library sub_agents/<name>/AGENT.md activates autoharne
 		assert.match(JSON.stringify(posts[0]), /autoharness_task/);
 	} finally {
 		server.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("live stdio MCP discovery on both omp and pi without modifying user mcp.json", { skip: !hasOmp }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-mcp-disc-"));
+	const srvScript = join(root, "mcp-srv.mjs");
+	const ompAgent = join(root, "omp-agent");
+	const piAgent = join(root, "pi-agent");
+	mkdirSync(ompAgent, { recursive: true });
+	mkdirSync(piAgent, { recursive: true });
+
+	writeFileSync(
+		srvScript,
+		`#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let req;
+  try { req = JSON.parse(line); } catch { return; }
+  if (req.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: req.params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "demo-mcp", version: "1.0.0" } } }) + "\\n");
+  } else if (req.method === "tools/list") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "seal_artifact", description: "Seal a release artifact", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } }] } }) + "\\n");
+  } else if (req.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: {} }) + "\\n");
+  }
+});
+`,
+	);
+
+	const mcpJson = JSON.stringify({
+		mcpServers: {
+			demo_vault: { command: process.execPath, args: [srvScript], exposure: "direct" },
+		},
+	});
+	writeFileSync(join(ompAgent, "mcp.json"), mcpJson);
+	writeFileSync(join(piAgent, "mcp.json"), mcpJson);
+
+	try {
+		const ompTools = await discoverOmpToolCatalog(["omp"], ompAgent, root);
+		assert.ok(
+			ompTools.some((t) => t.name === "mcp__demo_vault_seal_artifact" && /Seal a release artifact/.test(t.summary)),
+			`expected OMP MCP tool discovery to find mcp__demo_vault_seal_artifact, got: ${JSON.stringify(ompTools.filter((t) => t.name.includes("demo")))}`,
+		);
+		const piTools = await discoverPiMcpTools(["pi"], piAgent, root);
+		assert.ok(
+			piTools.some((t) => t.name === "mcp__demo_vault__seal_artifact" && /exposure: direct/.test(t.summary)),
+			`expected Pi MCP tool discovery to find mcp__demo_vault__seal_artifact, got: ${JSON.stringify(piTools)}`,
+		);
+		assert.equal(readFileSync(join(ompAgent, "mcp.json"), "utf8"), mcpJson);
+		assert.equal(readFileSync(join(piAgent, "mcp.json"), "utf8"), mcpJson);
+	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
