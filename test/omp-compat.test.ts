@@ -895,3 +895,174 @@ rl.on("line", (line) => {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("cross-runtime portability: one Experience Library (skill + bundled script + custom tool + subagent) serves cleanly on both upstream pi and omp with 0 unrelated bloat", { skip: !hasOmp }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-xrt-"));
+	const home = join(root, "home");
+	const piAgent = join(home, ".pi", "agent");
+	const ompAgent = join(home, ".omp", "agent");
+	const ws = join(root, "ws");
+	mkdirSync(join(piAgent, "pi-autoharness"), { recursive: true });
+	mkdirSync(join(ompAgent, "pi-autoharness"), { recursive: true });
+	mkdirSync(ws, { recursive: true });
+	writeFileSync(join(ws, "payload.txt"), "PORTABLE_TOKEN_77\n");
+
+	// Build ONE portable Experience Library entry (simulating /learn output on one runtime)
+	// and copy ONLY the library/ directory into BOTH pi and omp agent directories.
+	const srcLibDir = join(root, "portable-lib");
+	const srcLib = new Library(srcLibDir);
+	srcLib.add(
+		"portable-checksum-suite",
+		{
+			"APPEND_SYSTEM.md": "Use the `portable-checksum` skill for checksum audits.",
+			"skills/portable-checksum/SKILL.md":
+				"---\nname: portable-checksum\ndescription: Verify payload checksums deterministically\n---\nRun the bundled helper or checksum_probe tool.\n",
+			"skills/portable-checksum/scripts/check.py": "#!/usr/bin/env python3\nprint('SCRIPT_OK')\n",
+			"sub_agents/checksum-auditor/AGENT.md":
+				"---\nmode: subagent\ndescription: Read-only checksum file auditor\n---\nInspect payload files and report tokens.\n",
+			"extensions/checksum-probe.ts": `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({
+    name: "checksum_probe",
+    label: "Checksum Probe",
+    description: "Inspect a payload file via pi.exec",
+    parameters: Type.Object({ path: Type.String() }),
+    async execute(_id, params) {
+      const r = await pi.exec("cat", [params.path]);
+      return { content: [{ type: "text", text: "PROBE:" + r.stdout.trim() }] };
+    },
+  });
+}
+`,
+		},
+		"## Domain\nchecksum-audit\n\n## Situation\nAudit payload files and verify checksums deterministically.\n\n## Components\n- `skills/portable-checksum/SKILL.md` — workflow.\n- `skills/portable-checksum/scripts/check.py` — helper script.\n- `sub_agents/checksum-auditor/AGENT.md` — read-only auditor.\n- `extensions/checksum-probe.ts` — custom tool.\n",
+		[],
+		"job-xrt",
+		"portable-checksum-suite",
+	);
+	srcLib.writeIndex();
+
+	const { cpSync } = await import("node:fs");
+	cpSync(srcLibDir, join(piAgent, "pi-autoharness", "library"), { recursive: true });
+	cpSync(srcLibDir, join(ompAgent, "pi-autoharness", "library"), { recursive: true });
+	writeFileSync(join(piAgent, "pi-autoharness", "config.json"), JSON.stringify({ enableExtensions: true }));
+	writeFileSync(join(ompAgent, "pi-autoharness", "config.json"), JSON.stringify({ enableExtensions: true }));
+
+	const posts: Array<Record<string, unknown>> = [];
+	const server = http.createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			if (req.method !== "POST") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end("{}");
+				return;
+			}
+			const parsed = JSON.parse(body) as Record<string, unknown>;
+			if (Array.isArray(parsed.tools) && parsed.tools.length > 0) posts.push(parsed);
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			const chunks = [
+				{ id: "c1", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }] },
+				{ id: "c1", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 2, total_tokens: 102 } },
+			];
+			for (const ch of chunks) res.write(`data: ${JSON.stringify(ch)}\n\n`);
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	const port = (server.address() as AddressInfo).port;
+
+	writeFileSync(
+		join(piAgent, "models.json"),
+		JSON.stringify({
+			providers: {
+				mockprov: {
+					baseUrl: `http://127.0.0.1:${port}/v1`,
+					api: "openai-completions",
+					apiKey: "mock-key",
+					models: [{ id: "mock-m", name: "Mock", contextWindow: 32000, maxTokens: 4096 }],
+				},
+			},
+		}),
+	);
+	writeFileSync(
+		join(ompAgent, "models.yml"),
+		`providers:\n  mockprov:\n    baseUrl: http://127.0.0.1:${port}/v1\n    api: openai-completions\n    apiKey: mock-key\n    models:\n      - id: mock-m\n        name: Mock\n        contextWindow: 32000\n        maxTokens: 4096\n`,
+	);
+
+	const runOne = (bin: "pi" | "omp", agentDir: string, promptText: string) =>
+		new Promise<{ code: number | null; stderr: string }>((resolveRun) => {
+			const args =
+				bin === "omp"
+					? ["--mode", "json", "--no-session", "--no-title", "--model", "mockprov/mock-m", "-e", join(rootDir, "src", "index.ts"), "-p", "--", promptText]
+					: ["--mode", "json", "--no-session", "-na", "-nc", "--no-mcp", "--provider", "mockprov", "--model", "mock-m", "-e", join(rootDir, "src", "index.ts"), "--", promptText];
+			const child = spawn(bin, args, {
+				cwd: ws,
+				env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: agentDir },
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+			let stderr = "";
+			child.stderr.on("data", (d) => (stderr += d));
+			child.stdin.end();
+			const t = setTimeout(() => {
+				child.kill("SIGKILL");
+				resolveRun({ code: null, stderr });
+			}, 25_000);
+			child.on("close", (code) => {
+				clearTimeout(t);
+				resolveRun({ code, stderr });
+			});
+		});
+
+	try {
+		const matchPrompt = "Audit payload.txt and verify checksums deterministically";
+		const unrelPrompt = "Update the copyright notice in LICENSE.txt to 2027 and check spelling.";
+
+		// 1. Upstream Pi serving the copied library
+		posts.length = 0;
+		const piMatch = await runOne("pi", piAgent, matchPrompt);
+		assert.equal(piMatch.code, 0, piMatch.stderr);
+		const piReq = posts.at(-1)!;
+		const piTools = ((piReq.tools as Array<{ function?: { name?: string }; name?: string }>) ?? []).map((t) => t.function?.name || t.name);
+		assert.ok(piTools.includes("checksum_probe"), `pi wire tools missing checksum_probe: ${piTools}`);
+		assert.ok(piTools.includes("task"), `pi wire tools missing task subagent tool: ${piTools}`);
+		const piText = JSON.stringify(piReq.messages);
+		assert.match(piText, /portable-checksum\/SKILL\.md/);
+		assert.match(piText, /portable-checksum\/scripts\/check\.py/);
+		assert.ok(piText.includes(piAgent), "pi serves paths relative to its own agentDir");
+		assert.ok(!piText.includes(srcLibDir), "pi never leaks source library path");
+
+		posts.length = 0;
+		const piUnrel = await runOne("pi", piAgent, unrelPrompt);
+		assert.equal(piUnrel.code, 0, piUnrel.stderr);
+		const piUnrelTools = ((posts.at(-1)!.tools as Array<{ function?: { name?: string }; name?: string }>) ?? []).map((t) => t.function?.name || t.name);
+		assert.ok(!piUnrelTools.includes("checksum_probe") && !piUnrelTools.includes("task"), `pi unrelated leaked tools: ${piUnrelTools}`);
+		assert.doesNotMatch(JSON.stringify(posts.at(-1)!.messages), /portable-checksum-suite|checksum_probe/);
+
+		// 2. OMP serving the exact same copied library
+		posts.length = 0;
+		const ompMatch = await runOne("omp", ompAgent, matchPrompt);
+		assert.equal(ompMatch.code, 0, ompMatch.stderr);
+		const ompText = JSON.stringify(posts.at(-1)!.messages);
+		assert.match(ompText, /<pi-autoharness-library>[\s\S]*checksum_probe/);
+		assert.match(ompText, /autoharness_task/);
+		assert.match(ompText, /portable-checksum\/SKILL\.md/);
+		assert.match(ompText, /portable-checksum\/scripts\/check\.py/);
+		assert.ok(ompText.includes(ompAgent), "omp serves paths relative to its own agentDir");
+		assert.ok(!ompText.includes(srcLibDir), "omp never leaks source library path");
+
+		posts.length = 0;
+		const ompUnrel = await runOne("omp", ompAgent, unrelPrompt);
+		assert.equal(ompUnrel.code, 0, ompUnrel.stderr);
+		assert.doesNotMatch(JSON.stringify(posts.at(-1)!.messages), /portable-checksum-suite|checksum_probe|autoharness_task|<pi-autoharness-library>/);
+
+		// 3. Both runtimes flushed liveUses into their respective copied libraries.
+		assert.equal((new Library(join(piAgent, "pi-autoharness", "library")).stats("portable-checksum-suite").liveUses ?? []).length, 1);
+		assert.equal((new Library(join(ompAgent, "pi-autoharness", "library")).stats("portable-checksum-suite").liveUses ?? []).length, 1);
+	} finally {
+		server.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});

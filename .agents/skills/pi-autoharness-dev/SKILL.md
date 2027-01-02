@@ -62,8 +62,8 @@ Do **not** repeat saturated local scenarios unless debugging a regression (they 
   - Real stdio MCP server coexistence on `omp` + `pi`: `parseOmpRenderSystem` captures `## MCP Tool Commands` with `(MCP tool "...")` annotations, `discoverPiMcpTools` queries `pi mcp list --json` when `mcp.json` is configured, sandboxed `/learn` probes execute real local stdio MCP tools on both runtimes with zero user `mcp.json` mutation (`configHash` unchanged).
   - `omp` native code tools (`ast_edit`, `lsp`, `debug`) on multi-file repos: `/learn` discovered `ast_edit` via `installed/README.md`, adopted `TOOL_GUIDANCE.md` (`ast_edit --help`, `resolve "<reason>"`) with zero shell hacks, and cut unseen multi-file codemod calls 18 -> 7 (errors 3 -> 0, `usedAstEdit` false -> true) with `0` bloat on unrelated prompts.
   - Large library scale & lifecycle (25 entries): fixed high-IDF single-word & short-prompt anchor-gate bypass (`25/25` top-1 recall, `0/25` secondary bleed, `0/10` false positives at ~11 ms/query), verified `omp` session JSONL `pi-autoharness-injected` attribution via `readSession()`, retirement, failed-reuse suppression, overlap consolidation, and live adaptive `fast_exit` (`k=0`, `$0.0042`).
+  - Cross-runtime portability (`/learn` on `pi` -> live serve on `omp`, and `/learn` on `omp` -> live serve on `pi`): verified bidirectional live transfer + shared-library wire test across skills, bundled scripts, custom tools, subagents (`task` on `pi`, `autoharness_task` on `omp`), `liveUses` telemetry, and `0` bloat on unrelated prompts.
 - **Open frontiers (prioritize next):**
-  - [ ] **Cross-runtime portability:** `/learn` on `pi` -> live serve on `omp`, and `/learn` on `omp` -> live serve on `pi`.
   - [ ] **External Harbor `terminal-bench@2.0` A/B on `omp`:** paired Base vs. Post-`/learn` across non-repeating real tasks, published to `docs/BENCHMARKS.md`.
 
 ## 3. Formal Offline Autoresearch Studies
