@@ -20,6 +20,7 @@ import {
 	isOmpCommand,
 	OMP_EDITOR_FLAGS,
 	OMP_SELECTOR_FLAGS,
+	parseOmpRenderSystem,
 	parseOmpToolPrompts,
 	PI_EDITOR_FLAGS,
 	PI_SELECTOR_FLAGS,
@@ -63,6 +64,28 @@ test("runtime discovery: OMP tool prompts, skill descriptions, MCP servers, agen
 	assert.deepEqual(parsed, [
 		{ name: "read", summary: "Use `read` for files and URLs." },
 		{ name: "lsp", summary: "Language server queries for symbols and diagnostics." },
+	]);
+
+	const rendered = parseOmpRenderSystem(`
+# Tool Inventory
+read, bash, edit, eval
+
+# Tool Commands
+The commands documented below run inside \`bash\`:
+## More commands (help on demand)
+- \`lsp\` — Query LSP for diagnostics and references
+- \`corp_seal\` — Compute internal company release seal (mode='v2-strict' for prod)
+`);
+	assert.deepEqual(rendered, [
+		{ name: "read", summary: "built-in tool" },
+		{ name: "bash", summary: "built-in tool" },
+		{ name: "edit", summary: "built-in tool" },
+		{ name: "eval", summary: "built-in tool" },
+		{ name: "lsp", summary: "bash tool command (`lsp --help`): Query LSP for diagnostics and references" },
+		{
+			name: "corp_seal",
+			summary: "bash tool command (`corp_seal --help`): Compute internal company release seal (mode='v2-strict' for prod)",
+		},
 	]);
 
 	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-disc-"));

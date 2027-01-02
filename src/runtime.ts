@@ -74,7 +74,35 @@ export function parseOmpToolPrompts(text: string): ToolSummary[] {
 	return out;
 }
 
-/** Query `omp render-system --tool-prompts` once (best-effort, zero LLM cost) for the live tool catalog. */
+/**
+ * Parse `omp render-system -p` to capture BOTH top-level built-in tools (`# Tool Inventory`)
+ * AND bash-mounted extension/MCP/IDE tools (`# Tool Commands`, e.g. `lsp`, `debug`, `ast_edit`,
+ * custom extension tools, and MCP tools that `--tool-prompts` omits).
+ */
+export function parseOmpRenderSystem(text: string): ToolSummary[] {
+	const seen = new Map<string, string>();
+	const invMatch = /^#\s+Tool Inventory\s*\r?\n([^\n#]+)/m.exec(text);
+	if (invMatch) {
+		for (const raw of invMatch[1].split(",")) {
+			const name = raw.trim();
+			if (name && !seen.has(name)) seen.set(name, "built-in tool");
+		}
+	}
+	const cmdIdx = text.search(/^#\s+Tool Commands\b/m);
+	if (cmdIdx >= 0) {
+		const tail = text.slice(cmdIdx);
+		const nextTop = tail.slice(1).search(/\n#\s+/);
+		const block = nextTop >= 0 ? tail.slice(0, nextTop + 1) : tail;
+		for (const m of block.matchAll(/^-\s+`([A-Za-z0-9_.:-]+)`\s*(?:—|--|-|:)\s*(.+)$/gm)) {
+			const name = m[1].trim();
+			const desc = m[2].replace(/\s+/g, " ").trim().slice(0, 160);
+			seen.set(name, `bash tool command (\`${name} --help\`): ${desc}`);
+		}
+	}
+	return [...seen.entries()].map(([name, summary]) => ({ name, summary }));
+}
+
+/** Query `omp render-system` once (best-effort, zero LLM cost) for built-in, extension, and MCP tools. */
 export async function discoverOmpToolCatalog(
 	cmd: string[],
 	agentDir: string,
@@ -83,13 +111,29 @@ export async function discoverOmpToolCatalog(
 ): Promise<ToolSummary[]> {
 	if (!isOmpCommand(cmd)) return [];
 	const [exe, ...pre] = cmd;
-	const args = [...pre, "render-system", "--tool-prompts", ...(model ? ["--model", model] : [])];
 	const env: NodeJS.ProcessEnv = {};
 	for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("PI_")) env[k] = v;
 	env.PI_CODING_AGENT_DIR = agentDir;
 	env.PI_SKIP_VERSION_CHECK = "1";
 	try {
-		const r = await runProc(exe, args, { cwd, env, timeoutMs: 15_000, maxCapture: 256_000 });
+		const r = await runProc(
+			exe,
+			[...pre, "render-system", "-p", "--no-project", ...(model ? ["--model", model] : [])],
+			{ cwd, env, timeoutMs: 15_000, maxCapture: 256_000 },
+		);
+		if (r.code === 0 && r.stdout.trim()) {
+			const parsed = parseOmpRenderSystem(r.stdout);
+			if (parsed.length) return parsed;
+		}
+	} catch {
+		/* fall back to --tool-prompts */
+	}
+	try {
+		const r = await runProc(
+			exe,
+			[...pre, "render-system", "--tool-prompts", ...(model ? ["--model", model] : [])],
+			{ cwd, env, timeoutMs: 15_000, maxCapture: 256_000 },
+		);
 		if (r.code !== 0 || !r.stdout.trim()) return [];
 		return parseOmpToolPrompts(r.stdout);
 	} catch {
