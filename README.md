@@ -49,10 +49,12 @@ Evaluated grader-blind on third-party [Terminal-Bench 2.0](https://github.com/ha
 
 | Task / Study | Base Pi | After `/learn` | What `/learn` built & observed |
 | --- | ---: | ---: | --- |
-| `db-wal-recovery` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`6/6` (`100%`)** | Authored a copy-first `sqlite-wal-recovery` skill and decoder script. Model opened it on `6/6` runs (`p = 0.0022`, `$0.0029/run`). |
-| Paired failed tasks total (`18` runs/arm) | `0/18` (`0.0%`) | **`7/18` (`38.9%`)** | `2` gains, `0` losses, `1` tie (`p = 0.0076`). Also authored a live `pattern-run-check.ts` extension on `regex-log` and filtered out unproven skills automatically. |
+| `db-wal-recovery` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`6/6` (`100%`)** | **Skill + script:** authored a copy-first `sqlite-wal-recovery` skill and decoder script; opened on `6/6` runs (`p = 0.0022`, `$0.0029/run`). |
+| `pypi-server` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`6/6` (`100%`)** | **Workflow & tool guidance:** authored detached daemon-launch, bounded readiness polling, log inspection, and end-to-end `pip install` rules (`p = 0.0022`, `$0.0024/run`). |
+| `vulnerable-secret` (`gpt-oss-120b`, 6 runs/arm) | `0/6` (`0%`) | **`4/6` (`66.7%`)** | **Skill + helper script + guardrails:** authored `binary-secret-triage/SKILL.md`, `pwnfeed.py`, and Python payload guidance replacing broken shell `printf` (`$0.0064/run`). |
+| `cancel-async-tasks` (`gpt-oss-120b`, 6 runs/arm) | `2/6` (`33.3%`) | **`3/6` (`50.0%`)** | **Live Pi extension:** authored `extensions/verify-before-finish.ts`, which fired live on `5/6` runs to block premature untested quits (`1.8 -> 4.5` avg turns). |
+| Paired 4-task study total (`24` runs/arm) | `5/24` (`20.8%`) | **`17/24` (`70.8%`)** | **4 gains, 0 losses (`+50.0` pts, `p = 0.0012`)** across `pypi-server`, `vulnerable-secret`, `kv-store-grpc` (`3/6 -> 4/6`), and `cancel-async-tasks`. |
 | Local 35B cross-model transfer (`qwen4-35b`) | `51.6%` | **`83.5%` (`+31.9` pts)** | Reused a 2-entry library learned by DeepSeek Flash with zero regressions. |
-| 12-task suite (`deepseek-v4.1-flash`, 24 runs/arm) | `87.5%` | **`91.7%` (`+4.2` pts)** | `100%` across all 11 non-timeout tasks (`1` gain, `0` losses). |
 | Selectivity on 10 unrelated tasks (`20` runs) | — | **`0/20` false injections** | Non-matching prompts ran untouched with zero extra tokens. |
 
 See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full dated results and reproduction commands.

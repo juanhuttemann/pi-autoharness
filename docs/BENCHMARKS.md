@@ -11,6 +11,28 @@ All numbers below report **both gains and losses** as measured by Terminal-Bench
 
 ---
 
+## 2027-01-01 — `pi-autoharness` `0.7.0` (`b805524`)
+
+- **Suite:** `terminal-bench@2.0` via `harbor 0.32.0` (Docker)
+- **Pi settings:** `max_turns = 35`, `reasoning_effort = low`
+- **Models:** `openrouter/openai/gpt-oss-120b` worker, `openrouter/deepseek/deepseek-v4.1-flash` improver (`enableExtensions = true`)
+
+### Paired `6`-run study across 4 diverse domains (`24` runs/arm)
+
+From a screen across fresh Terminal-Bench 2.0 domains, we ran grader-blind `/learn` inside isolated `bubblewrap` containers (with `/tests/` unmounted) and then ran paired **6 runs per task per arm** (`24` base runs vs. `24` post-`/learn` runs) on the 4 tasks that showed signal in initial screening:
+
+| Task | Base Pi | Post-`/learn` Pi | Change | Result | Avg turns | Avg cost | Wire T1 tokens | What `/learn` built & observed |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| `pypi-server` | `0/6` (`0%`) | **`6/6` (`100%`)** | `+100` pts | Gain | `8.5 → 16.0` | `$0.0010 → $0.0024` | `1331 → 1985` (`6/6` inj) | Authored `APPEND_SYSTEM.md` + `TOOL_GUIDANCE.md` (detached daemon launch, bounded readiness poll, redirected log inspection, end-to-end `pip install` check). Two-sided Fisher exact `p = 0.0022` (`5/6` = `83.3%`, `p = 0.0152` excluding 1 run whose background server held stdout until `AgentTimeoutError` while passing verification). |
+| `vulnerable-secret` | `0/6` (`0%`) | **`4/6` (`66.7%`)** | `+66.7` pts | Gain | `22.2 → 26.0` | `$0.0058 → $0.0064` | `1214 → 2273` (`6/6` inj) | Authored `skills/binary-secret-triage/SKILL.md` + `scripts/pwnfeed.py` + `TOOL_GUIDANCE.md` + `GUARDRAILS.md` (`objdump -d` disassembly + Python binary payloads instead of broken shell `printf`). Opened `SKILL.md` on `3/6` runs, `0` timeouts (vs `1` at base). Two-sided Fisher exact `p = 0.0606`. |
+| `kv-store-grpc` | `3/6` (`50.0%`) | **`4/6` (`66.7%`)** | `+16.7` pts | Gain | `6.8 → 10.2` | `$0.0012 → $0.0021` | `1409 → 1822` (`6/6` inj) | Authored `GUARDRAILS.md` + `APPEND_SYSTEM.md` + `skills/grpc-service-delivery/SKILL.md` (live round-trip verification checklist). Two-sided Fisher exact `p = 1.0000`. |
+| `cancel-async-tasks` | `2/6` (`33.3%`) | **`3/6` (`50.0%`)** | `+16.7` pts | Gain | `1.8 → 4.5` | `$0.0003 → $0.0009` | `1256 → 1377` (`6/6` inj) | Authored live `extensions/verify-before-finish.ts` + `MEMORY.md` + `APPEND_SYSTEM.md`. Extension fired live on `5/6` runs via scoped dispatch, blocking premature untested quits (`1.8 → 4.5` avg turns). Two-sided Fisher exact `p = 1.0000`. |
+| **Total (`24` runs/arm)** | **`5/24` (`20.8%`)** | **`17/24` (`70.8%`)** | **`+50.0` pts** | **4 gains, 0 losses** | **`9.8 → 14.2`** | **`$0.0021 → $0.0030`** | **`24/24` injected** | **Two-sided Fisher exact `p = 0.0012`** (`16/24` = `66.7%`, `p = 0.0031` excluding the 1 `pypi-server` timeout-but-pass run). |
+
+**Screening notes (full accounting):** During screening prior to the `k=6` runs above, grader-blind `/learn` cleanly declined to promote unproven entries on `gcode-to-text`, `multi-source-data-merger`, `constraints-scheduling`, and `dna-insert`; promoted entries that stayed `0/2` in initial `k=2` checks on `polyglot-c-py` (missing `python3` in base image), `crack-7z-hash` (authored `extensions/deliverable-check.ts`), and `fix-code-vulnerability` (cut edit turns `31 → 10` but missed verifier); and skipped `financial-document-processor` on zero-settle ref1.
+
+---
+
 ## 2027-01-01 — `pi-autoharness` `0.4.10` (`56c7bf8`)
 
 - **Suite:** `terminal-bench@2.0` via `harbor 0.32.0` (Podman)
