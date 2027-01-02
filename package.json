@@ -1,6 +1,6 @@
 {
   "name": "pi-autoharness",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "/learn for Pi: automatic recursive harness engineering (Harness²) — builds verified skills, scripts, and guardrails with zero bloat.",
   "type": "module",
   "keywords": [

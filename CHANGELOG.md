@@ -4,6 +4,26 @@ All notable user-facing changes to `pi-autoharness` are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Benchmark notes and round-by-round experiment logs live in [review/REVIEW.md](review/REVIEW.md) and [review/PROGRESS.md](review/PROGRESS.md).
 
+## [0.8.0] - 2027-01-02
+
+### Added
+- **Oh My Pi (`omp`) native compatibility (`src/tui.ts`, `src/runtime.ts`, `src/pi.ts`, `src/agentdir.ts`, `src/index.ts`, `src/retrieve.ts`, `src/extcheck.ts`, `src/canary.ts`, `src/subagent-runner.ts`):**
+  - Replaced `@earendil-works/pi-tui` runtime imports with zero-dependency terminal helpers (`src/tui.ts`) so `src/index.ts` loads cleanly in both upstream Pi and `omp`.
+  - Added `omp` CLI/RPC flags, `session_settled`/`agent_end` lifecycle support, `models.yml` limiter routing, isolated `agent.db` mounting, `skill://` read tracking, `autoharness_task` subagent tool fallback (never clobbering `omp`'s built-in `task`), and `omp` offline extension canary support.
+  - Added cache-friendly `before_agent_start` `{ message }` injection on `omp` plus an `omp` probe bridge (`zz-autoharness-omp-probe.ts` with native `skill://<name>` URIs) for train/serve parity.
+- **Installed-environment & tool awareness (`src/runtime.ts`, `src/engine.ts`, `prompts/editor_common.md`):**
+  - Surfaces active built-in tools and `omp` `# Tool Commands` (`lsp`, `debug`, `ast_edit`, custom user extension tools, and MCP tools via `omp render-system -p`), local extensions, configured MCP servers, prompt templates, rules, subagents, and existing skill descriptions in `context/installed/README.md` so `/learn` leverages installed capabilities instead of duplicating them.
+- **Scoped library custom-tool dispatch & stream repetition guards (`src/libext.ts`, `src/events.ts`, `src/pi.ts`):**
+  - Scoped library extensions can now register and activate custom tools per matching prompt (never overwriting built-in or user tools) and deactivate them on unrelated prompts.
+  - Added live single-turn thinking/text repetition loop detection (`detectStreamRepetition`) and `RAW_TOOL_LEAK` recovery for open-weight models.
+
+### Fixed
+- **Cross-domain retrieval precision & unsupported-skill cleanup (`src/retrieve.ts`):**
+  - Prevents weak off-domain bystanders from bleeding into a prompt clearly owned by an experience-only `#1` match or missing domain/component anchors.
+  - Classifies `unsupported`/`never exercised` components accurately in `parseExperienceForLive()`, strips dangling trigger lines pointing to dropped unsupported skills, and surfaces bundled `skills/<name>/scripts/*` paths for supported skills.
+- **Deterministic script guidance (`prompts/propose_dom.md`):** Encourages bundling small stdlib helper scripts for byte-level recovery/decoding rather than prose-only hex/transform steps.
+- **Docs & benchmarks (`README.md`, `docs/BENCHMARKS.md`, `AGENTS.md`, `CONTRIBUTING.md`):** Added 4-task paired Terminal-Bench 2.0 study results, HD demo video, and unified root `AGENTS.md` development/release rules.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added
