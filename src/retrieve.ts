@@ -373,7 +373,11 @@ export function retrieveForPrompt(
 		const effScore = Math.max(r.score, pMatch.score);
 		// Strict precision gate: require real length-normalized lexical overlap and cosine
 		// similarity, never track-record boost or long-prompt word accumulation alone.
-		const singleRareMatch = effMatched === 1 && effLexical >= minLexical * 1.35;
+		const h = lib.harness(r.entry);
+		const st = lib.stats(r.entry);
+		const anchors = entryAnchorTokens(st.domain, h);
+		const anchorHit = queryMatchesAnyAnchor(queryLower, anchors);
+		const singleRareMatch = effMatched === 1 && effLexical >= minLexical * 1.35 && anchorHit;
 		if (effLexical < minLexical || effSimilarity < minSimilarity || (effMatched < minMatched && !singleRareMatch)) continue;
 		if (effScore <= 0) continue;
 
@@ -383,10 +387,11 @@ export function retrieveForPrompt(
 
 		// Skip reflection-only entries with no supported injectable components, and entries whose
 		// probed reuse history (containment > 0) or dedicated components are net-negative.
-		const h = lib.harness(r.entry);
-		const st = lib.stats(r.entry);
-		const anchors = entryAnchorTokens(st.domain, h);
-		if (anchors.length > 0 && !queryMatchesAnyAnchor(queryLower, anchors) && effSimilarity < Math.max(minSimilarity * 1.5, 0.18)) {
+		// At scale (15-30+ entries), 1-2 generic words like "package"+"json" or "daemon"+"sockets"
+		// can exceed 0.18 cosine on short prompts; require a domain anchor unless broad multi-token
+		// body overlap (>= 4 matched tokens AND >= 0.18 similarity) proves genuine relevance (e.g.
+		// CJK prompts matching an ASCII domain slug, or rich domain vocabulary like Go/FakeClock).
+		if (anchors.length > 0 && !anchorHit && !(effMatched >= 4 && effSimilarity >= Math.max(minSimilarity * 1.5, 0.18))) {
 			continue;
 		}
 		const exp = parseExperienceForLive(lib.experience(r.entry));

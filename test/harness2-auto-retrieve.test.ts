@@ -1121,3 +1121,89 @@ test("real pi wire request activates and executes matched library extension cust
 		rmrf(root);
 	}
 });
+
+test("large library scale (20 entries): anchor gating prevents short-prompt generic false positives, cross-domain bleed, and honors retire/suppression/consolidation", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-scale-"));
+	const emptyWs = join(root, "ws");
+	mkdirSync(emptyWs, { recursive: true });
+	try {
+		const lib = new Library(join(root, "library"));
+		const specs: Array<[string, string, string, string, string]> = [
+			["sqlite-wal-xor", "sqlite-wal-recovery", "sqlite-wal-sidecar", "Recover missing rows from a corrupted SQLite database and WAL sidecar.", "A billing service crashed leaving invoices.db and invoices.db-wal with corrupted SQLite WAL frames."],
+			["binary-crc-framing", "binary-protocol-framing", "binary-crc-frames", "Parse corrupted binary packet streams with 4-byte ASCII magic header and IEEE CRC32.", "Extract valid telemetry frames from corrupted sensor_dump.bin using magic header and IEEE CRC32."],
+			["ledger-hash-chain", "ledger-hash-chain", "ledger-chain-audit", "Audit hash-chained double-entry JSONL ledger segments verifying canonical SHA-256 digests.", "Validate the double-entry accounting ledger JSONL segments and SHA-256 hash chain."],
+			["http-daemon-concurrency", "http-concurrency", "http-lock-audit", "Fix race conditions, deadlocks, and unclosed sockets in a multi-threaded Python HTTP daemon.", "The Python HTTP daemon deadlocks under concurrent requests and leaks sockets across worker threads."],
+			["k8s-liveness-probes", "kubernetes-probes", "k8s-probe-tuning", "Diagnose CrashLoopBackOff in Kubernetes Deployments from aggressive livenessProbe timeouts.", "Kubernetes pods are stuck in CrashLoopBackOff because the Deployment livenessProbe kills them."],
+			["postgres-lock-deadlock", "postgresql-locks", "pg-lock-diagnostics", "Resolve PostgreSQL deadlock and advisory lock contention in concurrent migrations.", "PostgreSQL migration hangs on AccessExclusiveLock while concurrent SELECT FOR UPDATE queries deadlock."],
+			["docker-alpine-musl", "docker-alpine-builds", "alpine-musl-wheels", "Fix Docker multi-stage Alpine Linux builds failing on musl libc native wheels.", "The multi-stage Dockerfile on Alpine fails building Python C extensions due to musl libc."],
+			["rust-cargo-workspace", "rust-cargo-workspace", "cargo-feature-unify", "Fix Rust Cargo workspace feature unification conflicts across member crates.", "Rust Cargo workspace fails to compile due to feature unification conflicts across member crates."],
+			["go-goroutine-race", "golang-race-detector", "go-race-fix", "Eliminate data races and goroutine leaks detected by go test -race.", "Running go test -race reports concurrent map writes and leaked goroutines."],
+			["python-asyncio-loop", "python-asyncio", "asyncio-blocking-io", "Fix Python asyncio event loop starvation caused by synchronous blocking I/O.", "The Python asyncio service freezes under load because blocking I/O starves the event loop."],
+			["graphql-dataloader-n1", "graphql-dataloader", "graphql-n1-batch", "Eliminate GraphQL resolver N+1 SQL queries using per-request DataLoader batching.", "GraphQL resolvers issue duplicate N+1 queries; add per-request DataLoader batching."],
+			["terraform-state-drift", "terraform-state", "tf-state-reconcile", "Reconcile Terraform state drift and moved resource addresses safely.", "Terraform plan wants to destroy renamed resources due to state drift; reconcile with moved blocks."],
+			["nginx-websocket-proxy", "nginx-websocket", "nginx-ws-upgrade", "Fix Nginx reverse proxy dropping WebSocket streams due to missing Upgrade headers.", "WebSocket clients disconnect behind Nginx reverse proxy because Upgrade headers are missing."],
+			["tls-x509-san-chain", "tls-x509-certificates", "tls-san-verify", "Fix TLS handshake failures from missing X.509 SAN entries and incomplete CA chains.", "TLS clients reject the server certificate due to missing X.509 SAN entries."],
+			["protobuf-wire-compat", "protobuf-compatibility", "proto-wire-evolution", "Maintain Protobuf wire compatibility when reserving deleted field tag numbers.", "A Protobuf schema refactor broke wire compatibility because removed tag numbers were reused."],
+			["redis-lua-ratelimit", "redis-lua-scripting", "redis-atomic-lua", "Fix Redis token-bucket rate limiter races with atomic Lua EVALSHA scripts.", "Concurrent requests bypass the Redis rate limiter; replace GET/SET with atomic Redis Lua."],
+			["kafka-consumer-rebalance", "kafka-rebalance", "kafka-offset-commit", "Prevent Kafka consumer rebalance storms from slow poll loops exceeding max.poll.interval.ms.", "Kafka consumer group enters rebalance storms because processing exceeds max.poll.interval.ms."],
+			["esm-dual-package", "nodejs-esm-cjs", "node-exports-map", "Fix Node.js ERR_PACKAGE_PATH_NOT_EXPORTED and dual ESM/CJS exports in package.json.", "Publishing a TypeScript library fails in Node.js with ERR_PACKAGE_PATH_NOT_EXPORTED and broken ESM/CJS exports."],
+			["prometheus-histograms", "prometheus-metrics", "promql-histogram-rate", "Fix inaccurate PromQL p99 latency alerts using sum by (le) (rate(...)) histogram_quantile.", "Prometheus p99 dashboards show wrong quantiles because PromQL misuses histogram_quantile buckets."],
+			["systemd-socket-activation", "systemd-services", "systemd-sd-notify", "Fix Linux systemd daemon startup timeouts and socket activation via LISTEN_FDS and sd_notify.", "The Linux systemd service times out during start because Type=notify never receives sd_notify READY=1."],
+		];
+		for (let i = 0; i < specs.length; i++) {
+			const [id, domain, skill, situation] = specs[i];
+			lib.add(
+				id,
+				{
+					"APPEND_SYSTEM.md": `Use the \`${skill}\` skill when handling ${domain} tasks.`,
+					[`skills/${skill}/SKILL.md`]: `---\nname: ${skill}\ndescription: ${situation}\n---\nFollow verified checks.\n`,
+				},
+				`## Domain\n${domain}\n\n## Situation\n${situation}\n\n## Components\n- \`skills/${skill}/SKILL.md\` — primary workflow.\n`,
+				[],
+				`j-${i}`,
+				id,
+			);
+		}
+		lib.writeIndex();
+
+		// 1. 20/20 top-1 recall with zero cross-domain bystander bleed (e.g. systemd must not bleed onto http-daemon).
+		for (const [id, , , , prompt] of specs) {
+			const inj = retrieveForPrompt(lib, prompt, emptyWs);
+			assert.deepEqual(inj.entries, [id], `expected exact single match [${id}] for prompt: ${prompt}`);
+		}
+
+		// 2. Short unrelated prompts sharing generic words ("package"+"json", "pull request") must return 0 matches.
+		for (const unrel of [
+			"Format the JSON indentation in package.json to 2 spaces.",
+			"Write a short CONTRIBUTING.md explaining pull request etiquette.",
+			"Fix the typo in README.md and update LICENSE year to 2027.",
+		]) {
+			assert.deepEqual(retrieveForPrompt(lib, unrel, emptyWs).entries, [], `false positive on unrelated prompt: ${unrel}`);
+		}
+
+		// 3. Lifecycle: retirement, failed-reuse suppression, and overlap consolidation.
+		lib.retire("systemd-socket-activation", "retired in test");
+		assert.deepEqual(retrieveForPrompt(lib, specs[19][4], emptyWs).entries, []);
+
+		lib.recordUse("prometheus-histograms", { at: "2027-01-02T00:00:00Z", job: "j1", task: "t1", cited: false, containment: 0.6, kept: false });
+		lib.recordUse("prometheus-histograms", { at: "2027-01-02T00:01:00Z", job: "j2", task: "t2", cited: false, containment: 0.5, kept: false });
+		assert.deepEqual(retrieveForPrompt(lib, specs[18][4], emptyWs).entries, []);
+
+		lib.add(
+			"sqlite-wal-xor-dup",
+			{
+				"APPEND_SYSTEM.md": "Use the `sqlite-wal-sidecar` skill when handling sqlite-wal-recovery tasks.",
+				"skills/sqlite-wal-sidecar/SKILL.md": "---\nname: sqlite-wal-sidecar\ndescription: Recover missing rows from a corrupted SQLite database and WAL sidecar.\n---\nFollow verified checks.\n",
+			},
+			"## Domain\nsqlite-wal-recovery\n\n## Situation\nRecover missing rows from a corrupted SQLite database and WAL sidecar.\n",
+			[],
+			"j-dup",
+			"sqlite-wal-xor-dup",
+		);
+		const consolidated = lib.consolidateOverlaps({ job: "upkeep" });
+		assert.equal(consolidated.length, 1);
+		assert.equal(lib.entries().length, 19);
+	} finally {
+		rmrf(root);
+	}
+});
