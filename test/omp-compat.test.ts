@@ -256,7 +256,7 @@ test("ompMode applyOverlay mounts zz-autoharness-omp-probe.ts with skill & bundl
 		const code = readFileSync(bridge, "utf8");
 		assert.match(code, /before_agent_start/);
 		assert.match(code, /pi-autoharness-library/);
-		assert.match(code, /wal-fix\/SKILL\.md/);
+		assert.match(code, /skill:\/\/wal-fix/);
 		assert.match(code, /wal-fix\/scripts\/decode\.py/);
 	} finally {
 		rmSync(d, { recursive: true, force: true });

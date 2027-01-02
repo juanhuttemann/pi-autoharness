@@ -189,15 +189,14 @@ export function renderOmpProbeMessage(dir: string, overlay: Tree): string {
 	const skills = skillNames(overlay).sort();
 	if (skills.length) {
 		const skillLines = skills.map((name) => {
-			const mdPath = join(dir, "skills", name, "SKILL.md");
 			const bundled = Object.keys(overlay)
 				.filter((rel) => rel.startsWith(`skills/${name}/scripts/`))
 				.sort()
 				.map((rel) => `\`${join(dir, rel)}\``);
 			const scriptNote = bundled.length ? ` · bundled scripts: ${bundled.join(", ")}` : "";
-			return `- \`${name}\`: read \`${mdPath}\` FIRST with the \`read\` tool (exact path, NOT \`skill://\`)${scriptNote}`;
+			return `- \`${name}\`: read \`skill://${name}\` FIRST with the \`read\` tool${scriptNote}`;
 		});
-		parts.push(`Matched harness skills (MUST read via exact path before acting):\n${skillLines.join("\n")}`);
+		parts.push(`Matched harness skills (MUST read via \`skill://<name>\` before acting):\n${skillLines.join("\n")}`);
 	}
 	const always = renderAlwaysBlock(dir, overlay);
 	if (always) parts.push(always);

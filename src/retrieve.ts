@@ -644,8 +644,10 @@ export function formatPromptInjectionBlock(inj: PromptInjection): string {
 	if (!inj.entries.length) return "";
 	const parts: string[] = [];
 	if (inj.skills.length) {
-		const skillLines = inj.skills.map((s) => `- \`${s.name}\`: ${s.description} (read via exact path \`${s.filePath}\`, NOT \`skill://\`)`);
-		parts.push(`Matched library skills (open with \`read\` using the exact file path below, not \`skill://\`):\n${skillLines.join("\n")}`);
+		const skillLines = inj.skills.map(
+			(s) => `- \`${s.name}\`: ${s.description} (open with \`read\` using the full leading-slash absolute path \`${s.filePath}\` verbatim, NOT \`skill://\`)`,
+		);
+		parts.push(`Matched library skills (open with \`read\` using the exact leading-slash absolute path below, not \`skill://\`):\n${skillLines.join("\n")}`);
 	}
 	if (inj.sectionText) {
 		parts.push(inj.sectionText);
