@@ -1,4 +1,5 @@
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, getDocsPath, getExamplesPath } from "@earendil-works/pi-coding-agent";
+import * as piCodingAgent from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import { cpSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { configHash } from "./agentdir.ts";
@@ -13,7 +14,7 @@ import { Library } from "./library.ts";
 import { LibraryExtensionHost } from "./libext.ts";
 import { acquireJobLock, activeJobLock, clearStopSentinel, writeStopSentinel } from "./lock.ts";
 import { Limiter, looksLocal } from "./proxy.ts";
-import { applyPromptInjection, type PromptInjection, retrieveForPrompt } from "./retrieve.ts";
+import { applyPromptInjection, formatPromptInjectionBlock, type PromptInjection, retrieveForPrompt } from "./retrieve.ts";
 import { sandboxName, sandboxProblem } from "./sandbox.ts";
 import { captureStart, loadSnap, reconstructStart } from "./snapshot.ts";
 import { learnTask, loadFolderTasks, readSession, type Task } from "./tasks.ts";
@@ -42,7 +43,66 @@ export default function (pi: ExtensionAPI) {
 	} | null = null;
 	let lastLiveStats: LiveMessageSummary | null = null;
 	let frictionHintShown = false;
+	let sawStructuredPromptOpts = false;
+	let sawAgentSettled = false;
 	const libExtHost = new LibraryExtensionHost(pi);
+	const getAgentDir = () => piCodingAgent.getAgentDir();
+	const getPiReference = () => {
+		const mod = piCodingAgent as { getDocsPath?: () => string; getExamplesPath?: () => string };
+		if (typeof mod.getDocsPath === "function" && typeof mod.getExamplesPath === "function") {
+			return { docs: mod.getDocsPath(), examples: mod.getExamplesPath() };
+		}
+		return undefined;
+	};
+	const flushLiveTurn = (aborted: boolean, ctx: ExtensionContext) => {
+		const stats = lastLiveStats;
+		lastLiveStats = null;
+		if (pendingLiveTurn) {
+			const turn = pendingLiveTurn;
+			pendingLiveTurn = null;
+			try {
+				const lib = new Library(join(paths(getAgentDir()).state, "library"));
+				const at = new Date().toISOString();
+				for (const entry of turn.entries) {
+					const pathsForEntry = turn.skillPathsByEntry.get(entry) ?? [];
+					const skillRead = pathsForEntry.some((sp) => {
+					const m = /\/skills\/([^/]+)\/SKILL\.md$/.exec(sp);
+					const skillUri = m ? `skill://${m[1]}` : "";
+					return turn.readPaths.some((rp) => rp === sp || rp.endsWith(sp.slice(-40)) || (skillUri && rp.startsWith(skillUri)));
+				});
+					lib.recordLiveUse(entry, {
+						at,
+						sessionId: turn.sessionId,
+						toolCalls: turn.toolCalls,
+						toolErrors: turn.toolErrors,
+						...(Object.keys(turn.toolErrorsByTool).length ? { toolErrorsByTool: turn.toolErrorsByTool } : {}),
+						aborted,
+						skillRead,
+					});
+				}
+				lib.writeIndex();
+			} catch {
+				/* never disrupt the user's session */
+			}
+		}
+		if (!running && !frictionHintShown && !aborted && stats && ctx?.hasUI) {
+			try {
+				const cfg = loadConfig(paths(getAgentDir()));
+				if (cfg.frictionHints !== false) {
+					const hint = detectLiveFriction(stats);
+					if (hint) {
+						frictionHintShown = true;
+						ctx.ui.notify(
+							`Repeated tool friction detected (${hint}) — run "/learn" after this session to capture a reusable fix.`,
+							"info",
+						);
+					}
+				}
+			} catch {
+				/* never disrupt the user's session */
+			}
+		}
+	};
 	const prog: Progress = { task: "", taskNo: 0, tasks: 0, steps: [], stage: "", detail: "", started: 0, stageStarted: 0, state: "running" };
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -82,7 +142,14 @@ export default function (pi: ExtensionAPI) {
 		if (snapping) await Promise.race([snapping, new Promise((r) => setTimeout(r, 6_000))]);
 		snapping = undefined;
 
-		if (event.messageType !== "user") return;
+		if (event.messageType !== undefined && event.messageType !== "user") return;
+		const evAny = event as unknown as {
+			prompt: string;
+			systemPromptOptions?: NormalizedBuildSystemPromptOptions;
+			systemPrompt?: string | string[];
+		};
+		const hasPromptOpts = Boolean(evAny.systemPromptOptions);
+		if (hasPromptOpts) sawStructuredPromptOpts = true;
 		const p = paths(getAgentDir());
 		const cfg = loadConfig(p);
 		if (cfg.autoRetrieve === false) {
@@ -96,7 +163,8 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const lib = new Library(join(p.state, "library"));
-		const existingSkillNames = new Set(event.systemPromptOptions.skills.map((s) => s.name));
+		const hostSkills = evAny.systemPromptOptions?.skills ?? (ctx as unknown as { skills?: Array<{ name: string }> }).skills ?? [];
+		const existingSkillNames = new Set(hostSkills.map((s) => s.name));
 		const fresh = retrieveForPrompt(lib, event.prompt, ctx.cwd, {
 			maxEntries: cfg.autoRetrieveMax,
 			minLexicalScore: cfg.autoRetrieveMinScore,
@@ -114,8 +182,35 @@ export default function (pi: ExtensionAPI) {
 			activeInjection = null;
 		}
 		if (activeInjection && activeInjection.entries.length > 0) {
-			applyPromptInjection(event.systemPromptOptions, activeInjection);
+			let ompInjectedMessage: { customType: string; content: string; display: boolean } | undefined;
+			let updatedSystemPrompt: string | string[] | undefined;
+			if (evAny.systemPromptOptions) {
+				applyPromptInjection(evAny.systemPromptOptions, activeInjection);
+			} else {
+				const block = formatPromptInjectionBlock(activeInjection);
+				if (block) {
+					// On Oh My Pi (`omp`), injecting via `message` keeps OMP's ~20 KB system prompt
+					// prefix cache intact AND places retrieved lessons right next to the user turn
+					// instead of burying them at the tail of a long system prompt.
+					ompInjectedMessage = {
+						customType: "pi-autoharness-library",
+						content: block,
+						display: false,
+					};
+				}
+			}
 			const extStartRes = await libExtHost.activate(cfg.enableExtensions ? activeInjection.extensions : [], event, ctx);
+			if (ompInjectedMessage && extStartRes?.message !== undefined) {
+				// If a matched library extension already returned a message, put the library block
+				// in systemPrompt so neither payload is dropped.
+				const block = ompInjectedMessage.content;
+				updatedSystemPrompt = Array.isArray(evAny.systemPrompt)
+					? [...evAny.systemPrompt, block]
+					: evAny.systemPrompt
+						? `${evAny.systemPrompt.trimEnd()}\n\n${block}`
+						: block;
+				ompInjectedMessage = undefined;
+			}
 			// Record which library entries were injected as a non-LLM session entry so a later
 			// chained `/learn` knows `original-session.md` ran with these entries active (while ref1 runs bare).
 			try {
@@ -152,7 +247,13 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				/* ignore */
 			}
-			if (extStartRes?.message !== undefined) return { message: extStartRes.message as never };
+			const returnMsg = extStartRes?.message !== undefined ? extStartRes.message : ompInjectedMessage;
+			if (updatedSystemPrompt !== undefined || returnMsg !== undefined) {
+				return {
+					...(updatedSystemPrompt !== undefined ? { systemPrompt: updatedSystemPrompt as never } : {}),
+					...(returnMsg !== undefined ? { message: returnMsg as never } : {}),
+				} as never;
+			}
 		} else {
 			libExtHost.clear(event);
 			pendingLiveTurn = null;
@@ -188,57 +289,21 @@ export default function (pi: ExtensionAPI) {
 		await libExtHost.dispatchNotify("agent_end", event, ctx);
 		const stats = summarizeLiveMessages(event.messages as Array<Record<string, unknown>>);
 		lastLiveStats = stats;
-		if (!pendingLiveTurn) return;
-		pendingLiveTurn.toolCalls = stats.toolCalls;
-		pendingLiveTurn.toolErrors = stats.toolErrors;
-		pendingLiveTurn.toolErrorsByTool = stats.toolErrorsByTool;
-		pendingLiveTurn.readPaths = stats.readPaths;
+		if (pendingLiveTurn) {
+			pendingLiveTurn.toolCalls = stats.toolCalls;
+			pendingLiveTurn.toolErrors = stats.toolErrors;
+			pendingLiveTurn.toolErrorsByTool = stats.toolErrorsByTool;
+			pendingLiveTurn.readPaths = stats.readPaths;
+		}
+		// Hosts without agent_settled (e.g. Oh My Pi) settle at agent_end; flush telemetry here.
+		if (!sawStructuredPromptOpts && !sawAgentSettled) {
+			flushLiveTurn(false, ctx);
+		}
 	});
 	pi.on("agent_settled", async (event, ctx) => {
+		sawAgentSettled = true;
 		await libExtHost.dispatchNotify("agent_settled", event, ctx);
-		const stats = lastLiveStats;
-		lastLiveStats = null;
-		if (pendingLiveTurn) {
-			const turn = pendingLiveTurn;
-			pendingLiveTurn = null;
-			try {
-				const lib = new Library(join(paths(getAgentDir()).state, "library"));
-				const at = new Date().toISOString();
-				for (const entry of turn.entries) {
-					const pathsForEntry = turn.skillPathsByEntry.get(entry) ?? [];
-					const skillRead = pathsForEntry.some((sp) => turn.readPaths.some((rp) => rp === sp || rp.endsWith(sp.slice(-40))));
-					lib.recordLiveUse(entry, {
-						at,
-						sessionId: turn.sessionId,
-						toolCalls: turn.toolCalls,
-						toolErrors: turn.toolErrors,
-						...(Object.keys(turn.toolErrorsByTool).length ? { toolErrorsByTool: turn.toolErrorsByTool } : {}),
-						aborted: Boolean(event.aborted),
-						skillRead,
-					});
-				}
-				lib.writeIndex();
-			} catch {
-				/* never disrupt the user's session */
-			}
-		}
-		if (!running && !frictionHintShown && !event.aborted && stats && ctx?.hasUI) {
-			try {
-				const cfg = loadConfig(paths(getAgentDir()));
-				if (cfg.frictionHints !== false) {
-					const hint = detectLiveFriction(stats);
-					if (hint) {
-						frictionHintShown = true;
-						ctx.ui.notify(
-							`Repeated tool friction detected (${hint}) — run "/learn" after this session to capture a reusable fix.`,
-							"info",
-						);
-					}
-				}
-			} catch {
-				/* never disrupt the user's session */
-			}
-		}
+		flushLiveTurn(Boolean(event.aborted), ctx);
 	});
 
 	/**
@@ -695,7 +760,7 @@ export default function (pi: ExtensionAPI) {
 			limiter,
 			routes: o.routes,
 			owned,
-			piReference: { docs: getDocsPath(), examples: getExamplesPath() },
+			piReference: getPiReference(),
 			signal: o.abort.signal,
 			log: () => show(), // progress lines reach the widget; every run and edit also lands in the ledger
 			stage: (s, detail) => {
@@ -1034,7 +1099,7 @@ async function pickModel(ctx: ExtensionContext, agentDir: string, heading: strin
 		ctx.ui.notify("No models with configured sign-in are available in Pi. Configure a provider with /login or models.json first.", "error");
 		return undefined;
 	}
-	const scoped = ctx.scopedModels.map((s) => `${s.model.provider}/${s.model.id}`);
+	const scoped = (ctx.scopedModels ?? []).map((s) => `${s.model.provider}/${s.model.id}`);
 	const all = withAuto ? [AUTO, ...available] : available;
 	const familiar = [...(withAuto ? [AUTO] : []), ...familiarModels(agentDir, scoped).filter((m) => available.includes(m))];
 	const title = current ? `${heading} (now: ${current})` : heading;

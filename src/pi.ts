@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { detectStreamRepetition, parseEvents, type RunStats } from "./events.ts";
 import { LoopGuard, type LoopGuardOpts } from "./loopguard.ts";
 import { stripThinkingSuffix } from "./pick.ts";
+import { isOmpCommand } from "./runtime.ts";
 import { type SandboxOpts, sandboxArgs } from "./sandbox.ts";
 import { killTree, mkdirp, rmrf, runProc, writeText } from "./util.ts";
 
@@ -114,20 +115,36 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 	const env = buildEnv(r.agentDir, Boolean(r.sandbox));
 	const [cmd, ...pre] = piCommand(r.command);
 	const [provider, id] = splitModel(r.model);
-	const args = [
-		...pre,
-		"--mode",
-		"json",
-		"--no-session",
-		...(r.flags ?? []),
-		"--provider",
-		provider,
-		"--model",
-		id,
-		...(r.thinking ? ["--thinking", r.thinking] : []),
-		"--",
-		r.prompt,
-	];
+	const isOmp = isOmpCommand([cmd, ...pre]);
+	const args = isOmp
+		? [
+				...pre,
+				"--mode",
+				"json",
+				"--no-session",
+				"--no-title",
+				...(r.flags ?? []),
+				"--model",
+				`${provider}/${id}`,
+				...(r.thinking ? ["--thinking", r.thinking] : []),
+				"-p",
+				"--",
+				r.prompt,
+			]
+		: [
+				...pre,
+				"--mode",
+				"json",
+				"--no-session",
+				...(r.flags ?? []),
+				"--provider",
+				provider,
+				"--model",
+				id,
+				...(r.thinking ? ["--thinking", r.thinking] : []),
+				"--",
+				r.prompt,
+			];
 	const out = createWriteStream(r.eventsPath);
 	// Watch the event stream, not just process liveness: once pi reports agent_settled (or
 	// agent_end) its work is done, but the process can linger — a keep-alive connection, a
@@ -189,7 +206,7 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 		env,
 		timeoutMs: r.timeoutSec * 1000,
 		settle: {
-			pattern: /"type":"agent_(settled|end)"/,
+			pattern: /"type":"(?:agent_(?:settled|end)|session_settled)"/,
 			cancelPattern: /"type":"(auto_retry_start|agent_start)"/,
 			graceMs: 5_000,
 		},
@@ -230,18 +247,31 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 		forkCopyPath = join(forkScratch, "base.jsonl");
 		copyFileSync(r.forkSession!.sessionFile, forkCopyPath);
 	}
-	const args = [
-		...pre,
-		"--mode",
-		"rpc",
-		...(useFork ? ["--session", forkCopyPath!, "--session-dir", forkScratch!] : ["--no-session"]),
-		...(r.flags ?? []),
-		"--provider",
-		provider,
-		"--model",
-		id,
-		...(r.thinking ? ["--thinking", r.thinking] : []),
-	];
+	const isOmp = isOmpCommand([cmd, ...pre]);
+	const args = isOmp
+		? [
+				...pre,
+				"--mode",
+				"rpc",
+				"--no-ui",
+				...(useFork ? ["--session", forkCopyPath!, "--session-dir", forkScratch!] : ["--no-session"]),
+				...(r.flags ?? []),
+				"--model",
+				`${provider}/${id}`,
+				...(r.thinking ? ["--thinking", r.thinking] : []),
+			]
+		: [
+				...pre,
+				"--mode",
+				"rpc",
+				...(useFork ? ["--session", forkCopyPath!, "--session-dir", forkScratch!] : ["--no-session"]),
+				...(r.flags ?? []),
+				"--provider",
+				provider,
+				"--model",
+				id,
+				...(r.thinking ? ["--thinking", r.thinking] : []),
+			];
 	const sandboxOpts = r.sandbox
 		? useFork && forkScratch
 			? { ...r.sandbox, writable: [...r.sandbox.writable, forkScratch] }
@@ -502,7 +532,7 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 			if (ev.type === "response" && ev.command === "prompt") {
 				if (ev.success === false) beginShutdown();
 				else if (ev.data?.disposition === "handled") sendNextTurn();
-			} else if (ev.type === "agent_settled") {
+			} else if (ev.type === "agent_settled" || ev.type === "session_settled") {
 				sendNextTurn();
 			} else if (ev.type === "response" && ev.command === "abort") {
 				beginShutdown();

@@ -1,12 +1,44 @@
-import {
-	createSyntheticSourceInfo,
-	formatSkillsForPrompt,
-	type NormalizedBuildSystemPromptOptions,
-	type Skill,
-} from "@earendil-works/pi-coding-agent";
+import * as piCodingAgent from "@earendil-works/pi-coding-agent";
+import type { NormalizedBuildSystemPromptOptions, Skill } from "@earendil-works/pi-coding-agent";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Library, RetrievedEntry } from "./library.ts";
+
+const formatSkillsForPromptSafe = (skills: Skill[], reader: "read" | "bash" | "indirect" = "read"): string => {
+	const fn = (piCodingAgent as { formatSkillsForPrompt?: (s: Skill[], r?: string) => string }).formatSkillsForPrompt;
+	if (typeof fn === "function") {
+		try {
+			const res = fn(skills, reader);
+			if (typeof res === "string" && res.trim()) return res;
+		} catch {
+			/* fall through to plain XML skill list */
+		}
+	}
+	if (!skills.length) return "";
+	const items = skills.map(
+		(s) => `  <skill>\n    <name>${s.name}</name>\n    <description>${s.description}</description>\n    <location>${s.filePath}</location>\n  </skill>`,
+	);
+	return `<available_skills>\n${items.join("\n")}\n</available_skills>`;
+};
+
+function makeSyntheticSourceInfo(filePath: string) {
+	const fn = (piCodingAgent as { createSyntheticSourceInfo?: typeof piCodingAgent.createSyntheticSourceInfo }).createSyntheticSourceInfo;
+	if (typeof fn === "function") {
+		return fn(filePath, {
+			source: "pi-autoharness",
+			scope: "user",
+			origin: "package",
+			baseDir: dirname(filePath),
+		});
+	}
+	return {
+		path: filePath,
+		source: "pi-autoharness",
+		scope: "user" as const,
+		origin: "package" as const,
+		baseDir: dirname(filePath),
+	};
+}
 
 export interface RetrieveOpts {
 	maxEntries?: number;
@@ -54,7 +86,7 @@ const GUIDANCE_ORDER = ["APPEND_SYSTEM.md", "GUARDRAILS.md", "TOOL_GUIDANCE.md",
 const COMPONENT_RE =
 	/(?:APPEND_SYSTEM|GUARDRAILS|TOOL_GUIDANCE|MEMORY)\.md|skills\/[a-z0-9-]+\/SKILL\.md|sub_agents\/[a-z0-9-]+\/AGENT\.md|scripts\/[^\s`'",)]+|extensions\/[a-z0-9-]+(?:\/[A-Za-z0-9_.-]+)?\.ts/g;
 const NEGATIVE_COMPONENT_RE =
-	/\b(?:not supported|not reusable|do not install|no observed effect|not adopted|keep out of an adopted)\b/i;
+	/\b(?:not supported|unsupported|never exercised|never read|unexercised|not reusable|do not install|no observed effect|not adopted|keep out of an adopted)\b/i;
 const META_LESSON_START_RE =
 	/^(?:an?\s+)?(?:always-on|on-demand|one-line|narrow\s+`?tool_call`?|generic\b.*?\brule|skill\s+placed|skill\s+plus|before-settle|the\s+only\s+arm|extension\b)/i;
 const META_TERM_RE =
@@ -380,12 +412,7 @@ export function retrieveForPrompt(
 				description: meta.description,
 				filePath,
 				baseDir: dirname(filePath),
-				sourceInfo: createSyntheticSourceInfo(filePath, {
-					source: "pi-autoharness",
-					scope: "user",
-					origin: "package",
-					baseDir: dirname(filePath),
-				}),
+				sourceInfo: makeSyntheticSourceInfo(filePath),
 				disableModelInvocation: false,
 			};
 			skills.push(skill);
@@ -432,10 +459,37 @@ export function retrieveForPrompt(
 		if (exp.lessons.length) {
 			parts.push(`Key lessons from prior runs (verify in this workspace):\n${exp.lessons.map((l) => `- ${l}`).join("\n")}`);
 		}
+		const unsupportedSkillNames = new Set(
+			[...exp.unsupportedComponents]
+				.map((rel) => /^skills\/([^/]+)\/SKILL\.md$/.exec(rel)?.[1])
+				.filter((n): n is string => Boolean(n)),
+		);
 		for (const f of GUIDANCE_ORDER) {
 			// Keep APPEND_SYSTEM.md when the entry mounts a supported skill so its skill trigger survives.
 			if (exp.unsupportedComponents.has(f) && !(f === "APPEND_SYSTEM.md" && entrySkills.length > 0)) continue;
-			const body = h[f]?.trim();
+			let body = h[f]?.trim();
+			if (body && unsupportedSkillNames.size > 0) {
+				// Strip dangling bullet/lines pointing to skills that were dropped as unsupported.
+				const dropSkillRe = new RegExp(
+					`(?:\\b(?:use|load|read|follow|consult|invoke)\\s+(?:the\\s+)?[\`"]?(?:${[...unsupportedSkillNames].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[\`"]?\\s+skill\\b)`,
+					"i",
+				);
+				const lines = body.split(/\r?\n/);
+				const kept: string[] = [];
+				let skippingContinuation = false;
+				for (const line of lines) {
+					if (dropSkillRe.test(line)) {
+						skippingContinuation = /^\s*[-*]\s+/.test(line);
+						continue;
+					}
+					if (skippingContinuation) {
+						if (/^\s{2,}\S/.test(line) && !/^\s*[-*#]/.test(line)) continue;
+						skippingContinuation = false;
+					}
+					kept.push(line);
+				}
+				body = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+			}
 			if (body) parts.push(body);
 		}
 		const scripts = Object.keys(h)
@@ -505,7 +559,7 @@ export function applyPromptInjection(options: NormalizedBuildSystemPromptOptions
 				readers.find((tool) => declaredTools.includes(tool)) ??
 				(readers.some((tool) => options.selectedTools.includes(tool)) ? "indirect" : undefined);
 			if (reader) {
-				const formatted = formatSkillsForPrompt(addedSkills, reader).trim();
+				const formatted = formatSkillsForPromptSafe(addedSkills, reader).trim();
 				if (formatted) {
 					const existingEnd = options.forceSystemPrompt.lastIndexOf("</available_skills>");
 					const itemsMatch = /<available_skills>\r?\n([\s\S]*?)\r?\n<\/available_skills>/.exec(formatted);
@@ -525,4 +579,26 @@ export function applyPromptInjection(options: NormalizedBuildSystemPromptOptions
 			options.forceSystemPrompt = `${options.forceSystemPrompt.trimEnd()}\n\n${extra.join("\n\n")}`;
 		}
 	}
+}
+
+/**
+ * Render a self-contained prompt block for hosts (such as Oh My Pi `omp`) whose
+ * `before_agent_start` event passes `systemPrompt: string[] | string` instead of
+ * upstream Pi's mutable `systemPromptOptions`.
+ *
+ * Avoids emitting a `<skills>` tag so `omp`'s built-in `skill://<name>` directive
+ * does not cause a failed `read skill://...` call on library skills that live under
+ * `pi-autoharness/library/` rather than `omp`'s discovered `skills/` directory.
+ */
+export function formatPromptInjectionBlock(inj: PromptInjection): string {
+	if (!inj.entries.length) return "";
+	const parts: string[] = [];
+	if (inj.skills.length) {
+		const skillLines = inj.skills.map((s) => `- \`${s.name}\`: ${s.description} (read via exact path \`${s.filePath}\`, NOT \`skill://\`)`);
+		parts.push(`Matched library skills (open with \`read\` using the exact file path below, not \`skill://\`):\n${skillLines.join("\n")}`);
+	}
+	if (inj.sectionText) {
+		parts.push(inj.sectionText);
+	}
+	return parts.length ? `<pi-autoharness-library>\n${parts.join("\n\n")}\n</pi-autoharness-library>` : "";
 }

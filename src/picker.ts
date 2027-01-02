@@ -1,4 +1,4 @@
-import { decodeKittyPrintable, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { decodeKittyPrintable, matchesKey, truncateToWidth, visibleWidth } from "./tui.ts";
 
 /**
  * Order models for a search. Empty query: the current choice, then the user's own models,

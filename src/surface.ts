@@ -41,7 +41,28 @@ export function isSurfacePath(rel: string): boolean {
 	return SURFACE.some((r) => r.test(rel));
 }
 
-const KNOWN_DELTA_TOOLS = new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"]);
+const KNOWN_DELTA_TOOLS = new Set([
+	"read",
+	"bash",
+	"powershell",
+	"edit",
+	"write",
+	"grep",
+	"glob",
+	"find",
+	"ls",
+	"codemode",
+	"tool_search",
+	"eval",
+	"task",
+	"wait",
+	"todo",
+	"web_search",
+	"lsp",
+	"ast_edit",
+	"ast_grep",
+	"debug",
+]);
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const SETTINGS_KEYS = new Set(["defaultTools", "codemode", "defaultThinkingLevel", "compaction"]);
 

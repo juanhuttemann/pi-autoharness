@@ -222,7 +222,7 @@ export function parseEvents(jsonl: string): RunStats {
 					s.tools[c.name] = (s.tools[c.name] ?? 0) + 1;
 					const args = JSON.stringify(c.arguments ?? {});
 					if (
-						(c.name === "read" && /\/skills\//.test(args)) ||
+						(c.name === "read" && (/\/skills\//.test(args) || /skill:\/\//.test(args))) ||
 						(c.name === "bash" && /skills\/[^"'\s]*SKILL\.md/.test(args))
 					) {
 						s.skillReads++;

@@ -24,8 +24,12 @@ Hard rules:
   the agent how to verify it against actual workspace files, headers, or runtime behavior.
 - In recovery, migration, or repair procedures (e.g. databases with WAL/journal sidecars,
   corrupted or obfuscated artifacts), put non-destructive backup and raw-byte inspection as
-  **Step 1** — never instruct the agent to open or query the file with its owner tool first,
-  because owner tools can silently truncate or discard rejected sidecars on open.
+  **Step 1** (inline in `GUARDRAILS.md` so it fires immediately even before any skill is read)
+  — never instruct the agent to open or query the file with its owner tool first, because owner
+  tools can silently truncate or discard rejected sidecars on open. When byte-level decoding,
+  structural verification, or reconciliation is required, prefer shipping a small deterministic
+  stdlib script (`scripts/<tool>.py` or `skills/<name>/scripts/<tool>.py`) over prose-only
+  hex/transform instructions.
 - Unless working in task-scoped mode, never copy repo-specific file, class, or method names
   from `context/source/` or the prompt into `skills/` or rules — express the general concept
   instead (otherwise the generality validator rejects the proposal).

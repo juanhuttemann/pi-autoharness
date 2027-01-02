@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { makeEditorAgent, routeModels, snapshot } from "../src/agentdir.ts";
+import { Library } from "../src/library.ts";
+import { Limiter } from "../src/proxy.ts";
+import { formatPromptInjectionBlock, parseExperienceForLive, retrieveForPrompt } from "../src/retrieve.ts";
+import {
+	discoverAgentsAndRules,
+	discoverMcpServers,
+	discoverSkillCatalog,
+	editorFlagsFor,
+	isOmpCommand,
+	OMP_EDITOR_FLAGS,
+	OMP_SELECTOR_FLAGS,
+	parseOmpToolPrompts,
+	PI_EDITOR_FLAGS,
+	PI_SELECTOR_FLAGS,
+} from "../src/runtime.ts";
+import { SUBAGENT_RUNNER_EXTENSION } from "../src/subagent-runner.ts";
+import { decodeKittyPrintable, matchesKey, truncateToWidth, visibleWidth } from "../src/tui.ts";
+
+const rootDir = resolve(fileURLToPath(new URL("../", import.meta.url)));
+const hasOmp = spawnSync("which", ["omp"], { encoding: "utf8" }).status === 0;
+
+test("tui helpers: visibleWidth, ANSI-safe truncateToWidth, Kitty CSI-u, and backspace matching", () => {
+	assert.equal(visibleWidth("hello"), 5);
+	assert.equal(visibleWidth("\x1b[32mhello\x1b[0m"), 5);
+	assert.equal(visibleWidth("中文a"), 5);
+	assert.equal(truncateToWidth("abcdef", 4), "abc…");
+	assert.equal(truncateToWidth("\x1b[31mabcdef\x1b[0m", 4), "\x1b[31mabc…\x1b[0m");
+	assert.equal(decodeKittyPrintable("\x1b[97u"), "a");
+	assert.equal(decodeKittyPrintable("\x1b[65;2u"), "A");
+	assert.equal(decodeKittyPrintable("\x1b[97;5u"), undefined, "ctrl+a is not filter text");
+	assert.equal(decodeKittyPrintable("\x1b[127u"), undefined, "backspace is not filter text");
+	assert.equal(matchesKey("\x7f", "backspace"), true);
+	assert.equal(matchesKey("\x1b[127u", "backspace"), true);
+	assert.equal(matchesKey("a", "backspace"), false);
+});
+
+test("runtime detection and editor flags: pi vs omp", () => {
+	assert.equal(isOmpCommand(["omp"]), true);
+	assert.equal(isOmpCommand(["/usr/bin/omp"]), true);
+	assert.equal(isOmpCommand(["pi"]), false);
+	assert.equal(isOmpCommand(["node", "/usr/lib/pi/cli.js"]), false);
+	assert.deepEqual(editorFlagsFor(["pi"]), PI_EDITOR_FLAGS);
+	assert.deepEqual(editorFlagsFor(["pi"], { blindSelector: true }), PI_SELECTOR_FLAGS);
+	assert.deepEqual(editorFlagsFor(["omp"]), OMP_EDITOR_FLAGS);
+	assert.deepEqual(editorFlagsFor(["omp"], { blindSelector: true }), OMP_SELECTOR_FLAGS);
+});
+
+test("runtime discovery: OMP tool prompts, skill descriptions, MCP servers, agents, and rules", () => {
+	const parsed = parseOmpToolPrompts(
+		"# Tool: read\n\nUse `read` for files and URLs.\n\n# Tool: lsp\n\nLanguage server queries for symbols and diagnostics.\n",
+	);
+	assert.deepEqual(parsed, [
+		{ name: "read", summary: "Use `read` for files and URLs." },
+		{ name: "lsp", summary: "Language server queries for symbols and diagnostics." },
+	]);
+
+	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-disc-"));
+	try {
+		mkdirSync(join(d, "skills", "deploy-check"), { recursive: true });
+		mkdirSync(join(d, "skills", "owned-skill"), { recursive: true });
+		mkdirSync(join(d, "agents"), { recursive: true });
+		mkdirSync(join(d, "rules"), { recursive: true });
+		writeFileSync(
+			join(d, "skills", "deploy-check", "SKILL.md"),
+			"---\nname: deploy-check\ndescription: Verify staging health before deploy\n---\nSteps.\n",
+		);
+		writeFileSync(
+			join(d, "skills", "owned-skill", "SKILL.md"),
+			"---\nname: owned-skill\ndescription: Owned\n---\nBody.\n",
+		);
+		writeFileSync(join(d, "mcp.json"), JSON.stringify({ mcpServers: { postgres: { command: "npx" }, github: { command: "npx" } } }));
+		writeFileSync(join(d, "agents", "reviewer.md"), "---\nmode: subagent\n---\nReview\n");
+		writeFileSync(join(d, "rules", "safety.mdc"), "Never push force.\n");
+
+		const skills = discoverSkillCatalog([join(d, "skills")], new Set(["owned-skill"]));
+		assert.deepEqual(skills, [{ name: "deploy-check", description: "Verify staging health before deploy" }]);
+		assert.deepEqual(discoverMcpServers(d), ["github", "postgres"]);
+		assert.deepEqual(discoverAgentsAndRules(d), { agents: ["reviewer"], rules: ["safety"] });
+	} finally {
+		rmSync(d, { recursive: true, force: true });
+	}
+});
+
+test("agentdir: models.yml routing and agent.db isolation for OMP", async () => {
+	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-ompdir-"));
+	const lim = new Limiter(() => 1);
+	await lim.start();
+	try {
+		const real = join(d, "real");
+		const snap = join(d, "snap");
+		const editor = join(d, "editor");
+		mkdirSync(real, { recursive: true });
+		writeFileSync(
+			join(real, "models.yml"),
+			"providers:\n  custom:\n    baseUrl: http://10.0.0.5:8000/v1\n    api: openai-completions\n",
+		);
+		writeFileSync(join(real, "agent.db"), "sqlite-placeholder");
+
+		await snapshot(real, snap, {});
+		assert.equal(existsSync(join(snap, "agent.db")), false, "snapshot must not copy live agent.db");
+		assert.equal(existsSync(join(snap, "models.yml")), true);
+
+		makeEditorAgent(editor, real, "custom/m1", (dir) => routeModels(dir, "r1", lim, []));
+		assert.equal(existsSync(join(editor, "agent.db")), true, "editor gets isolated copy of agent.db");
+		const routedYml = readFileSync(join(editor, "models.yml"), "utf8");
+		assert.match(routedYml, /baseUrl:\s*http:\/\/127\.0\.0\.1:\d+\/r\/r1\/custom\//);
+	} finally {
+		await lim.stop();
+		rmSync(d, { recursive: true, force: true });
+	}
+});
+
+test("subagent runner avoids clobbering an existing task tool (e.g. OMP built-in task)", () => {
+	assert.match(SUBAGENT_RUNNER_EXTENSION, /existingTools\.has\("task"\)\s*\?\s*"autoharness_task"\s*:\s*"task"/);
+});
+
+test("formatPromptInjectionBlock renders exact skill file paths without triggering omp skill:// errors", () => {
+	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-ompblk-"));
+	try {
+		const lib = new Library(join(d, "lib"));
+		lib.add(
+			"sqlite-wal-recovery",
+			{
+				"APPEND_SYSTEM.md": "Use the `sqlite-wal-recovery` skill when recovering SQLite WAL files.",
+				"skills/sqlite-wal-recovery/SKILL.md": "---\nname: sqlite-wal-recovery\ndescription: Recover rows from SQLite WAL sidecars\n---\nCopy DB + WAL first.\n",
+			},
+			"## Domain\nsqlite\n\n## Situation\nRecover rows from a corrupted SQLite database with a WAL sidecar.\n\n## Lessons\n- Copy database and WAL sidecar before opening with sqlite3.\n",
+			[],
+			"job1",
+			"sqlite-wal-recovery",
+		);
+		const inj = retrieveForPrompt(lib, "Recover missing rows from orders.db with its SQLite WAL sidecar", d);
+		assert.deepEqual(inj.entries, ["sqlite-wal-recovery"]);
+		const block = formatPromptInjectionBlock(inj);
+		assert.doesNotMatch(block, /<skills>/, "must not emit <skills> block that triggers omp skill:// URL lookup");
+		assert.match(block, /not `skill:\/\/`/i);
+		assert.match(block, /sqlite-wal-recovery\/SKILL\.md/);
+		assert.match(block, /<pi-autoharness-library>/);
+	} finally {
+		rmSync(d, { recursive: true, force: true });
+	}
+});
+
+test("parseExperienceForLive classifies 'unsupported' and 'never exercised' components as unsupported", () => {
+	const parsed = parseExperienceForLive(`## Domain
+database-recovery
+
+## Components
+- \`GUARDRAILS.md\` — prevented sidecar destruction on open.
+- \`skills/db-sidecar-recovery/SKILL.md\` — never exercised (unsupported; see below).
+
+## Unsupported
+- \`skills/db-sidecar-recovery/SKILL.md\` — skillReads=0 everywhere.
+`);
+	assert.equal(parsed.supportedComponents.has("GUARDRAILS.md"), true);
+	assert.equal(parsed.unsupportedComponents.has("skills/db-sidecar-recovery/SKILL.md"), true);
+	assert.equal(parsed.supportedComponents.has("skills/db-sidecar-recovery/SKILL.md"), false);
+});
+
+test("retrieveForPrompt strips dangling trigger lines for skills marked unsupported", () => {
+	const d = mkdtempSync(join(tmpdir(), "pi-autoharness-dangling-"));
+	try {
+		const lib = new Library(join(d, "lib"));
+		lib.add(
+			"wal-case",
+			{
+				"APPEND_SYSTEM.md":
+					"- Copy the database and WAL sidecar first.\n- Use the `untested-wal` skill when a WAL looks scrambled,\n  or has a bad magic header.\n- Verify output count before finishing.\n",
+				"skills/untested-wal/SKILL.md": "---\nname: untested-wal\ndescription: Untested WAL skill\n---\nBody.\n",
+			},
+			"## Domain\nsqlite\n\n## Situation\nRecover rows from a corrupted SQLite WAL sidecar.\n\n## Components\n- `APPEND_SYSTEM.md` — copy-first worked.\n\n## Unsupported\n- `skills/untested-wal/SKILL.md` — never exercised.\n",
+			[],
+			"job1",
+			"wal-case",
+		);
+		const inj = retrieveForPrompt(lib, "Recover rows from a corrupted SQLite WAL sidecar", d);
+		assert.deepEqual(inj.skills, []);
+		assert.match(inj.sectionText, /Copy the database and WAL sidecar first/);
+		assert.match(inj.sectionText, /Verify output count before finishing/);
+		assert.doesNotMatch(inj.sectionText, /untested-wal/);
+	} finally {
+		rmSync(d, { recursive: true, force: true });
+	}
+});
+
+test("live OMP wire test: src/index.ts loads in omp, injects matching library entry as message (cache-friendly), and stays 0-bloat on unrelated prompt", { skip: !hasOmp }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-omp-wire-"));
+	const home = join(root, "home");
+	const agentDir = join(home, ".omp", "agent");
+	const ws = join(root, "ws");
+	mkdirSync(agentDir, { recursive: true });
+	mkdirSync(ws, { recursive: true });
+
+	const lib = new Library(join(agentDir, "pi-autoharness", "library"));
+	lib.add(
+		"sqlite-wal-recovery",
+		{
+			"APPEND_SYSTEM.md": "Use the `sqlite-wal-recovery` skill when recovering SQLite WAL databases.",
+			"skills/sqlite-wal-recovery/SKILL.md":
+				"---\nname: sqlite-wal-recovery\ndescription: Recover rows from SQLite WAL sidecars safely\n---\nAlways copy the db and -wal file before inspecting.\n",
+		},
+		"## Domain\nsqlite\n\n## Situation\nRecover missing rows from a SQLite database with a WAL sidecar file.\n\n## Lessons\n- Copy database and WAL sidecar before running sqlite3.\n",
+		[],
+		"job1",
+		"sqlite-wal-recovery",
+	);
+
+	const posts: Array<Record<string, unknown>> = [];
+	const server = http.createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			if (req.method !== "POST") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end("{}");
+				return;
+			}
+			posts.push(JSON.parse(body) as Record<string, unknown>);
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			const chunks = [
+				{ id: "c1", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: { role: "assistant", content: "Done." }, finish_reason: null }] },
+				{ id: "c1", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 3, total_tokens: 103 } },
+			];
+			for (const ch of chunks) res.write(`data: ${JSON.stringify(ch)}\n\n`);
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	const port = (server.address() as AddressInfo).port;
+
+	writeFileSync(
+		join(agentDir, "models.yml"),
+		`providers:\n  mockprov:\n    baseUrl: http://127.0.0.1:${port}/v1\n    api: openai-completions\n    apiKey: mock-key\n    models:\n      - id: mock-m\n        name: Mock\n        contextWindow: 32000\n        maxTokens: 4096\n`,
+	);
+
+	const runOmp = (promptText: string) =>
+		new Promise<{ code: number | null; stderr: string }>((resolveRun) => {
+			const child = spawn(
+				"omp",
+				["--mode", "json", "--no-session", "--no-title", "--model", "mockprov/mock-m", "-e", join(rootDir, "src", "index.ts"), "-p", "--", promptText],
+				{ cwd: ws, env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: agentDir }, stdio: ["pipe", "pipe", "pipe"] },
+			);
+			let stderr = "";
+			child.stderr.on("data", (d) => (stderr += d));
+			child.stdin.end();
+			const t = setTimeout(() => {
+				child.kill("SIGKILL");
+				resolveRun({ code: null, stderr });
+			}, 25_000);
+			child.on("close", (code) => {
+				clearTimeout(t);
+				resolveRun({ code, stderr });
+			});
+		});
+
+	const mainPostMessages = () => {
+		const main = [...posts].reverse().find((p) => Array.isArray(p.tools) && p.tools.length > 0);
+		assert.ok(main, "expected a main OMP model request with tools");
+		const msgs = (main.messages as Array<{ role?: string; content?: unknown }>) ?? [];
+		const toText = (m: { content?: unknown }) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""));
+		return {
+			sys: msgs.filter((m) => m.role === "system" || m.role === "developer").map(toText).join("\n"),
+			all: msgs.map(toText).join("\n"),
+		};
+	};
+
+	try {
+		// 1. Matching prompt: src/index.ts loads cleanly in omp and injects the SQLite WAL skill as a turn message
+		// (preserving OMP's system prompt prefix cache while placing guidance next to the user prompt).
+		const rMatch = await runOmp("Recover missing rows from orders.db and its SQLite WAL sidecar");
+		assert.equal(rMatch.code, 0, `omp failed to run matching prompt: ${rMatch.stderr}`);
+		assert.doesNotMatch(rMatch.stderr, /Failed to load extension/i, rMatch.stderr);
+		const matchWire = mainPostMessages();
+		assert.match(matchWire.all, /<pi-autoharness-library>/);
+		assert.match(matchWire.all, /sqlite-wal-recovery/);
+		assert.doesNotMatch(matchWire.sys, /<pi-autoharness-library>/, "OMP system prompt prefix stays cache-intact");
+
+		// 2. Unrelated prompt: zero injection on the wire.
+		posts.length = 0;
+		const rUnrel = await runOmp("Fix the typo in README.md");
+		assert.equal(rUnrel.code, 0, `omp failed on unrelated prompt: ${rUnrel.stderr}`);
+		const unrelWire = mainPostMessages();
+		assert.doesNotMatch(unrelWire.all, /<pi-autoharness-library>/);
+		assert.doesNotMatch(unrelWire.all, /sqlite-wal-recovery/);
+
+		// 3. Verify live telemetry was recorded on agent_end for the matching run.
+		const st = lib.stats("sqlite-wal-recovery");
+		assert.equal((st.liveUses ?? []).length, 1, "omp agent_end should flush live telemetry for matched entry");
+	} finally {
+		server.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});

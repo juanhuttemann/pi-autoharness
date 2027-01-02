@@ -28,8 +28,12 @@ Read it with your tools; do not guess and do not ask questions.
   verdicts (details in `EDITS.md`). Each `<entry>/` has the harness adopted for that task and
   an `EXPERIENCE.md` with its situation, lessons and rollout evidence. Avoid repeating edits
   previously marked `hurt` or `no observed effect` unless this task's rollouts show a new cause.
-- `context/installed/README.md`: the rest of the user's pi configuration. Your overlay is
-  added on top of it (packages, tools, skills and settings you see there stay as they are).
+- `context/installed/README.md`: the rest of the user's pi configuration (active built-in,
+  extension, and MCP tools, existing skills with descriptions, prompt templates, rules, and
+  subagents). Your overlay is added on top of it — everything there stays untouched. Check it
+  before inventing new scripts, skills, or extensions: if an already-installed tool or skill
+  would have prevented the failure in the rollouts, prefer concise `TOOL_GUIDANCE.md` or a
+  trigger rule pointing to that existing capability rather than duplicating it.
 
 There is no rubric, grading criteria, answer key, reference solution or score. Nobody will
 tell you whether a run was right. Judge from the trajectories and the request.

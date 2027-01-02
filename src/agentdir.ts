@@ -21,6 +21,12 @@ export const LEGACY_END = "<!-- pi-autotune:end -->";
 const SKIP = (name: string) =>
 	name === "sessions" ||
 	name === "auth.json" ||
+	name === "agent.db" ||
+	name === "agent.db-wal" ||
+	name === "agent.db-shm" ||
+	name === "models.db" ||
+	name === "models.db-wal" ||
+	name === "models.db-shm" ||
 	name === STATE_DIR_NAME ||
 	name === LEGACY_STATE_DIR_NAME ||
 	/\.bak/.test(name) ||
@@ -213,7 +219,51 @@ export interface Route {
 	baseUrl: string;
 }
 
-/** Point every provider base URL in this copy's models.json at the limiter. */
+/** Rewrite `baseUrl:` entries in an OMP `models.yml` file to point at the limiter. */
+function routeModelsYml(dir: string, runId: string, limiter: Limiter): void {
+	const p = join(dir, "models.yml");
+	if (!existsSync(p)) return;
+	const lines = readFileSync(p, "utf8").split(/\r?\n/);
+	let inProviders = false;
+	let provIndent = -1;
+	let curProvider = "";
+	let changed = false;
+	const out = lines.map((line) => {
+		if (/^providers\s*:\s*$/.test(line)) {
+			inProviders = true;
+			provIndent = -1;
+			curProvider = "";
+			return line;
+		}
+		if (inProviders && /^\S/.test(line) && !line.startsWith("#")) {
+			inProviders = false;
+			curProvider = "";
+			return line;
+		}
+		if (!inProviders) return line;
+		const pm = /^([ \t]+)([A-Za-z0-9_.-]+)\s*:\s*(?:#.*)?$/.exec(line);
+		if (pm && (provIndent === -1 || pm[1].length <= provIndent)) {
+			provIndent = pm[1].length;
+			curProvider = pm[2];
+			return line;
+		}
+		if (curProvider) {
+			const bm = /^([ \t]+baseUrl\s*:\s*)(["']?)(https?:\/\/[^"'\s#]+)\2(.*)$/.exec(line);
+			if (bm) {
+				changed = true;
+				const routed = limiter.baseUrlFor(runId, curProvider, bm[3]);
+				return `${bm[1]}${bm[2]}${routed}${bm[2]}${bm[4]}`;
+			}
+		}
+		return line;
+	});
+	if (changed) {
+		unlinkSync(p);
+		writeFileSync(p, out.join("\n"));
+	}
+}
+
+/** Point every provider base URL in this copy's models.json (and models.yml for OMP) at the limiter. */
 export function routeModels(dir: string, runId: string, limiter: Limiter, extra: Route[]): void {
 	const p = join(dir, "models.json");
 	let cfg: { providers?: Record<string, { baseUrl?: string; models?: Array<{ baseUrl?: string }> }> } = {};
@@ -229,6 +279,7 @@ export function routeModels(dir: string, runId: string, limiter: Limiter, extra:
 	}
 	if (existsSync(p)) unlinkSync(p); // the copy may be a reflink/hardlink: never write through
 	writeFileSync(p, JSON.stringify(cfg, null, 1));
+	routeModelsYml(dir, runId, limiter);
 }
 
 /**
@@ -241,16 +292,30 @@ export function routeModels(dir: string, runId: string, limiter: Limiter, extra:
  */
 function mountAuth(realDir: string, dst: string): void {
 	const src = join(realDir, "auth.json");
-	if (!existsSync(src)) return;
-	const target = join(dst, "auth.json");
-	const home = realpathSync(homedir());
-	const resolved = realpathSync(src);
-	if (bwrapSupportsOverlay() && (resolved === home || resolved.startsWith(`${home}${sep}`))) {
-		symlinkSync(src, target);
-	} else {
-		cpSync(src, target);
+	if (existsSync(src)) {
+		const target = join(dst, "auth.json");
+		const home = realpathSync(homedir());
+		const resolved = realpathSync(src);
+		if (bwrapSupportsOverlay() && (resolved === home || resolved.startsWith(`${home}${sep}`))) {
+			symlinkSync(src, target);
+		} else {
+			cpSync(src, target);
+			try {
+				chmodSync(target, 0o600);
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+	// Oh My Pi (`omp`) stores provider credentials in SQLite (`agent.db`); copy into scratch so
+	// isolated runs can authenticate without touching the live SQLite database.
+	for (const dbFile of ["agent.db", "agent.db-wal", "agent.db-shm"]) {
+		const dbSrc = join(realDir, dbFile);
+		if (!existsSync(dbSrc)) continue;
+		const dbDst = join(dst, dbFile);
+		cpSync(dbSrc, dbDst);
 		try {
-			chmodSync(target, 0o600);
+			chmodSync(dbDst, 0o600);
 		} catch {
 			/* ignore */
 		}
@@ -299,6 +364,7 @@ export function makeEditorAgent(
 	rmrf(dst);
 	mkdirp(dst);
 	if (existsSync(join(realDir, "models.json"))) cpSync(join(realDir, "models.json"), join(dst, "models.json"));
+	if (existsSync(join(realDir, "models.yml"))) cpSync(join(realDir, "models.yml"), join(dst, "models.yml"));
 	if (existsSync(join(realDir, "models-store.json"))) cpSync(join(realDir, "models-store.json"), join(dst, "models-store.json"));
 	mountAuth(realDir, dst);
 	const [provider, ...rest] = model.split("/");
@@ -317,7 +383,22 @@ export function configHash(realDir: string): Record<string, string> {
 		for (const name of readdirSync(d)) {
 			const p = join(d, name);
 			const rel = relative(realDir, p).split(sep).join("/");
-			if (rel === "sessions" || rel === STATE_DIR_NAME || rel === "npm" || rel === "cache" || rel === "tmp" || rel === "models-store.json") continue; // pi-managed caches
+			if (
+				rel === "sessions" ||
+				rel === STATE_DIR_NAME ||
+				rel === "npm" ||
+				rel === "cache" ||
+				rel === "tmp" ||
+				rel === "models-store.json" ||
+				rel === "codex-client-version.json" ||
+				rel === "agent.db" ||
+				rel === "agent.db-wal" ||
+				rel === "agent.db-shm" ||
+				rel === "models.db" ||
+				rel === "models.db-wal" ||
+				rel === "models.db-shm"
+			)
+				continue; // pi/omp-managed caches
 			const st = lstatSync(p);
 			if (st.isSymbolicLink()) continue;
 			if (st.isDirectory()) walk(p);

@@ -45,8 +45,13 @@ export default function (pi: ExtensionAPI) {
 
 	const catalog = [...defs.values()].map((d) => \`- \${d.name}: \${d.description || "specialized read-only subagent"}\`).join("\\n");
 
+	const existingTools = new Set(
+		((pi.getAllTools?.() ?? []) as Array<{ name?: string }>).map((t) => t.name).filter((n): n is string => Boolean(n)),
+	);
+	const toolName = existingTools.has("task") ? "autoharness_task" : "task";
+
 	pi.registerTool({
-		name: "task",
+		name: toolName,
 		label: "Delegate Subagent Task",
 		description: \`Delegate a bounded read-only sub-task to a named subagent running in its own context window. Available subagents:\\n\${catalog}\`,
 		parameters: Type.Object({

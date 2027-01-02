@@ -4,6 +4,7 @@ import { join, normalize } from "node:path";
 import { applyOverlay, cloneDir } from "./agentdir.ts";
 import { CANARY_EXTENSION } from "./canary.ts";
 import { CHILD_ENV, piCommand } from "./pi.ts";
+import { isOmpCommand } from "./runtime.ts";
 import { canLayer, sandboxArgs, sandboxProblem } from "./sandbox.ts";
 import { extensionNames, extensionOf } from "./surface.ts";
 import { readTree, type Tree } from "./tree.ts";
@@ -110,7 +111,7 @@ export function parseChecks(text: string): { cases: CheckCase[]; errs: string[] 
 	return { cases, errs };
 }
 
-const IMPORT_OK = /^(\.{1,2}\/|node:(fs|fs\/promises|path|os|crypto|url|util)$|@earendil-works\/pi-(coding-agent|ai|agent-core|tui)$|typebox(\/|$))/;
+const IMPORT_OK = /^(\.{1,2}\/|node:(fs|fs\/promises|path|os|crypto|url|util)$|@(?:earendil-works|oh-my-pi)\/pi-(coding-agent|ai|agent-core|tui)$|typebox(\/|$))/;
 const BANNED: Array<[RegExp, string]> = [
 	[/\bfetch\s*\(|\bWebSocket\b|\bXMLHttpRequest\b/, "network access"],
 	[/\bprocess\s*(\.\s*env\b|\[)/, "process.env"],
@@ -205,9 +206,12 @@ async function play(o: ExtCheckOpts, overlay: Tree, c: Pick<CheckCase, "prompt" 
 		}
 		Object.assign(env, { PI_CODING_AGENT_DIR: agent, PI_SKIP_VERSION_CHECK: "1", [CHILD_ENV]: "1", AUTOHARNESS_CANARY_STEPS: JSON.stringify(c.steps), AUTOHARNESS_CANARY_LOG: log });
 		const [cmd, ...pre] = piCommand(o.command);
-		const args = [...pre, "--mode", "json", "--no-session", "--offline", "--no-mcp", "-na", "-nc", "--provider", "canary", "--model", "canary", "--", c.prompt ?? "Do the task."];
+		const isOmp = isOmpCommand([cmd, ...pre]);
+		const args = isOmp
+			? [...pre, "--mode", "json", "--no-session", "--no-title", "--offline", "--no-rules", "--no-context-files", "--no-lsp", "--model", "canary/canary", "-p", "--", c.prompt ?? "Do the task."]
+			: [...pre, "--mode", "json", "--no-session", "--offline", "--no-mcp", "-na", "-nc", "--provider", "canary", "--model", "canary", "--", c.prompt ?? "Do the task."];
 		const [sc, sa] = sandboxArgs(cmd, args, { writable: [root], network: false, layer });
-		const r = await runProc(sc, sa, { cwd, env, timeoutMs: o.timeoutMs ?? 45_000, settle: { pattern: /"type":"agent_settled"/, graceMs: 3_000 } });
+		const r = await runProc(sc, sa, { cwd, env, timeoutMs: o.timeoutMs ?? 45_000, settle: { pattern: /"type":"(?:agent_(?:settled|end)|session_settled)"/, graceMs: 3_000 } });
 		const out: CanaryRun = { code: r.code, timedOut: r.timedOut, settled: false, extensionErrors: extensionErrorsIn(r.stderr, overlay), stderr: r.stderr, results: [], turns: 0, requests: [] };
 		for (const line of r.stdout.split("\n")) {
 			let e: { type?: string; toolName?: string; isError?: boolean; result?: unknown };

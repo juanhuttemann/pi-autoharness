@@ -1,4 +1,4 @@
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "./tui.ts";
 
 /** What the widget shows. Mutated by the job; the widget reads it on every frame. */
 export interface Progress {

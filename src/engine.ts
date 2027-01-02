@@ -12,6 +12,18 @@ import { hasStopSentinel } from "./lock.ts";
 import { piCommand, type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
 import { renderDeliverable } from "./render.ts";
+import {
+	discoverAgentsAndRules,
+	discoverMcpServers,
+	discoverOmpToolCatalog,
+	discoverSkillCatalog,
+	editorFlagsFor,
+	isOmpCommand,
+	PI_EDITOR_FLAGS,
+	PI_SELECTOR_FLAGS,
+	type SkillSummary,
+	type ToolSummary,
+} from "./runtime.ts";
 import { sandboxName, sandboxProblem, sandboxSupportsBindMounts } from "./sandbox.ts";
 import { autotriggerSkills, checkScripts, extensionNames, extensionOf, findGraderVerdictMarkers, promptNames, scanGraderGaming, skillNames, validate } from "./surface.ts";
 import type { Score, Task } from "./tasks.ts";
@@ -21,9 +33,9 @@ import { mkdirp, readJson, rmrf, Semaphore, sha256, writeJson, writeText } from 
 const PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
 const prompt = (name: string) => readFileSync(join(PROMPTS, `${name}.md`), "utf8");
 
-const EDITOR_FLAGS = ["-na", "-nc", "--no-mcp", "-ne", "-ns", "-np"];
+const EDITOR_FLAGS = PI_EDITOR_FLAGS;
 /** Harness-blind deliverable selectors are strictly read-only: no bash, write, or edit tools. */
-export const SELECTOR_FLAGS = [...EDITOR_FLAGS, "--tools", "read,grep,find,ls"];
+export const SELECTOR_FLAGS = PI_SELECTOR_FLAGS;
 
 export interface RunMeta {
 	label: string;
@@ -375,6 +387,10 @@ export class Job {
 	private existingSkills = new Set<string>();
 	private existingExtensions = new Set<string>();
 	private existingPrompts = new Set<string>();
+	private installedTools: ToolSummary[] = [];
+	private installedSkills: SkillSummary[] = [];
+	private installedMcpServers: string[] = [];
+	private installedAgentsAndRules: { agents: string[]; rules: string[] } = { agents: [], rules: [] };
 
 	private async refreshSkills(): Promise<void> {
 		for (const name of skillNames(this.d.owned)) this.existingSkills.add(name);
@@ -406,6 +422,17 @@ export class Job {
 		mkdirp(this.dir);
 		await snapshot(this.d.paths.agentDir, this.snap, this.d.owned);
 		await this.refreshSkills();
+		const ownedSkills = new Set(skillNames(this.d.owned));
+		this.installedSkills = discoverSkillCatalog(
+			[join(this.d.paths.agentDir, "skills"), join(this.snap, "skills"), join(homedir(), ".agents", "skills")],
+			ownedSkills,
+		);
+		this.installedMcpServers = discoverMcpServers(this.snap);
+		this.installedAgentsAndRules = discoverAgentsAndRules(this.snap);
+		const cmd = piCommand(this.d.config.piCommand);
+		if (isOmpCommand(cmd)) {
+			this.installedTools = await discoverOmpToolCatalog(cmd, this.snap, this.dir, this.d.worker);
+		}
 		// Names from earlier jobs' training tasks stay forbidden in anything installed.
 		for (const e of this.lib.entries()) for (const n of this.lib.names(e)) this.forbidden.add(n);
 	}
@@ -771,16 +798,41 @@ export class Job {
 		const settings = readJson<Record<string, unknown>>(join(this.snap, "settings.json"), {});
 		const pk = (settings.packages as unknown[] | undefined) ?? [];
 		const pkNames = pk.map((p) => (typeof p === "string" ? p : ((p as { source?: string }).source ?? JSON.stringify(p))));
+		const localExts = [...this.existingExtensions].sort();
+		const localPrompts = [...this.existingPrompts].sort();
+		const cmd = piCommand(this.d.config.piCommand);
+		const runtimeLabel = isOmpCommand(cmd) ? "Oh My Pi (`omp`)" : "Pi (`pi`)";
 		const lines = [
-			"# The rest of the user's pi configuration (read-only; your overlay is added on top)",
+			`# The rest of the user's ${runtimeLabel} configuration (read-only; your overlay is added on top)`,
 			"",
-			`- packages/extensions loaded: ${pkNames.join(", ") || "none"}`,
+			"Prefer leveraging these existing tools, MCP servers, skills, and extensions via `TOOL_GUIDANCE.md` or skill triggers before inventing duplicate scripts or extensions.",
+			"",
+			`- packages loaded: ${pkNames.join(", ") || "none"}`,
+			`- local extensions already installed: ${localExts.join(", ") || "none"}`,
+			`- configured MCP servers: ${this.installedMcpServers.join(", ") || "none"}`,
+			`- existing prompt templates (slash commands): ${localPrompts.map((p) => `/${p}`).join(", ") || "none"}`,
+			...(this.installedAgentsAndRules.agents.length ? [`- existing user subagents (\`agents/\`): ${this.installedAgentsAndRules.agents.join(", ")}`] : []),
+			...(this.installedAgentsAndRules.rules.length ? [`- existing user rules (\`rules/\`): ${this.installedAgentsAndRules.rules.join(", ")}`] : []),
 			`- defaultThinkingLevel: ${settings.defaultThinkingLevel ?? "default"}`,
-			`- other skills already available: ${[...this.existingSkills].filter((s) => !skillNames(this.d.owned).includes(s)).sort().join(", ") || "none"}`,
 			`- the user's own APPEND_SYSTEM.md: ${existsSync(join(this.snap, "APPEND_SYSTEM.md")) ? "yes, copied here as APPEND_SYSTEM.md" : "none"}`,
-			"",
-			"The tools the agent actually had are visible in the rollouts' [WORKER_ACTION] lines.",
 		];
+		if (this.installedSkills.length) {
+			lines.push("", "## Existing skills already available (do not collide with these names)");
+			for (const s of this.installedSkills) {
+				lines.push(s.description ? `- \`${s.name}\`: ${s.description}` : `- \`${s.name}\``);
+			}
+		} else {
+			const otherSkills = [...this.existingSkills].filter((s) => !skillNames(this.d.owned).includes(s)).sort();
+			lines.push(`- other skills already available: ${otherSkills.join(", ") || "none"}`);
+		}
+		if (this.installedTools.length) {
+			lines.push("", "## Active built-in, extension, and MCP tools available to the worker");
+			for (const t of this.installedTools) {
+				lines.push(t.summary ? `- \`${t.name}\`: ${t.summary}` : `- \`${t.name}\``);
+			}
+		} else {
+			lines.push("", "The tools the agent actually called are visible in the rollouts' `[WORKER_ACTION]` lines.");
+		}
 		writeText(join(ctx, "installed", "README.md"), `${lines.join("\n")}\n`);
 		if (existsSync(join(this.snap, "APPEND_SYSTEM.md"))) cpSync(join(this.snap, "APPEND_SYSTEM.md"), join(ctx, "installed", "APPEND_SYSTEM.md"));
 	}
@@ -932,7 +984,7 @@ export class Job {
 					wrapUpSteer,
 					finalTurnSteer,
 					maxTotalTokens: this.editorTokenCap(),
-					flags: opts?.blindSelector ? SELECTOR_FLAGS : EDITOR_FLAGS,
+					flags: editorFlagsFor(piCommand(this.d.config.piCommand), { blindSelector: opts?.blindSelector }),
 					loopGuard: loopGuardCfg,
 					signal: this.jobSignal,
 					command: this.d.config.piCommand,
@@ -2338,7 +2390,7 @@ export class Job {
 					finalTurnSteer:
 						"FINAL TURN: do NOT call any tools. Reply directly in plain text with your <edits>...</edits> block now (or NO_EXPERIENCE if nothing is supported).",
 					maxTotalTokens: this.reflectTokenCap(inspectEntries.length),
-					flags: EDITOR_FLAGS,
+					flags: editorFlagsFor(piCommand(this.d.config.piCommand)),
 					loopGuard: this.d.config.editorLoopGuard !== false,
 					signal: this.jobSignal,
 					command: this.d.config.piCommand,
