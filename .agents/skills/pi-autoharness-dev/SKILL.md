@@ -47,6 +47,25 @@ Use fast local `pi` or `omp` runs under `/var/tmp/pi-autoharness-dogfood/` for *
   - **Retrieval precision:** Test `retrieveForPrompt()` with realistic full-length matching and unrelated prompts as the library grows past 10+ entries, checking both `0` false positives on unrelated prompts and zero weak-bystander bleed onto dominant `#1` matches.
 - **Runner recipe:** Capture workspace start with `captureStart()` (`src/snapshot.ts`), run a bounded baseline (`timeout 180 pi -p --mode json --no-extensions ...`), invoke `Job.trainTask()` (`src/engine.ts`) with an explicit `Limiter` + `routes` + `hiddenPaths` masking offline checks under `/var/tmp/pi-autoharness-dogfood/_graders/`, commit staged library updates via `commitLibrary()`, and verify both same-task and unseen-task behavior.
 
+### Dogfooding Frontiers (Skip Saturated, Pick Open, Update When Done)
+
+Do **not** repeat saturated local scenarios unless debugging a regression (they are already covered by `npm test`). Pick the next open frontier (or a fresh external Harbor `terminal-bench@2.0` task), and move it to **Saturated** when proven end-to-end:
+
+- **Saturated (already verified live + regression-tested):**
+  - `omp` `before_agent_start` `{ message }` delivery + `OMP_PROBE_BRIDGE_FILE` parity (SQLite WAL XOR recovery + unseen transfer).
+  - Cross-domain retrieval selectivity & `#1` dominance gating (binary protocol framing vs. WAL).
+  - `omp` hook-only library extension (`extensions/*.ts` + offline `.check.json` canary) on multi-file Python concurrency/locking.
+  - Multi-entry library cross-task revision & 7/7 selectivity matrix (HTTP daemon bugs).
+  - Pre-installed user extension tool discovery (`omp render-system -p` `# Tool Commands`) & zero user-config mutation.
+- **Open frontiers (prioritize next):**
+  - [ ] **Dynamic library custom tools (`pi.registerTool` + `pi.exec`) on `omp`:** verify wire `tools` injection on matching prompts and `0` tool bloat on unrelated prompts.
+  - [ ] **Library-authored subagents (`sub_agents/<name>/AGENT.md`) on `omp`:** verify clean coexistence with `omp`'s built-in `task` tool and real delegation gain.
+  - [ ] **Real stdio MCP server coexistence:** configure an actual local MCP server in `omp` + `pi`, verify `/learn` discovers and uses it without duplicating or modifying user MCP config.
+  - [ ] **`omp` native code tools (`lsp`, `ast_edit`, `debug`) on real multi-file repos:** verify `/learn` leverages `omp` built-ins rather than re-inventing shell hacks.
+  - [ ] **Large library scale & lifecycle (15–30 entries):** stress retrieval precision, bare-vs-injected attribution, revision, retirement, and adaptive `fast_exit` across diverse domains.
+  - [ ] **Cross-runtime portability:** `/learn` on `pi` -> live serve on `omp`, and `/learn` on `omp` -> live serve on `pi`.
+  - [ ] **External Harbor `terminal-bench@2.0` A/B on `omp`:** paired Base vs. Post-`/learn` across non-repeating real tasks, published to `docs/BENCHMARKS.md`.
+
 ## 3. Formal Offline Autoresearch Studies
 
 For formal benchmark evaluation and statistical gating, follow [`research/PROGRAM.md`](../../../research/PROGRAM.md) in full. It overrides any older notes in `ROADMAP.md` or `review/REVIEW.md`.

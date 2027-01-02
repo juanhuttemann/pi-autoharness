@@ -8,7 +8,7 @@ Development on `pi-autoharness` runs as a **continuous, self-directed improvemen
 
 Once the user's models/scope are known, **never stop after one pass, one bug fix, or one summary to wait for permission**. Keep executing the loop continuously:
 
-1. **Pick or escalate the next task:** Start from a real failure mode; once a tier passes cleanly (including unseen transfer + zero-bloat unrelated selectivity), escalate difficulty or switch to a randomized/unseen domain and test chained multi-entry library retrieval.
+1. **Pick or escalate the next task:** Check **Dogfooding Frontiers** in `.agents/skills/pi-autoharness-dev/SKILL.md` — skip already-saturated scenarios and pick the next open frontier (or a fresh external Harbor `terminal-bench@2.0` task). Once a frontier passes cleanly (including unseen transfer + zero-bloat unrelated selectivity), mark it saturated in `SKILL.md` and immediately move to the next open frontier.
 2. **Diagnose from wire & trajectory evidence:** Never guess and never trust session logs alone — inspect actual wire payloads, tool calls, `skillReads`, script executions, and sandbox behavior.
 3. **Fix root causes immediately:** Patch `src/` or `prompts/` (general, never task-specific) and add focused regression tests (including wire-level checks).
 4. **Verify:** Run `npm run typecheck && AUTOHARNESS_REQUIRE_SANDBOX=1 npm test` (must pass with **0 failures, 0 skips**).
