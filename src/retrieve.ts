@@ -497,7 +497,7 @@ export function retrieveForPrompt(
 		}
 		if (entrySubagents.length) {
 			parts.push(
-				`Matched subagent role${entrySubagents.length > 1 ? "s" : ""} (read with the \`read\` tool for focused read-only audit checklists): ${entrySubagents.map((a) => `\`${a.name}\` (\`${a.filePath}\` — ${a.description})`).join(", ")}`,
+				`Matched subagent role${entrySubagents.length > 1 ? "s" : ""} (delegate bounded read-only audits via the active subagent tool or inspect AGENT.md): ${entrySubagents.map((a) => `\`${a.name}\` (\`${a.filePath}\` — ${a.description})`).join(", ")}`,
 			);
 		}
 		if (exp.lessons.length) {
@@ -655,7 +655,7 @@ export function formatPromptInjectionBlock(
 	if (activeTools?.length) {
 		const toolLines = activeTools.map((t) => `- \`${t.name}\`${t.description ? `: ${t.description}` : ""}`);
 		parts.push(
-			`Active library tools (invoke directly as a tool call or run \`<tool> --help\` in \`bash\`):\n${toolLines.join("\n")}`,
+			`Active library bash tool commands (run inside \`bash\` — call \`<tool> --help\` first if unsure of flags; do NOT call as top-level JSON tools):\n${toolLines.join("\n")}`,
 		);
 	}
 	if (inj.sectionText) {

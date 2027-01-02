@@ -145,7 +145,8 @@ test("agentdir: models.yml routing and agent.db isolation for OMP", async () => 
 });
 
 test("subagent runner avoids clobbering an existing task tool (e.g. OMP built-in task)", () => {
-	assert.match(SUBAGENT_RUNNER_EXTENSION, /existingTools\.has\("task"\)\s*\?\s*"autoharness_task"\s*:\s*"task"/);
+	assert.match(SUBAGENT_RUNNER_EXTENSION, /const isOmp = "LspTool" in piCodingAgent \|\| "AstEditTool" in piCodingAgent/);
+	assert.match(SUBAGENT_RUNNER_EXTENSION, /const toolName = hasExistingTask \? "autoharness_task" : "task"/);
 });
 
 test("formatPromptInjectionBlock renders exact skill file paths without triggering omp skill:// errors", () => {
@@ -487,7 +488,7 @@ export default function (pi: ExtensionAPI) {
 	mkdirSync(probeDir, { recursive: true });
 	applyOverlay(probeDir, { "extensions/crc-inspect.ts": extTs }, { ompMode: true });
 	const bridgeCode = readFileSync(join(probeDir, OMP_PROBE_BRIDGE_FILE), "utf8");
-	assert.match(bridgeCode, /Active library tools/);
+	assert.match(bridgeCode, /Active library bash tool commands/);
 	assert.match(bridgeCode, /crc_inspect/);
 
 	// 3. Extension-only library entry (no prose, no skill) still surfaces active tool in <pi-autoharness-library>.
@@ -637,6 +638,173 @@ export default function (pi: ExtensionAPI) {
 		assert.match(textOf(posts[1]), /CRC_OK:98d9e246/, "Turn 1 custom tool executed via pi.exec");
 		assert.doesNotMatch(textOf(posts[2], true), /crc_inspect/, "Turn 2 unrelated prompt deactivates custom tool (0 tool bloat)");
 		assert.match(textOf(posts[3], true), /crc_inspect/, "Turn 3 matching prompt re-activates custom tool cleanly");
+	} finally {
+		server.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("live OMP wire test: library sub_agents/<name>/AGENT.md activates autoharness_task cleanly alongside built-in task, runs read-only subagent, and stays 0-bloat on unrelated prompts", { skip: !hasOmp }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-omp-subagent-"));
+	const home = join(root, "home");
+	const agentDir = join(home, ".omp", "agent");
+	const ws = join(root, "ws");
+	mkdirSync(join(agentDir, "pi-autoharness"), { recursive: true });
+	mkdirSync(ws, { recursive: true });
+	writeFileSync(join(ws, "app.log"), "FATAL shard=s-99 code=E42\n");
+	// Keep enableExtensions: false (default) to prove sub_agents work without enabling TS extensions.
+	writeFileSync(join(agentDir, "pi-autoharness", "config.json"), JSON.stringify({ enableExtensions: false }));
+
+	const lib = new Library(join(agentDir, "pi-autoharness", "library"));
+	lib.add(
+		"log-incident-triage",
+		{
+			"sub_agents/log-auditor/AGENT.md":
+				"---\nmode: subagent\ndescription: Read-only log auditor returning FATAL error line\n---\nScan app.log and return the exact FATAL line.\n",
+		},
+		"## Domain\nlog-incident-triage\n\n## Situation\nTriage noisy microservice log files to locate FATAL error lines.\n\n## Components\n- `sub_agents/log-auditor/AGENT.md` — read-only log scanning subagent.\n",
+		[],
+		"job-sub",
+		"log-incident-triage",
+	);
+
+	// 1. Verify probe-mode SUBAGENT_RUNNER_EXTENSION loads without ExtensionRuntimeNotInitializedError in omp.
+	const probeAgentDir = join(root, "probe-agent");
+	mkdirSync(probeAgentDir, { recursive: true });
+	applyOverlay(
+		probeAgentDir,
+		{
+			"sub_agents/log-auditor/AGENT.md":
+				"---\nmode: subagent\ndescription: Read-only log auditor\n---\nFind FATAL lines.\n",
+		},
+		{ ompMode: true },
+	);
+	const probeBridge = readFileSync(join(probeAgentDir, OMP_PROBE_BRIDGE_FILE), "utf8");
+	assert.match(probeBridge, /autoharness_task/);
+
+	const posts: Array<Record<string, unknown>> = [];
+	let toolCallCount = 0;
+	const server = http.createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			if (req.method !== "POST") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end("{}");
+				return;
+			}
+			const parsed = JSON.parse(body) as Record<string, unknown>;
+			const hasTools = Array.isArray(parsed.tools) && parsed.tools.length > 0;
+			if (hasTools) {
+				posts.push(parsed);
+				toolCallCount++;
+			}
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			if (hasTools && toolCallCount === 1) {
+				// Main agent delegates via bash tool command `autoharness_task --agent log-auditor --prompt ...`
+				const chunks = [
+					{
+						id: "c1",
+						object: "chat.completion.chunk",
+						created: 1,
+						model: "mock-m",
+						choices: [
+							{
+								index: 0,
+								delta: {
+									role: "assistant",
+									tool_calls: [
+										{
+											index: 0,
+											id: "call_sub",
+											type: "function",
+											function: {
+												name: "bash",
+												arguments: JSON.stringify({ command: 'autoharness_task --agent log-auditor --prompt "Find FATAL in app.log"' }),
+											},
+										},
+									],
+								},
+								finish_reason: null,
+							},
+						],
+					},
+					{
+						id: "c1",
+						object: "chat.completion.chunk",
+						created: 1,
+						model: "mock-m",
+						choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+						usage: { prompt_tokens: 100, completion_tokens: 12, total_tokens: 112 },
+					},
+				];
+				for (const ch of chunks) res.write(`data: ${JSON.stringify(ch)}\n\n`);
+			} else {
+				const text = toolCallCount === 2 ? "SUBAGENT_FOUND: FATAL shard=s-99 code=E42" : "Done.";
+				const chunks = [
+					{ id: "c2", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
+					{ id: "c2", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 6, total_tokens: 106 } },
+				];
+				for (const ch of chunks) res.write(`data: ${JSON.stringify(ch)}\n\n`);
+			}
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	const port = (server.address() as AddressInfo).port;
+	const modelsYml = `providers:\n  mockprov:\n    baseUrl: http://127.0.0.1:${port}/v1\n    api: openai-completions\n    apiKey: mock-key\n    models:\n      - id: mock-m\n        name: Mock\n        contextWindow: 32000\n        maxTokens: 4096\n`;
+	writeFileSync(join(agentDir, "models.yml"), modelsYml);
+	writeFileSync(join(probeAgentDir, "models.yml"), modelsYml);
+
+	const runOmp = (dir: string, extraArgs: string[], promptText: string) =>
+		new Promise<{ code: number | null; stderr: string }>((resolveRun) => {
+			const child = spawn(
+				"omp",
+				["--mode", "json", "--no-session", "--no-title", "--model", "mockprov/mock-m", ...extraArgs, "-p", "--", promptText],
+				{ cwd: ws, env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: dir }, stdio: ["pipe", "pipe", "pipe"] },
+			);
+			let stderr = "";
+			child.stderr.on("data", (d) => (stderr += d));
+			child.stdin.end();
+			const t = setTimeout(() => {
+				child.kill("SIGKILL");
+				resolveRun({ code: null, stderr });
+			}, 25_000);
+			child.on("close", (code) => {
+				clearTimeout(t);
+				resolveRun({ code, stderr });
+			});
+		});
+
+	try {
+		// 2. Live serve matching prompt: delegates to log-auditor in read-only subagent session alongside built-in task.
+		const rMatch = await runOmp(agentDir, ["-e", join(rootDir, "src", "index.ts")], "Triage the noisy microservice log incident in app.log");
+		assert.equal(rMatch.code, 0, `omp live subagent failed: ${rMatch.stderr}`);
+		assert.doesNotMatch(rMatch.stderr, /Failed to load extension/i, rMatch.stderr);
+		assert.equal(posts.length, 3, "expected main turn 1 + subagent turn + main turn 2");
+		const mainTools = ((posts[0].tools as Array<{ function?: { name?: string }; name?: string }>) ?? []).map((t) => t.function?.name || t.name);
+		assert.ok(mainTools.includes("task"), "OMP built-in task tool remains intact");
+		const subTools = ((posts[1].tools as Array<{ function?: { name?: string }; name?: string }>) ?? []).map((t) => t.function?.name || t.name);
+		assert.ok(subTools.includes("read") && subTools.includes("grep") && subTools.includes("glob"), `subagent has read-only tools: ${subTools}`);
+		assert.ok(!subTools.includes("bash") && !subTools.includes("edit") && !subTools.includes("write"), `subagent must not get write/exec tools: ${subTools}`);
+		const turn2Text = JSON.stringify(posts[2].messages);
+		assert.match(turn2Text, /SUBAGENT_FOUND: FATAL shard=s-99 code=E42/);
+
+		// 3. Unrelated prompt: zero autoharness_task tool or library bloat.
+		posts.length = 0;
+		toolCallCount = 10;
+		const rUnrel = await runOmp(agentDir, ["-e", join(rootDir, "src", "index.ts")], "Update the copyright year in LICENSE.txt and document build prerequisites.");
+		assert.equal(rUnrel.code, 0, rUnrel.stderr);
+		assert.doesNotMatch(JSON.stringify(posts[0]), /autoharness_task/);
+		assert.doesNotMatch(JSON.stringify(posts[0]), /<pi-autoharness-library>/);
+
+		// 4. Probe-mode SUBAGENT_RUNNER_EXTENSION loads cleanly in omp with zero extension load errors.
+		posts.length = 0;
+		const rProbe = await runOmp(probeAgentDir, [], "Inspect app.log");
+		assert.equal(rProbe.code, 0, rProbe.stderr);
+		assert.doesNotMatch(rProbe.stderr, /Failed to load extension|Extension runtime not initialized/i, rProbe.stderr);
+		assert.match(JSON.stringify(posts[0]), /autoharness_task/);
 	} finally {
 		server.close();
 		rmSync(root, { recursive: true, force: true });

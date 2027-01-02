@@ -1,18 +1,18 @@
 /**
- * Built-in Pi SDK subagent runner extension (Harness² component C5: `sub_agents/<name>/AGENT.md`).
+ * Built-in Pi/OMP SDK subagent runner extension (Harness² component C5: `sub_agents/<name>/AGENT.md`).
  *
- * Mounted automatically into an agent dir whenever an overlay defines one or more
- * `sub_agents/<name>/AGENT.md` files. Runs each delegated subagent in its own in-memory
- * `AgentSession` with bounded read-only workspace tools and returns only its final text
- * (big-in / small-out context isolation), inheriting `PI_CODING_AGENT_DIR` so all model
- * calls still route through pi-autoharness's Limiter proxy and bubblewrap sandbox.
+ * Kept zero-dependency so `src/agentdir.ts` and subprocess workers never eagerly import
+ * `@earendil-works/pi-coding-agent` or `typebox` at startup. Mounted automatically into an
+ * agent dir whenever an overlay defines one or more `sub_agents/<name>/AGENT.md` files
+ * (during `/learn` probes); live serve uses `LibraryExtensionHost` in `src/libext.ts`.
  */
 export const SUBAGENT_RUNNER_FILE = "extensions/zz-autoharness-subagents.ts";
 
 export const SUBAGENT_RUNNER_EXTENSION = `import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAgentSession, DefaultResourceLoader, SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import * as piCodingAgent from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 interface SubagentDef {
@@ -44,11 +44,19 @@ export default function (pi: ExtensionAPI) {
 	if (!defs.size) return;
 
 	const catalog = [...defs.values()].map((d) => \`- \${d.name}: \${d.description || "specialized read-only subagent"}\`).join("\\n");
-
-	const existingTools = new Set(
-		((pi.getAllTools?.() ?? []) as Array<{ name?: string }>).map((t) => t.name).filter((n): n is string => Boolean(n)),
-	);
-	const toolName = existingTools.has("task") ? "autoharness_task" : "task";
+	const isOmp = "LspTool" in piCodingAgent || "AstEditTool" in piCodingAgent;
+	let hasExistingTask = isOmp;
+	if (!hasExistingTask) {
+		try {
+			const existingTools = new Set(
+				((pi.getAllTools?.() ?? []) as Array<{ name?: string }>).map((t) => t.name).filter((n): n is string => Boolean(n)),
+			);
+			hasExistingTask = existingTools.has("task");
+		} catch {
+			/* hosts like omp disallow action methods during extension loading */
+		}
+	}
+	const toolName = hasExistingTask ? "autoharness_task" : "task";
 
 	pi.registerTool({
 		name: toolName,
@@ -63,6 +71,7 @@ export default function (pi: ExtensionAPI) {
 			if (!def) {
 				throw new Error(\`Unknown subagent "\${params.agent}". Available: \${[...defs.keys()].join(", ")}\`);
 			}
+			const { createAgentSession, DefaultResourceLoader, SessionManager } = piCodingAgent as any;
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: ctx.cwd,
 				agentDir,
@@ -76,7 +85,7 @@ export default function (pi: ExtensionAPI) {
 				cwd: ctx.cwd,
 				agentDir,
 				...(ctx.model ? { model: ctx.model } : {}),
-				tools: ["read", "grep", "find", "ls"],
+				...(isOmp ? { toolNames: ["read", "grep", "glob"] } : { tools: ["read", "grep", "find", "ls"] }),
 				resourceLoader,
 				sessionManager: SessionManager.inMemory(ctx.cwd),
 			});

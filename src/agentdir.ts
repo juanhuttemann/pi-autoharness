@@ -211,9 +211,15 @@ export function renderOmpProbeMessage(dir: string, overlay: Tree): string {
 			toolLines.push(`- \`${nm[1]}\`${dm ? `: ${dm[1].trim()}` : ""}`);
 		}
 	}
+	const subagents = subagentNames(overlay).sort();
+	if (subagents.length) {
+		toolLines.push(
+			`- \`autoharness_task\`: Delegate a bounded read-only audit to a library subagent (${subagents.join(", ")}) via \`bash\`: \`autoharness_task --agent <name> --prompt "<task>"\` (not the built-in \`task\` tool)`,
+		);
+	}
 	if (toolLines.length) {
 		parts.push(
-			`Active library tools (invoke directly as a tool call or run \`<tool> --help\` in \`bash\`):\n${toolLines.join("\n")}`,
+			`Active library bash tool commands (run inside \`bash\` — call \`<tool> --help\` first if unsure of flags; do NOT call as top-level JSON tools):\n${toolLines.join("\n")}`,
 		);
 	}
 	const always = renderAlwaysBlock(dir, overlay);

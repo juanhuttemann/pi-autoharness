@@ -5,13 +5,108 @@ import type {
 	NormalizedBuildSystemPromptOptions,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Type } from "typebox";
 import { staticErrors } from "./extcheck.ts";
-import type { RetrievedExtension } from "./retrieve.ts";
+import type { RetrievedExtension, RetrievedSubagent } from "./retrieve.ts";
 import { rmrf } from "./util.ts";
+
+function isOmpRuntime(): boolean {
+	return "LspTool" in piCodingAgent || "AstEditTool" in piCodingAgent;
+}
+
+function parseAgentBody(filePath: string): string {
+	if (!existsSync(filePath)) return "";
+	const text = readFileSync(filePath, "utf8");
+	const fm = /^---\r?\n[\s\S]*?\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+	return (fm ? fm[1] : text).trim();
+}
+
+function createLiveSubagentTool(
+	specs: RetrievedSubagent[],
+	opts: { agentDir: string; toolName: string; isOmp?: boolean },
+): ToolDefinition | null {
+	const defs = new Map<string, { name: string; description: string; body: string }>();
+	for (const s of specs) {
+		if (defs.has(s.name)) continue;
+		const body = parseAgentBody(s.filePath);
+		if (!body) continue;
+		defs.set(s.name, { name: s.name, description: s.description, body });
+	}
+	if (!defs.size) return null;
+
+	const omp = opts.isOmp ?? isOmpRuntime();
+	const catalog = [...defs.values()]
+		.map((d) => `- ${d.name}: ${d.description || "specialized read-only subagent"}`)
+		.join("\n");
+	const names = [...defs.keys()].join(", ");
+
+	return {
+		name: opts.toolName,
+		label: "Delegate Subagent Task",
+		promptSnippet: omp
+			? `Delegate a bounded read-only sub-task to a library subagent (${names}) via bash: ${opts.toolName} --agent <name> --prompt "<task>" (not the built-in task tool)`
+			: `Delegate a bounded read-only sub-task to a library subagent (${names}) in its own context window`,
+		description: `Delegate a bounded read-only sub-task to a named library subagent running in its own context window. Available subagents:\n${catalog}`,
+		parameters: Type.Object({
+			agent: Type.String({ description: `Subagent name: ${names}` }),
+			prompt: Type.String({ description: "Specific question or audit task for the subagent to answer from the workspace" }),
+		}),
+		async execute(_id, rawParams, signal, _onUpdate, ctx) {
+			const params = rawParams as { agent: string; prompt: string };
+			const def = defs.get(params.agent);
+			if (!def) {
+				throw new Error(`Unknown subagent "${params.agent}". Available: ${names}`);
+			}
+			const mod = piCodingAgent as unknown as {
+				createAgentSession?: (o: Record<string, unknown>) => Promise<{
+					session: {
+						prompt: (p: string) => Promise<void>;
+						getLastAssistantText: () => string | undefined;
+						abort: () => Promise<void>;
+						dispose: () => void;
+					};
+				}>;
+				DefaultResourceLoader?: new (o: Record<string, unknown>) => { reload: () => Promise<void> };
+				SessionManager?: { inMemory: (cwd: string) => unknown };
+			};
+			if (!mod.createAgentSession || !mod.DefaultResourceLoader || !mod.SessionManager) {
+				throw new Error("Subagent delegation requires createAgentSession, DefaultResourceLoader, and SessionManager");
+			}
+			const resourceLoader = new mod.DefaultResourceLoader({
+				cwd: ctx.cwd,
+				agentDir: opts.agentDir,
+				noExtensions: true,
+				noSkills: true,
+				noPromptTemplates: true,
+				noThemes: true,
+			});
+			await resourceLoader.reload();
+			const { session } = await mod.createAgentSession({
+				cwd: ctx.cwd,
+				agentDir: opts.agentDir,
+				...(ctx.model ? { model: ctx.model } : {}),
+				...(omp ? { toolNames: ["read", "grep", "glob"] } : { tools: ["read", "grep", "find", "ls"] }),
+				resourceLoader,
+				sessionManager: mod.SessionManager.inMemory(ctx.cwd),
+			});
+			const onAbort = () => void session.abort();
+			signal?.addEventListener("abort", onAbort, { once: true });
+			try {
+				const fullPrompt = `# Subagent Role (${def.name})\n${def.body}\n\n# Task\n${params.prompt}\n\nReturn only a concise, factual result with exact file paths/lines when relevant.`;
+				await session.prompt(fullPrompt);
+				const text = session.getLastAssistantText() || "(subagent returned no text)";
+				return { content: [{ type: "text", text }], details: { agent: def.name } };
+			} finally {
+				signal?.removeEventListener("abort", onAbort);
+				session.dispose();
+			}
+		},
+	};
+}
 
 type AnyHandler = (event: unknown, ctx: ExtensionContext) => unknown;
 
@@ -74,16 +169,19 @@ export class LibraryExtensionHost {
 	}
 
 	/**
-	 * Load and activate matched library extensions (and their scoped custom tools) for this run,
-	 * forwarding `before_agent_start` so each extension initializes its per-prompt state cleanly.
+	 * Load and activate matched library extensions (their hooks and scoped custom tools) AND any
+	 * matched library subagents (`sub_agents/<name>/AGENT.md`) for this run, forwarding
+	 * `before_agent_start` so each extension initializes its per-prompt state cleanly.
 	 */
 	async activate(
 		extensions: RetrievedExtension[],
 		event: unknown,
 		ctx: ExtensionContext,
+		subagents: RetrievedSubagent[] = [],
+		agentDir?: string,
 	): Promise<{ message?: unknown } | undefined> {
 		this.active = [];
-		if (!extensions.length) {
+		if (!extensions.length && !subagents.length) {
 			this.syncTools(new Map(), event as StartEventLike | undefined);
 			return undefined;
 		}
@@ -98,6 +196,24 @@ export class LibraryExtensionHost {
 		for (const inst of this.active) {
 			for (const [name, def] of inst.tools.entries()) {
 				if (!nextTools.has(name)) nextTools.set(name, def);
+			}
+		}
+		if (subagents.length) {
+			const omp = isOmpRuntime();
+			const existingAll = new Set<string>();
+			try {
+				for (const t of this.hostPi.getAllTools?.() ?? []) existingAll.add(t.name);
+			} catch {
+				/* hostPi may be a minimal test double */
+			}
+			const taskTakenByHost = omp || (existingAll.has("task") && !this.registeredTools.has("task"));
+			const toolName = taskTakenByHost ? "autoharness_task" : "task";
+			const resolvedAgentDir =
+				agentDir ||
+				(typeof piCodingAgent.getAgentDir === "function" ? piCodingAgent.getAgentDir() : process.cwd());
+			const subTool = createLiveSubagentTool(subagents, { agentDir: resolvedAgentDir, toolName, isOmp: omp });
+			if (subTool && !nextTools.has(subTool.name)) {
+				nextTools.set(subTool.name, subTool);
 			}
 		}
 		this.syncTools(nextTools, event as StartEventLike | undefined);

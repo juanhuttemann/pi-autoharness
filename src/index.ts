@@ -187,7 +187,13 @@ export default function (pi: ExtensionAPI) {
 			if (evAny.systemPromptOptions) {
 				applyPromptInjection(evAny.systemPromptOptions, activeInjection);
 			}
-			const extStartRes = await libExtHost.activate(cfg.enableExtensions ? activeInjection.extensions : [], event, ctx);
+			const extStartRes = await libExtHost.activate(
+				cfg.enableExtensions ? activeInjection.extensions : [],
+				event,
+				ctx,
+				activeInjection.subagents,
+				getAgentDir(),
+			);
 			if (!evAny.systemPromptOptions) {
 				const block = formatPromptInjectionBlock(activeInjection, libExtHost.activeToolSummaries());
 				if (block) {
