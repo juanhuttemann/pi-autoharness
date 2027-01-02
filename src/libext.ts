@@ -1,9 +1,9 @@
-import {
-	discoverAndLoadExtensions,
-	type ExtensionAPI,
-	type ExtensionContext,
-	type NormalizedBuildSystemPromptOptions,
-	type ToolDefinition,
+import * as piCodingAgent from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+	NormalizedBuildSystemPromptOptions,
+	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,7 +40,7 @@ export class LibraryExtensionHost {
 	private cache = new Map<string, LoadedLibraryExtension | null>();
 	private active: LoadedLibraryExtension[] = [];
 	private registeredTools = new Set<string>();
-	private activeTools = new Set<string>();
+	private activeTools = new Map<string, ToolDefinition>();
 	private hostPi: ExtensionAPI;
 
 	constructor(hostPi: ExtensionAPI) {
@@ -60,7 +60,17 @@ export class LibraryExtensionHost {
 
 	/** Names of currently active custom tools registered by matched library extensions. */
 	activeToolNames(): string[] {
-		return [...this.activeTools].sort();
+		return [...this.activeTools.keys()].sort();
+	}
+
+	/** Compact summaries of currently active custom tools registered by matched library extensions. */
+	activeToolSummaries(): Array<{ name: string; description: string }> {
+		return [...this.activeTools.entries()]
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([name, def]) => ({
+				name,
+				description: (def.promptSnippet || def.description || "").replace(/\s+/g, " ").trim().slice(0, 180),
+			}));
 	}
 
 	/**
@@ -109,7 +119,7 @@ export class LibraryExtensionHost {
 
 	private syncTools(nextTools: Map<string, ToolDefinition>, event?: StartEventLike): void {
 		const opts = event?.systemPromptOptions;
-		const prevActive = new Set(this.activeTools);
+		const prevActive = new Set(this.activeTools.keys());
 		if (!nextTools.size && !prevActive.size) return;
 
 		const existingAll = new Set<string>();
@@ -132,7 +142,7 @@ export class LibraryExtensionHost {
 			}
 		}
 
-		this.activeTools = new Set(activated.keys());
+		this.activeTools = new Map(activated.entries());
 		const currentSelected = opts?.selectedTools
 			? [...opts.selectedTools]
 			: (() => {
@@ -228,7 +238,13 @@ export class LibraryExtensionHost {
 			// even when the library lives outside node_modules, e.g. ~/.pi/agent/pi-autoharness/library/).
 			const emptyDir = mkdtempSync(join(tmpdir(), "pi-autoharness-libext-"));
 			try {
-				const loaded = await discoverAndLoadExtensions([ext.filePath], cwd || process.cwd(), emptyDir);
+				const loader = (piCodingAgent as { discoverAndLoadExtensions?: typeof piCodingAgent.discoverAndLoadExtensions })
+					.discoverAndLoadExtensions;
+				if (typeof loader !== "function") {
+					this.cache.set(key, null);
+					return null;
+				}
+				const loaded = await loader([ext.filePath], cwd || process.cwd(), emptyDir);
 				const first = loaded.extensions[0];
 				if (!first) {
 					this.cache.set(key, null);

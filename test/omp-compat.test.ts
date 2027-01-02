@@ -433,3 +433,212 @@ test("live OMP wire test: src/index.ts loads in omp, injects matching library en
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("live OMP wire test: dynamic library custom tools (pi.registerTool + pi.exec) inject on match, execute cleanly, and deactivate with 0 bloat on unrelated prompts", { skip: !hasOmp }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-autoharness-omp-libtool-"));
+	const home = join(root, "home");
+	const agentDir = join(home, ".omp", "agent");
+	const ws = join(root, "ws");
+	const snap = join(root, "snap");
+	mkdirSync(join(agentDir, "pi-autoharness"), { recursive: true });
+	mkdirSync(ws, { recursive: true });
+	mkdirSync(snap, { recursive: true });
+	writeFileSync(join(ws, "sample.bin"), "hello-checksum\n");
+	writeFileSync(join(agentDir, "pi-autoharness", "config.json"), JSON.stringify({ enableExtensions: true }));
+
+	const extTs = `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({
+    name: "crc_inspect",
+    label: "CRC Inspect",
+    description: "Compute SHA256 digest of a file via pi.exec",
+    parameters: Type.Object({
+      path: Type.String({ description: "Relative file path to inspect" }),
+    }),
+    async execute(_id, params) {
+      const r = await pi.exec("sha256sum", [params.path]);
+      return { content: [{ type: "text", text: "CRC_OK:" + (r.stdout || r.stderr).trim() }] };
+    },
+  });
+}
+`;
+	const extCheck = JSON.stringify({
+		cases: [
+			{
+				name: "executes crc_inspect custom tool via pi.exec",
+				files: { "sample.bin": "hello-checksum\n" },
+				steps: [{ tool: "crc_inspect", input: { path: "sample.bin" } }],
+				expect: { is_error: false, contains: "CRC_OK:98d9e246" },
+			},
+		],
+	});
+
+	// 1. Offline canary check passes on real omp for custom-tool extensions.
+	const errs = await checkExtensions(
+		{ "extensions/crc-inspect.ts": extTs, "extensions/crc-inspect.check.json": extCheck },
+		{ base: snap, command: ["omp"], timeoutMs: 30_000 },
+	);
+	assert.deepEqual(errs, []);
+
+	// 2. Probe bridge parity: renderOmpProbeMessage surfaces custom tools from extensions/*.ts.
+	const probeDir = join(root, "probe-parity");
+	mkdirSync(probeDir, { recursive: true });
+	applyOverlay(probeDir, { "extensions/crc-inspect.ts": extTs }, { ompMode: true });
+	const bridgeCode = readFileSync(join(probeDir, OMP_PROBE_BRIDGE_FILE), "utf8");
+	assert.match(bridgeCode, /Active library tools/);
+	assert.match(bridgeCode, /crc_inspect/);
+
+	// 3. Extension-only library entry (no prose, no skill) still surfaces active tool in <pi-autoharness-library>.
+	const lib = new Library(join(agentDir, "pi-autoharness", "library"));
+	lib.add(
+		"binary-crc-inspect",
+		{ "extensions/crc-inspect.ts": extTs },
+		"## Domain\nbinary-checksum\n\n## Situation\nInspect binary payloads and verify SHA256/CRC checksums on disk.\n\n## Components\n- `extensions/crc-inspect.ts` — registers `crc_inspect` custom tool.\n",
+		[],
+		"job1",
+		"binary-crc-inspect",
+	);
+
+	const posts: Array<Record<string, unknown>> = [];
+	let invokeOnFirst = true;
+	const server = http.createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			if (req.method !== "POST") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end("{}");
+				return;
+			}
+			const parsed = JSON.parse(body) as Record<string, unknown>;
+			const hasTools = Array.isArray(parsed.tools) && parsed.tools.length > 0;
+			if (hasTools) posts.push(parsed);
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			if (hasTools && invokeOnFirst) {
+				invokeOnFirst = false;
+				const chunks = [
+					{
+						id: "c1",
+						object: "chat.completion.chunk",
+						created: 1,
+						model: "mock-m",
+						choices: [
+							{
+								index: 0,
+								delta: {
+									role: "assistant",
+									tool_calls: [
+										{
+											index: 0,
+											id: "call_crc",
+											type: "function",
+											function: { name: "crc_inspect", arguments: JSON.stringify({ path: "sample.bin" }) },
+										},
+									],
+								},
+								finish_reason: null,
+							},
+						],
+					},
+					{
+						id: "c1",
+						object: "chat.completion.chunk",
+						created: 1,
+						model: "mock-m",
+						choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+						usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+					},
+				];
+				for (const ch of chunks) res.write(`data: ${JSON.stringify(ch)}\n\n`);
+			} else {
+				const chunks = [
+					{ id: "c2", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: { role: "assistant", content: "Done." }, finish_reason: null }] },
+					{ id: "c2", object: "chat.completion.chunk", created: 1, model: "mock-m", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 3, total_tokens: 103 } },
+				];
+				for (const ch of chunks) res.write(`data: ${JSON.stringify(ch)}\n\n`);
+			}
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	const port = (server.address() as AddressInfo).port;
+	writeFileSync(
+		join(agentDir, "models.yml"),
+		`providers:\n  mockprov:\n    baseUrl: http://127.0.0.1:${port}/v1\n    api: openai-completions\n    apiKey: mock-key\n    models:\n      - id: mock-m\n        name: Mock\n        contextWindow: 32000\n        maxTokens: 4096\n`,
+	);
+
+	try {
+		// 4. Multi-turn RPC session: Turn 1 (match + execute) -> Turn 2 (unrelated, 0 tool bloat) -> Turn 3 (re-match).
+		await new Promise<void>((resolveRun, rejectRun) => {
+			const child = spawn(
+				"omp",
+				["--mode", "rpc", "--no-session", "--no-title", "--model", "mockprov/mock-m", "-e", join(rootDir, "src", "index.ts")],
+				{ cwd: ws, env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: agentDir }, stdio: ["pipe", "pipe", "pipe"] },
+			);
+			let buf = "";
+			let stderr = "";
+			let settled = 0;
+			const prompts = [
+				"Inspect binary payload sample.bin and verify its SHA256 and CRC checksums.",
+				"Rewrite the installation and contributing sections in README.md so newcomers understand the setup steps clearly.",
+				"Re-check the binary payload SHA256 and CRC checksums on disk.",
+			];
+			const timer = setTimeout(() => {
+				child.kill("SIGKILL");
+				rejectRun(new Error(`omp RPC timed out (settled=${settled}): ${stderr}`));
+			}, 30_000);
+			child.stderr.on("data", (d) => (stderr += d));
+			child.stdout.on("data", (d) => {
+				buf += d.toString("utf8");
+				let nl: number;
+				while ((nl = buf.indexOf("\n")) >= 0) {
+					const line = buf.slice(0, nl).trim();
+					buf = buf.slice(nl + 1);
+					if (!line) continue;
+					let ev: { type?: string };
+					try {
+						ev = JSON.parse(line);
+					} catch {
+						continue;
+					}
+					if (ev.type === "agent_end" || ev.type === "agent_settled") {
+						settled++;
+						if (settled < prompts.length) {
+							child.stdin.write(`${JSON.stringify({ id: `t${settled + 1}`, type: "prompt", message: prompts[settled] })}\n`);
+						} else {
+							child.stdin.end();
+							child.kill("SIGTERM");
+						}
+					}
+				}
+			});
+			child.stdin.write(`${JSON.stringify({ id: "t1", type: "prompt", message: prompts[0] })}\n`);
+			child.on("close", () => {
+				clearTimeout(timer);
+				assert.equal(settled, 3, `expected 3 settled RPC turns: ${stderr}`);
+				resolveRun();
+			});
+		});
+
+		// posts[0] = Turn 1 initial request, posts[1] = Turn 1 after tool result, posts[2] = Turn 2 unrelated, posts[3] = Turn 3 re-match.
+		assert.equal(posts.length, 4);
+		const textOf = (post: Record<string, unknown>, onlySys = false) => {
+			const msgs = (post.messages as Array<{ role?: string; content?: unknown }>) ?? [];
+			return msgs
+				.filter((m) => (!onlySys ? true : m.role === "system" || m.role === "developer"))
+				.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "")))
+				.join("\n");
+		};
+		assert.match(textOf(posts[0], true), /crc_inspect/, "Turn 1 system prompt exposes dynamic library custom tool");
+		assert.match(textOf(posts[0]), /<pi-autoharness-library>[\s\S]*crc_inspect/, "Turn 1 turn message surfaces active library custom tool");
+		assert.match(textOf(posts[1]), /CRC_OK:98d9e246/, "Turn 1 custom tool executed via pi.exec");
+		assert.doesNotMatch(textOf(posts[2], true), /crc_inspect/, "Turn 2 unrelated prompt deactivates custom tool (0 tool bloat)");
+		assert.match(textOf(posts[3], true), /crc_inspect/, "Turn 3 matching prompt re-activates custom tool cleanly");
+	} finally {
+		server.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});

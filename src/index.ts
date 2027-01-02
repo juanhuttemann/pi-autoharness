@@ -186,11 +186,13 @@ export default function (pi: ExtensionAPI) {
 			let updatedSystemPrompt: string | string[] | undefined;
 			if (evAny.systemPromptOptions) {
 				applyPromptInjection(evAny.systemPromptOptions, activeInjection);
-			} else {
-				const block = formatPromptInjectionBlock(activeInjection);
+			}
+			const extStartRes = await libExtHost.activate(cfg.enableExtensions ? activeInjection.extensions : [], event, ctx);
+			if (!evAny.systemPromptOptions) {
+				const block = formatPromptInjectionBlock(activeInjection, libExtHost.activeToolSummaries());
 				if (block) {
 					// On Oh My Pi (`omp`), injecting via `message` keeps OMP's ~20 KB system prompt
-					// prefix cache intact AND places retrieved lessons right next to the user turn
+					// prefix cache intact AND places retrieved lessons/tools right next to the user turn
 					// instead of burying them at the tail of a long system prompt.
 					ompInjectedMessage = {
 						customType: "pi-autoharness-library",
@@ -199,7 +201,6 @@ export default function (pi: ExtensionAPI) {
 					};
 				}
 			}
-			const extStartRes = await libExtHost.activate(cfg.enableExtensions ? activeInjection.extensions : [], event, ctx);
 			if (ompInjectedMessage && extStartRes?.message !== undefined) {
 				// If a matched library extension already returned a message, put the library block
 				// in systemPrompt so neither payload is dropped.

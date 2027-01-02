@@ -640,7 +640,10 @@ export function applyPromptInjection(options: NormalizedBuildSystemPromptOptions
  * does not cause a failed `read skill://...` call on library skills that live under
  * `pi-autoharness/library/` rather than `omp`'s discovered `skills/` directory.
  */
-export function formatPromptInjectionBlock(inj: PromptInjection): string {
+export function formatPromptInjectionBlock(
+	inj: PromptInjection,
+	activeTools?: Array<{ name: string; description: string }>,
+): string {
 	if (!inj.entries.length) return "";
 	const parts: string[] = [];
 	if (inj.skills.length) {
@@ -648,6 +651,12 @@ export function formatPromptInjectionBlock(inj: PromptInjection): string {
 			(s) => `- \`${s.name}\`: ${s.description} (open with \`read\` using the full leading-slash absolute path \`${s.filePath}\` verbatim, NOT \`skill://\`)`,
 		);
 		parts.push(`Matched library skills (open with \`read\` using the exact leading-slash absolute path below, not \`skill://\`):\n${skillLines.join("\n")}`);
+	}
+	if (activeTools?.length) {
+		const toolLines = activeTools.map((t) => `- \`${t.name}\`${t.description ? `: ${t.description}` : ""}`);
+		parts.push(
+			`Active library tools (invoke directly as a tool call or run \`<tool> --help\` in \`bash\`):\n${toolLines.join("\n")}`,
+		);
 	}
 	if (inj.sectionText) {
 		parts.push(inj.sectionText);

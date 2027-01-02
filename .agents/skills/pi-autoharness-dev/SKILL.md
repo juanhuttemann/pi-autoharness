@@ -57,8 +57,8 @@ Do **not** repeat saturated local scenarios unless debugging a regression (they 
   - `omp` hook-only library extension (`extensions/*.ts` + offline `.check.json` canary) on multi-file Python concurrency/locking.
   - Multi-entry library cross-task revision & 7/7 selectivity matrix (HTTP daemon bugs).
   - Pre-installed user extension tool discovery (`omp render-system -p` `# Tool Commands`) & zero user-config mutation.
+  - Dynamic library custom tools (`pi.registerTool` + `pi.exec`) on `omp`: canary verification, active-tool surfacing in `<pi-autoharness-library>` + `renderOmpProbeMessage()` parity, live 0/4 -> 4/4 train + unseen transfer gain, multi-turn deactivation, and `0` tool bloat on unrelated prompts.
 - **Open frontiers (prioritize next):**
-  - [ ] **Dynamic library custom tools (`pi.registerTool` + `pi.exec`) on `omp`:** verify wire `tools` injection on matching prompts and `0` tool bloat on unrelated prompts.
   - [ ] **Library-authored subagents (`sub_agents/<name>/AGENT.md`) on `omp`:** verify clean coexistence with `omp`'s built-in `task` tool and real delegation gain.
   - [ ] **Real stdio MCP server coexistence:** configure an actual local MCP server in `omp` + `pi`, verify `/learn` discovers and uses it without duplicating or modifying user MCP config.
   - [ ] **`omp` native code tools (`lsp`, `ast_edit`, `debug`) on real multi-file repos:** verify `/learn` leverages `omp` built-ins rather than re-inventing shell hacks.

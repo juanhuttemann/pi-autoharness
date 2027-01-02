@@ -198,6 +198,24 @@ export function renderOmpProbeMessage(dir: string, overlay: Tree): string {
 		});
 		parts.push(`Matched harness skills (MUST read via \`skill://<name>\` before acting):\n${skillLines.join("\n")}`);
 	}
+	const toolLines: string[] = [];
+	const seenTools = new Set<string>();
+	for (const [rel, text] of Object.entries(overlay).sort(([a], [b]) => a.localeCompare(b))) {
+		if (!/^extensions\/.*\.ts$/.test(rel)) continue;
+		for (const m of text.matchAll(/\bregisterTool\s*\(\s*\{([\s\S]{0,600}?)\}/g)) {
+			const body = m[1];
+			const nm = /\bname\s*:\s*["']([A-Za-z0-9_-]+)["']/.exec(body);
+			if (!nm || seenTools.has(nm[1])) continue;
+			seenTools.add(nm[1]);
+			const dm = /\b(?:promptSnippet|description)\s*:\s*["']([^"'\n]{1,180})["']/.exec(body);
+			toolLines.push(`- \`${nm[1]}\`${dm ? `: ${dm[1].trim()}` : ""}`);
+		}
+	}
+	if (toolLines.length) {
+		parts.push(
+			`Active library tools (invoke directly as a tool call or run \`<tool> --help\` in \`bash\`):\n${toolLines.join("\n")}`,
+		);
+	}
 	const always = renderAlwaysBlock(dir, overlay);
 	if (always) parts.push(always);
 	if (!parts.length) return "";
